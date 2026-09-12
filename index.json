@@ -18,6 +18,19 @@
           },
           "url": "https://raw.githubusercontent.com/menou2846/com.menoustore.particlelive/main/Releases/com.menoustore.lyricparticlelive-1.0.0.zip",
           "zipSHA256": "fbf6b37d5be55c82701a3737804c1912ab2510f59a6e1c94b223f46a893a7cef"
+        },
+        "1.0.1": {
+          "name": "com.menoustore.lyricparticlelive",
+          "version": "1.0.1",
+          "displayName": "Lyric Particle Live",
+          "description": "歌詞を行・文字単位に調整し、Timeline用Prefabとアニメーション、厚み付き文字FBXと再生用Prefabを生成するEditor拡張",
+          "unity": "2022.3",
+          "author": {
+            "name": "menou-store",
+            "url": "https://github.com/menou2846"
+          },
+          "url": "https://raw.githubusercontent.com/menou2846/com.menoustore.particlelive/main/Releases/com.menoustore.lyricparticlelive-1.0.1.zip",
+          "zipSHA256": "680228403f7c6d22d8e7e1bf334e518d290f3bd8a06a49069c674c9b8c056cdb"
         }
       }
     }
