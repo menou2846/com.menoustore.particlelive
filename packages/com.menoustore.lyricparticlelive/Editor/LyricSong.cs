@@ -1,0 +1,193 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Text.RegularExpressions;
+using UnityEditor;
+using UnityEngine;
+
+namespace LyricParticleLive
+{
+    [Serializable]
+    public class LyricLine
+    {
+        public string text = "ここに歌詞";
+        public float start, end = 4;
+        public List<LyricCharacter> characters = new List<LyricCharacter>();
+        public bool customStyle;
+        public CharacterStyle style=new CharacterStyle();
+        public bool customFont;
+        public bool useWindowsFont=true;
+        public string windowsFont="Yu Gothic";
+        public Font font;
+        public float spacing=.02f,stagger=.045f;
+
+        public void SyncCharacters()
+        {
+            if (characters == null) characters = new List<LyricCharacter>();
+            string target = text ?? "";
+            string previous = string.Concat(characters.ConvertAll(c => c.character));
+            if (previous == target) return;
+            // Longest common subsequence retains settings on unchanged characters after insertion/deletion.
+            int[,] match = new int[previous.Length + 1, target.Length + 1];
+            for (int a = previous.Length - 1; a >= 0; a--)
+                for (int b = target.Length - 1; b >= 0; b--)
+                    match[a,b] = previous[a] == target[b] ? 1 + match[a+1,b+1] : Math.Max(match[a+1,b],match[a,b+1]);
+            var updated = new List<LyricCharacter>(); int x = 0, y = 0;
+            while (y < target.Length)
+            {
+                if (x < previous.Length && previous[x] == target[y]) { updated.Add(characters[x]); x++; y++; }
+                else if (x < previous.Length && match[x+1,y] > match[x,y+1]) x++;
+                else { updated.Add(new LyricCharacter { character = target[y].ToString() }); y++; }
+            }
+            characters = updated;
+        }
+    }
+
+    [Serializable]
+    public class LyricCharacter
+    {
+        public string character;
+        public bool custom;
+        public CharacterStyle style = new CharacterStyle();
+    }
+
+    [Serializable]
+    public class CharacterStyle
+    {
+        public static readonly string[] EntranceNames={"下から浮かぶ","左から流れる","回転して現れる","その場でフェード","奥からズーム","上から降りる","右から流れる","バウンドして登場","3Dでバラバラから集合","縦に伸ばして登場","横に伸ばして登場","歪みを戻して登場","3D回転で登場","ネオン点灯"};
+        public static readonly string[] ExitNames={"粒子に散る","フェードアウト","小さく消える","上へ抜ける","下へ落ちる","回転しながら縮小","奥へ遠ざかる","右へ流れる","左へ流れる","指定方向へ"};
+        public float height = .22f;
+        public Vector2 proportions = Vector2.one;
+        public Vector3 offset, rotation, move;
+        public float delay, endOffset, enter = .35f, scatterTime = .8f, scatterDistance = .65f, drift = .04f;
+        public int entrance;
+        public int exit;
+        public bool assembleOnEnter,scatterWithExit=true;
+        public Vector3 exitDirection=new Vector3(0,1,0);
+        public int path;
+        public Vector3 curveA=new Vector3(0,.5f,.5f),curveB=new Vector3(0,.5f,-.5f),pathRotation;
+        public float radius=.4f,turns=1,entryDistance=1,jitter,frequency=8,glitch,warp;
+        public bool background;
+        public Color backgroundColor=new Color(.03f,.08f,.16f,.85f);
+        public Color color = new Color(.4f,.85f,1);
+        public float brightness = 1.5f;
+        public CharacterStyle Copy() { return (CharacterStyle)MemberwiseClone(); }
+    }
+
+    public class LyricSong : ScriptableObject
+    {
+        public AudioClip music;
+        public UnityEngine.Object previewProfile;
+        public Font font;
+        public bool useWindowsFont;
+        public string windowsFont = "Yu Gothic";
+        public int bakeFPS = 30;
+        public float fbxThickness;
+        public bool previewThick;
+        public int fbxQuality=64;
+        public float bpm = 120, beatOffset, beatsPerLine = 4;
+        public float height = .22f, spacing = .02f, enter = .35f, stagger = .045f, scatterTime = .8f;
+        public float scatterDistance = .65f, drift = .04f, brightness = 1.5f;
+        public int divisions = 8, entrance;
+        public int exit;
+        public bool assembleOnEnter,scatterWithExit=true;
+        public Vector3 exitDirection=new Vector3(0,1,0);
+        public int layout;
+        public float layoutRadius=1;
+        public Vector3 layoutRotation;
+        public Color color = new Color(.4f, .85f, 1);
+        public Vector3 position = new Vector3(0, 1.6f, .8f);
+        public Vector3 rotation = new Vector3(0, 180, 0);
+        public bool includeMusic = true;
+        public List<LyricLine> lines = new List<LyricLine>();
+
+        public float Duration
+        {
+            get
+            {
+                float duration = music ? music.length : 1;
+                foreach (var l in lines) duration = Mathf.Max(duration, l.end + scatterTime + .05f);
+                foreach(var l in lines)if(l.customStyle)duration=Mathf.Max(duration,l.end+l.style.endOffset+l.style.scatterTime+.05f);
+                foreach (var l in lines)
+                    if (l.characters != null) foreach (var c in l.characters)
+                        if (c.custom) duration = Mathf.Max(duration,l.end+c.style.endOffset+c.style.scatterTime+.05f);
+                return duration;
+            }
+        }
+
+        public void Validate()
+        {
+            if (lines.Exists(l=>!l.customFont) && !useWindowsFont && !font) throw new InvalidOperationException("Windowsフォントを選択するか、TTF/OTFフォントを指定してください。");
+            if (lines.Exists(l=>!l.customFont) && !useWindowsFont && font && !font.dynamic) throw new InvalidOperationException("フォントの Import Settings の Character を Dynamic にしてください。");
+            if (lines.Count == 0) throw new InvalidOperationException("歌詞を入力してください。");
+            if (!(height > 0) || !(enter > 0) || !(scatterTime > 0) || divisions < 2 || divisions > 16)
+                throw new InvalidOperationException("文字サイズ・出現時間・散る時間は正の値、分割数は2〜16にしてください。");
+            int chars = 0;
+            foreach (var l in lines)
+            {
+                if (string.IsNullOrWhiteSpace(l.text) || float.IsNaN(l.start) || float.IsInfinity(l.start) ||
+                    float.IsNaN(l.end) || float.IsInfinity(l.end) || l.start < 0 || l.end <= l.start)
+                    throw new InvalidOperationException("各行に歌詞と、0以上の開始時刻・開始より後の終了時刻を指定してください。");
+                if (l.text.IndexOfAny(new[] { '\r', '\n', '\t' }) >= 0)
+                    throw new InvalidOperationException("一つの行には改行・タブを含めないでください。");
+                chars += l.text.Length;
+            }
+            if ((long)chars * divisions * divisions * 4 > 2000000)
+                throw new InvalidOperationException("頂点数が200万を超えます。分割数を下げるか、曲を分けてください。");
+        }
+
+        public CharacterStyle DefaultStyle()
+        {
+            return new CharacterStyle { height=height, enter=enter, scatterTime=scatterTime,
+                scatterDistance=scatterDistance, drift=drift, entrance=entrance, exit=exit, assembleOnEnter=assembleOnEnter,scatterWithExit=scatterWithExit,exitDirection=exitDirection, color=color, brightness=brightness };
+        }
+        public CharacterStyle LineStyle(LyricLine line) { return line.customStyle?line.style.Copy():DefaultStyle(); }
+        public void RecordLineTime(int index,float target,bool shiftFollowing)
+        {
+            if(index<0||index>=lines.Count)throw new ArgumentOutOfRangeException(nameof(index));
+            if(target<0||float.IsNaN(target)||float.IsInfinity(target))throw new InvalidOperationException("記録時刻は0以上にしてください。");
+            if(index>0 && target<=lines[index-1].start)throw new InvalidOperationException("前の行より後の時刻で記録してください。");
+            float delta=target-lines[index].start;
+            if(shiftFollowing)
+            {
+                for(int i=index;i<lines.Count;i++)if(lines[i].start+delta<0)throw new InvalidOperationException("後続の開始時刻が0未満になります。");
+                for(int i=index;i<lines.Count;i++){lines[i].start+=delta;lines[i].end+=delta;}
+            }
+            else {float duration=lines[index].end-lines[index].start;lines[index].start=target;lines[index].end=target+duration;}
+            if(index>0)lines[index-1].end=target;
+        }
+
+        public static List<LyricLine> Parse(string input, float bpm, float offset, float beats)
+        {
+            var result = new List<LyricLine>();
+            float step = 60 / Mathf.Max(1, bpm) * Mathf.Max(.25f, beats);
+            var stamp = new Regex(@"\[(\d+):(\d{2}(?:\.\d+)?)\]");
+            bool timed = stamp.IsMatch(input);
+            foreach (string raw in input.Replace("\r", "").Split('\n'))
+            {
+                string value = raw.Trim();
+                if (value.Length == 0) continue;
+                var matches = stamp.Matches(value);
+                if (matches.Count > 0)
+                {
+                    string words = stamp.Replace(value, "").Trim();
+                    if (words.Length == 0) continue;
+                    foreach (Match m in matches)
+                    {
+                        float time = int.Parse(m.Groups[1].Value) * 60 + float.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture);
+                        result.Add(new LyricLine { text = words, start = time, end = time + step });
+                    }
+                }
+                else if (!timed) result.Add(new LyricLine { text = value, start = Mathf.Max(0, offset + result.Count * step), end = Mathf.Max(0, offset + result.Count * step) + step });
+            }
+            result.Sort((a, b) => a.start.CompareTo(b.start));
+            if (timed)
+                for (int i = 0; i < result.Count - 1; i++)
+                    if (result[i + 1].start > result[i].start) result[i].end = result[i + 1].start;
+            return result;
+        }
+    }
+}
+
+
+
