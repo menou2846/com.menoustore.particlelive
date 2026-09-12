@@ -42,7 +42,7 @@ namespace LyricParticleLive
         public void SetThickness(float value){if(!song)return;Undo.RecordObject(song,"FBX thickness");song.fbxThickness=Mathf.Max(0,value);EditorUtility.SetDirty(song);Repaint();}
         
         public static void OpenSong(LyricSong value){var w=GetWindow<LyricLiveWindow>("Lyric 設定");w.Stop();w.ClearPreview();w.song=value;w.time=0;w.selectedLine=0;w.tapIndex=0;w.MarkChanged();w.Show();}
-        [MenuItem("Tools/Lyric Particle Live/歌詞エディター")]
+        [MenuItem("Meno Tools/Lyric Particle Live/歌詞エディター")]
         public static void Open(){GetWindow<LyricLiveWindow>("Lyric 設定").minSize=new Vector2(620,380);}
         void OnEnable(){packageRequest=null;minSize=new Vector2(620,380);EditorApplication.update+=Tick;Undo.undoRedoPerformed+=OnUndo;}
         void OnDisable(){EditorApplication.update-=Tick;Undo.undoRedoPerformed-=OnUndo;Stop();AudioPreview.Release();ClearPreview();}
@@ -91,7 +91,7 @@ namespace LyricParticleLive
         }
         void OnGUI()
         {
-            GUILayout.Label("LYRIC PARTICLE LIVE  0.7.4",EditorStyles.boldLabel);
+            GUILayout.Label("LYRIC PARTICLE LIVE  1.0.1",EditorStyles.boldLabel);
             EditorGUILayout.BeginHorizontal();
             var next=(LyricSong)EditorGUILayout.ObjectField(song,typeof(LyricSong),false);
             if(next!=song){Stop();ClearPreview();song=next;time=0;tapIndex=0;MarkChanged();}

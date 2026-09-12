@@ -1,3 +1,7 @@
+# VPMパッケージ 1.0.1
+
+メニューは `Meno Tools > Lyric Particle Live` に統一しました。開発元は `C:\_VPMDev\com.menoustore.particlelive` です。以下の0.x表記は移植前の機能履歴です。
+
 # Lyric Particle Live 0.7.3
 
 Unityで歌詞を行・文字単位に調整し、Timeline用Prefabとアニメーション、厚み付き文字FBXと再生用Prefabを生成するツールです。
@@ -127,7 +131,7 @@ HDR対応のプレビュー専用カメラと専用Volumeで表示します。�
 
 ## 更新と起動
 
-`LyricParticleLive-v0.7.0.unitypackage` を全項目インポートし、前版と同じ `Assets/LyricParticleLive` に上書きします。`Tools > Lyric Particle Live > 歌詞エディター` を開いてください。既存の歌詞プロジェクトも開けます。生成済みPrefabは自動更新しないので、調整後に再生成してください。
+VCCで `com.menoustore.lyricparticlelive` をインストール・更新します。旧Assets版がある場合は、スクリプトの二重導入を避けてください。`Meno Tools > Lyric Particle Live > 歌詞エディター` を開いてください。既存の歌詞プロジェクトも開けます。生成済みPrefabは自動更新しないので、調整後に再生成してください。
 
 設定画面は4タブです。
 
