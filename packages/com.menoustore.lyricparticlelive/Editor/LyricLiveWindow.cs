@@ -42,7 +42,7 @@ namespace LyricParticleLive
         public void SetThickness(float value){if(!song)return;Undo.RecordObject(song,"FBX thickness");song.fbxThickness=Mathf.Max(0,value);EditorUtility.SetDirty(song);Repaint();}
         
         public static void OpenSong(LyricSong value){var w=GetWindow<LyricLiveWindow>("Lyric 設定");w.Stop();w.ClearPreview();w.song=value;w.time=0;w.selectedLine=0;w.tapIndex=0;w.MarkChanged();w.Show();}
-        [MenuItem("Meno Tools/Lyric Particle Live/歌詞エディター")]
+        [MenuItem("Meno Tools/Lyric Particle Live/歌詞エディター",false,100)]
         public static void Open(){GetWindow<LyricLiveWindow>("Lyric 設定").minSize=new Vector2(620,380);}
         void OnEnable(){packageRequest=null;minSize=new Vector2(620,380);EditorApplication.update+=Tick;Undo.undoRedoPerformed+=OnUndo;}
         void OnDisable(){EditorApplication.update-=Tick;Undo.undoRedoPerformed-=OnUndo;Stop();AudioPreview.Release();ClearPreview();}
