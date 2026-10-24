@@ -248,7 +248,7 @@ namespace LyricParticleLive
                     if (!line.customStyle)
                     {
                         // Same sequence as LyricLiveWindow.SaveLineStyle: freeze the current resolved values.
-                        line.spacing = song.spacing; line.stagger = song.stagger;
+                        line.spacing = song.spacing; line.stagger = song.stagger; line.staggerOrder = song.staggerOrder;
                         line.style = song.LineStyle(line);
                         line.customStyle = true;
                     }
@@ -331,6 +331,7 @@ namespace LyricParticleLive
                 var lineChanged = ChangedStyleFields(song.LineStyle(a), clone.LineStyle(b));
                 if (a.customStyle ? a.spacing != b.spacing : song.spacing != clone.spacing) lineChanged.Add("spacing");
                 if (a.customStyle ? a.stagger != b.stagger : song.stagger != clone.stagger) lineChanged.Add("stagger");
+                if (a.customStyle ? a.staggerOrder != b.staggerOrder : song.staggerOrder != clone.staggerOrder) lineChanged.Add("staggerOrder");
                 foreach (string name in lineChanged)
                     if (!common.Contains(name) && !own.Contains(name)) plan.Errors.Add("整合性エラー: " + LineLabel(li, a) + " の指定外の項目「" + name + "」が変わります。");
                 if (a.characters.Count != b.characters.Count) { plan.Errors.Add("整合性エラー: " + LineLabel(li, a) + " の文字数が変わります。"); continue; }
@@ -352,11 +353,12 @@ namespace LyricParticleLive
             float enter = song.LineStyle(line).enter;
             float stagger = line.customStyle ? line.stagger : song.stagger;
             float gap = Mathf.Min(stagger, Mathf.Max(0, line.end - line.start - enter) / Mathf.Max(1, line.text.Length - 1));
+            int order = line.customStyle ? line.staggerOrder : song.staggerOrder;
             for (int ci = 0; ci < line.text.Length; ci++)
             {
                 if (char.IsWhiteSpace(line.text[ci])) continue;
                 var s = CharStyle(song, line, ci);
-                float start = line.start + ci * gap + s.delay, end = line.end + s.endOffset;
+                float start = line.start + LyricMotion.StaggerSlot(ci, line.text.Length, order) * gap + s.delay, end = line.end + s.endOffset;
                 if (start < 0 || end <= start) return true;
             }
             return false;

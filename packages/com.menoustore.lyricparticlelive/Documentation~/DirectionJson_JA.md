@@ -49,15 +49,16 @@
 |---|---|
 | `entrance` | riseFromBelow, flowFromLeft, rotateIn, fadeIn, zoomFromDepth, dropFromAbove, flowFromRight, bounceIn, assemble3D, stretchVertical, stretchHorizontal, unwarp, rotate3D, neonOn |
 | `exit` | scatter, fadeOut, shrink, riseAway, fall, spinShrink, recedeDepth, flowRight, flowLeft, directional |
-| `path` | line, bezier, circle, spiral |
+| `path` | line, bezier, circle, spiral, helix |
+| `staggerOrder` | forward（先頭の文字から）, reverse（最後の文字から） |
 
 IDは固定です。IDの追加はあっても、既存IDの意味は変えません。
 
 ## 指定できる項目（範囲）
 
-共通: `height`(0.001〜10) `color` `brightness`(0〜100) `entrance` `exit` `assembleOnEnter` `scatterWithExit` `exitDirection` `enter`(0.01〜60) `drift`(0〜10) `scatterTime`(0.01〜60) `scatterDistance`(0〜100) `spacing`(-1〜10) `stagger`(0〜10)
+共通: `height`(0.001〜10) `color` `brightness`(0〜100) `entrance` `exit` `assembleOnEnter` `scatterWithExit` `exitDirection` `enter`(0.01〜60) `drift`(0〜10) `scatterTime`(0.01〜60) `scatterDistance`(0〜100) `spacing`(-1〜10) `stagger`(0〜10) `staggerOrder`
 
-行・文字に追加で指定可: `proportions` `offset` `rotation` `delay` `endOffset` `move` `path` `curveA` `curveB` `radius` `turns` `pathRotation` `entryDistance` `jitter`(0〜10) `frequency`(0.1〜15) `glitch`(0〜1) `warp`(0〜1) `background` `backgroundColor`。`spacing` `stagger` は行まで（文字単位は不可）。
+行・文字に追加で指定可: `proportions` `offset` `rotation` `delay` `endOffset` `move` `path` `curveA` `curveB` `radius` `turns` `pathStrength`(0〜5) `pathRotation` `entryDistance` `jitter`(0〜10) `frequency`(0.1〜15) `glitch`(0〜1) `warp`(0〜1) `background` `backgroundColor`。`spacing` `stagger` `staggerOrder` は行まで（文字単位は不可）。
 
 ## 継承の扱い（重要）
 
@@ -87,3 +88,9 @@ JSON読み取り・検証・差分・適用の中核処理は `tests/direction/r
 - 範囲指定のプロンプトには対象行だけを含め、common（全体設定）と範囲外の行を変更しないよう指示します。さらに取り込み時にも範囲外・commonを拒否します（チェックで解除可）。
 - 使える項目・IDの一覧はインポーターと同じ定義から生成するため、仕様外の項目をAIに要求しません。`presets` や `song.sections` は未対応で、AIにも使用不可と伝えます。
 - 検証・差分・Undoは「演出JSON」の機能をそのまま使います。
+
+## 3Dらせん（`path: "helix"`）と時間差の順序（`staggerOrder`）
+
+- **helix**: `move`（表示中の移動量）の向きに進みながら、その軸まわりを `radius × pathStrength` の半径で `turns` 回転します。`move` が `[0,0,0]` のときは奥行き（Z）方向が軸です。表示開始時点では元の位置から動き始め、`turns` が整数なら最後は `move` の先に着地します。`pathRotation` は使いません。`pathStrength` は helix だけに効き（初期値1）、既存の path の見た目は変わりません。出現・消滅の演出（`entrance` `exit`）や粒子の集合・散開とそのまま組み合わせられます。
+- **staggerOrder**: 文字ごとの時間差（`stagger`）の並び順です。`forward` が従来どおり（初期値）、`reverse` は最後の文字から順に出現します。出現する時刻の集合は同じで、行の開始・終了時刻は変わりません。共通設定と行ごとに指定できます（行の設定を持たない行は共通設定に従います）。
+- どちらも新しいアニメーションカーブを増やしません（位置の既存カーブに含まれます）。

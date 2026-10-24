@@ -74,6 +74,10 @@ namespace LyricParticleLive
             sb.Append("次の項目名だけを style に書けます。これ以外の項目名は取り込み時にエラーです。\n");
             foreach (var f in LyricDirectionSchema.AllFields) sb.Append("- ").Append(Describe(f, r.WholeSong)).Append('\n');
             sb.Append("\n");
+            sb.Append("## 演出の補足\n");
+            sb.Append("- path に helix を指定すると、move（表示中の移動量）の向きへ進みながら、半径 radius × pathStrength、turns 回転するらせんになります。move が [0, 0, 0] のときは奥行き（z）方向が軸です。helix では pathRotation は使いません。他の path では pathStrength は使いません。\n");
+            sb.Append("- helix で動きを見せるには、path に加えて radius・turns を設定してください（move も指定すると軸が決まります）。\n");
+            sb.Append("- staggerOrder は文字ごとの時間差（stagger）の並びです。forward は先頭の文字から、reverse は最後の文字から順に出現します。出現・消滅の種類（entrance・exit）と組み合わせられます。行の開始・終了時刻は変わりません。\n\n");
 
             sb.Append("## 出力ルール\n");
             sb.Append("1. 出力は演出JSONだけにします。説明文・コメント・Markdownのコードブロックは付けないでください。\n");
