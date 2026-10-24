@@ -16,7 +16,7 @@ static class T
 static class Program
 {
     // Field-by-field dump of everything LyricSong would serialize (lines, styles, characters).
-    static string Dump(object v, int depth = 0)
+    internal static string Dump(object v, int depth = 0)
     {
         if (v == null) return "null";
         var t = v.GetType();
@@ -26,7 +26,7 @@ static class Program
         return "{" + string.Join(";", t.GetFields(BindingFlags.Public | BindingFlags.Instance).Select(f => f.Name + "=" + Dump(f.GetValue(v), depth + 1)).ToArray()) + "}";
     }
 
-    static LyricSong MakeSong()
+    internal static LyricSong MakeSong()
     {
         var s = ScriptableObject.CreateInstance<LyricSong>();
         s.useWindowsFont = true; s.bpm = 128;
@@ -224,6 +224,7 @@ static class Program
     {
         JsonTests();
         PlannerTests();
+        PromptTests.Run();
         // writer round trip: parse(write(x)) preserves structure and special characters
         var o = new JsonObject(); o.Add("s", "a\"b\\c\n\u0001光"); o.Add("n", 0.22f); o.Add("l", new List<object> { 1, 2.5f, true, null });
         var back = (JsonObject)LyricJsonReader.Parse(LyricJsonWriter.Write(o));
