@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -20,7 +21,16 @@ namespace LyricParticleLive
         [NonSerialized] string checkedJson, status;
         [NonSerialized] LyricSong checkedSong;
         [NonSerialized] MessageType statusType = MessageType.Info;
-        Vector2 inputScroll, diffScroll;
+        Vector2 inputScroll, diffScroll, mainScroll, promptScroll;
+
+        // AI prompt (copy & paste workflow; nothing is sent anywhere)
+        [SerializeField] string aiRequest = "";
+        [SerializeField] bool aiWhole = true, aiFoldout = true;
+        [SerializeField] int aiFirst = 1, aiLast = 1; // 1-based in the UI
+        [NonSerialized] string prompt;
+        [NonSerialized] DirectionPromptResult promptResult;
+        [NonSerialized] DirectionPromptRequest scopeRequest;
+        [SerializeField] bool restrictToScope = true;
 
         [MenuItem("Meno Tools/Lyric Particle Live/演出JSON（書き出し・取り込み）")]
         public static void Open()
@@ -45,11 +55,16 @@ namespace LyricParticleLive
                 var open = Resources.FindObjectsOfTypeAll<LyricLiveWindow>().FirstOrDefault(w => w.Song);
                 if (open) song = open.Song;
             }
+            mainScroll = EditorGUILayout.BeginScrollView(mainScroll);
             EditorGUI.BeginChangeCheck();
             song = (LyricSong)EditorGUILayout.ObjectField("歌詞プロジェクト", song, typeof(LyricSong), false);
             if (EditorGUI.EndChangeCheck()) Invalidate();
             EditorGUILayout.HelpBox("現在の演出設定をJSONで書き出し、編集または他ツールで作成したJSONを検証・差分確認してから適用します。AI通信は行いません。指定した項目だけを変更し、歌詞・時刻・フォントは変更しません。", MessageType.None);
 
+            DrawAi();
+
+            GUILayout.Space(6);
+            GUILayout.Label("2. 演出JSONの書き出し・取り込み", EditorStyles.boldLabel);
             using (new EditorGUI.DisabledScope(!song))
             {
                 EditorGUILayout.BeginHorizontal();
@@ -60,7 +75,7 @@ namespace LyricParticleLive
 
             GUILayout.Space(4);
             EditorGUILayout.BeginHorizontal();
-            GUILayout.Label("取り込むJSON（貼り付け可）", EditorStyles.boldLabel);
+            GUILayout.Label("取り込むJSON（AIの回答を貼り付け可）", EditorStyles.boldLabel);
             GUILayout.FlexibleSpace();
             if (GUILayout.Button("ファイルを読み込み…", GUILayout.Width(150))) Guard(LoadFile);
             EditorGUILayout.EndHorizontal();
@@ -68,6 +83,12 @@ namespace LyricParticleLive
             json = EditorGUILayout.TextArea(json, GUILayout.ExpandHeight(true));
             EditorGUILayout.EndScrollView();
 
+            if (scopeRequest != null && !scopeRequest.WholeSong)
+            {
+                EditorGUI.BeginChangeCheck();
+                restrictToScope = EditorGUILayout.ToggleLeft("生成したプロンプトの対象範囲（" + (scopeRequest.FirstLine + 1) + "〜" + (scopeRequest.LastLine + 1) + "行）外の変更と共通設定を拒否", restrictToScope);
+                if (EditorGUI.EndChangeCheck()) Invalidate();
+            }
             using (new EditorGUI.DisabledScope(!song || string.IsNullOrWhiteSpace(json)))
                 if (GUILayout.Button("検証して差分を表示", GUILayout.Height(26))) Guard(Validate);
 
@@ -76,6 +97,49 @@ namespace LyricParticleLive
             if (!fresh && (parsed != null || plan != null))
                 EditorGUILayout.HelpBox("入力または対象が変わりました。「検証して差分を表示」をやり直してください。", MessageType.Warning);
             DrawResult(fresh);
+            EditorGUILayout.EndScrollView();
+        }
+
+        void DrawAi()
+        {
+            aiFoldout = EditorGUILayout.Foldout(aiFoldout, "1. AIに演出を依頼するプロンプトを作る（コピー＆ペースト方式）", true);
+            if (!aiFoldout) return;
+            EditorGUILayout.HelpBox("このツールはAIに接続しません。生成したプロンプトを自分でコピーし、ClaudeなどのAIに貼り付けてください。プロンプトには歌詞・時刻・BPM・現在の演出設定が含まれるため、貼り付ける前に内容を確認してください。AIは音源を聴いていません。返ってきたJSONを下の欄に貼り付けて検証・差分確認・適用します。", MessageType.Info);
+            GUILayout.Label("演出の希望（自由な日本語）");
+            aiRequest = EditorGUILayout.TextArea(aiRequest ?? "", GUILayout.MinHeight(64));
+            aiWhole = EditorGUILayout.Popup("対象範囲", aiWhole ? 0 : 1, new[] { "楽曲全体", "指定した行の範囲" }) == 0;
+            int count = song ? Mathf.Max(1, song.lines.Count) : 1;
+            if (!aiWhole)
+            {
+                EditorGUILayout.BeginHorizontal();
+                aiFirst = Mathf.Clamp(EditorGUILayout.IntField("開始行（1〜" + count + "）", aiFirst), 1, count);
+                aiLast = Mathf.Clamp(EditorGUILayout.IntField("終了行", aiLast), 1, count);
+                EditorGUILayout.EndHorizontal();
+                EditorGUILayout.HelpBox("範囲外の歌詞・設定は、プロンプトに含めず、AIにも変更しないよう指示します。", MessageType.None);
+            }
+            using (new EditorGUI.DisabledScope(!song))
+                if (GUILayout.Button("プロンプトを生成", GUILayout.Height(24))) Guard(GeneratePrompt);
+            if (promptResult == null) return;
+            foreach (string e in promptResult.Errors) EditorGUILayout.HelpBox(e, MessageType.Error);
+            foreach (string w in promptResult.Warnings) EditorGUILayout.HelpBox(w, MessageType.Warning);
+            if (prompt == null) return;
+            promptScroll = EditorGUILayout.BeginScrollView(promptScroll, GUILayout.Height(130));
+            EditorGUILayout.SelectableLabel(prompt, EditorStyles.textArea, GUILayout.Height(Mathf.Min(8000, 15 * (prompt.Split('\n').Length + 1))));
+            EditorGUILayout.EndScrollView();
+            if (GUILayout.Button("プロンプトをコピー（" + prompt.Length + " 文字）", GUILayout.Height(24)))
+            {
+                EditorGUIUtility.systemCopyBuffer = prompt;
+                Say("プロンプトをクリップボードにコピーしました。AIに貼り付けて、返ってきたJSONを下の欄に貼り付けてください。", MessageType.Info);
+            }
+        }
+
+        void GeneratePrompt()
+        {
+            var request = new DirectionPromptRequest { Request = aiRequest, WholeSong = aiWhole, FirstLine = aiFirst - 1, LastLine = aiLast - 1 };
+            promptResult = LyricDirectionPrompt.Build(song, request);
+            prompt = promptResult.Ok ? promptResult.Text : null;
+            scopeRequest = promptResult.Ok ? request : null;
+            Invalidate();
         }
 
         void DrawResult(bool fresh)
@@ -130,8 +194,14 @@ namespace LyricParticleLive
         void Validate()
         {
             checkedJson = json; checkedSong = song;
-            parsed = LyricDirectionSchema.Parse(json);
+            parsed = LyricDirectionSchema.Parse(LyricDirectionPrompt.ExtractJson(json));
             plan = parsed.Ok ? LyricDirectionPlanner.Plan(song, parsed.Doc) : null;
+            // Range-limited prompt: refuse answers that touch common or lines outside the requested range.
+            if (plan != null && restrictToScope && scopeRequest != null && !scopeRequest.WholeSong)
+            {
+                plan.Errors.AddRange(LyricDirectionPrompt.CheckScope(parsed.Doc, scopeRequest));
+                if (plan.Errors.Count > 0) plan.Changes.Clear();
+            }
             if (!parsed.Ok) Say("JSONの形式に問題があります。", MessageType.Error);
             else if (plan.Errors.Count > 0) Say("対象の歌詞プロジェクトと一致しない、または不正な値があります。", MessageType.Error);
             else if (plan.Changes.Count == 0) Say("現在の設定との差はありません。", MessageType.Info);
