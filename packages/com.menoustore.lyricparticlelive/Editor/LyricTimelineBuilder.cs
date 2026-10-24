@@ -87,6 +87,7 @@ namespace LyricParticleLive
                         if(ci+1<line.text.Length)width+=spacing;
                     }
                     float x=-width/2;
+                    int staggerOrder=line.customStyle?line.staggerOrder:song.staggerOrder;
                     float gap=Mathf.Min(stagger,Mathf.Max(0,line.end-line.start-song.LineStyle(line).enter)/Mathf.Max(1,line.text.Length-1));
                     for(int ci=0;ci<line.text.Length;ci++)
                     {
@@ -103,7 +104,7 @@ namespace LyricParticleLive
                         }
                         x+=g.advance/64f*s.height*s.proportions.x+spacing;
                         if(char.IsWhiteSpace(c) || g.glyphWidth==0 || g.glyphHeight==0)continue;
-                        float start=line.start+ci*gap+s.delay, end=line.end+s.endOffset;
+                        float start=line.start+LyricMotion.StaggerSlot(ci,line.text.Length,staggerOrder)*gap+s.delay, end=line.end+s.endOffset;
                         if(start<0 || end<=start)throw new InvalidOperationException((li+1)+"行目「"+c+"」の終了は開始より後、開始は0以上にしてください。");
                         var glyph=new LyricGlyph { style=s,restPosition=rest,start=start,end=end,lineIndex=li,characterIndex=ci };
                         rig.glyphs.Add(glyph);
@@ -124,7 +125,7 @@ namespace LyricParticleLive
                         rig.bounds.Encapsulate(rest+s.move+Vector3.one*(s.scatterDistance+s.height));
                         rig.bounds.Encapsulate(rest+s.move-Vector3.one*(s.scatterDistance+s.height));
                         rig.bounds.Encapsulate(rest+Vector3.one*s.height);rig.bounds.Encapsulate(rest-Vector3.one*s.height);
-                        float reach=Mathf.Max(s.path>=2?s.radius*2:0,s.path==1?Mathf.Max(s.curveA.magnitude,s.curveB.magnitude):0,s.entrance==8?s.entryDistance:0)+s.jitter;
+                        float reach=Mathf.Max(s.path>=2?s.radius*2*Mathf.Max(1,s.pathStrength):0,s.path==1?Mathf.Max(s.curveA.magnitude,s.curveB.magnitude):0,s.entrance==8?s.entryDistance:0)+s.jitter;
                         if(reach>0){rig.bounds.Encapsulate(rest+Vector3.one*reach);rig.bounds.Encapsulate(rest-Vector3.one*reach);}
                     }
                 }
@@ -199,6 +200,7 @@ namespace LyricParticleLive
                 var route=new Vector3(Mathf.Sin(a)*s.radius,(Mathf.Cos(a)-1)*s.radius,s.path==3?progress*s.move.z:0);
                 p=g.restPosition+Quaternion.Euler(s.pathRotation)*route+(s.path==2?s.move*progress:new Vector3(s.move.x,s.move.y,0)*progress);
             }
+            else if(s.path==LyricMotion.PathHelix)p=g.restPosition+LyricMotion.Helix(s.move,s.radius,s.pathStrength,s.turns,progress);
             var euler=s.rotation;float scale=1;
             if(s.entrance==0)p.y-=.3f*(1-ease);
             else if(s.entrance==1)p.x-=.5f*(1-ease);

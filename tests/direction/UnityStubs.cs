@@ -46,6 +46,10 @@ namespace UnityEngine
         public static float Max(float a, float b) { return a > b ? a : b; }
         public static float Min(float a, float b) { return a < b ? a : b; }
         public static float Clamp(float v, float a, float b) { return v < a ? a : v > b ? b : v; }
+        public const float PI = 3.14159265358979f;
+        public static float Abs(float v) { return v < 0 ? -v : v; }
+        public static float Sin(float v) { return (float)System.Math.Sin(v); }
+        public static float Cos(float v) { return (float)System.Math.Cos(v); }
     }
     public struct Vector2
     {
@@ -55,6 +59,12 @@ namespace UnityEngine
     public struct Vector3
     {
         public float x, y, z; public Vector3(float x, float y, float z) { this.x = x; this.y = y; this.z = z; }
+        public float sqrMagnitude { get { return x * x + y * y + z * z; } }
+        public float magnitude { get { return (float)System.Math.Sqrt(sqrMagnitude); } }
+        public Vector3 normalized { get { float m = magnitude; return m > 1e-5f ? new Vector3(x / m, y / m, z / m) : new Vector3(0, 0, 0); } }
+        public static Vector3 Cross(Vector3 a, Vector3 b) { return new Vector3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x); }
+        public static Vector3 operator +(Vector3 a, Vector3 b) { return new Vector3(a.x + b.x, a.y + b.y, a.z + b.z); }
+        public static Vector3 operator *(Vector3 a, float f) { return new Vector3(a.x * f, a.y * f, a.z * f); }
     }
     public struct Color
     {

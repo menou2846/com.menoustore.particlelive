@@ -58,7 +58,8 @@ namespace LyricParticleLive
             "bounceIn","assemble3D","stretchVertical","stretchHorizontal","unwarp","rotate3D","neonOn" };
         public static readonly string[] ExitIds = {
             "scatter","fadeOut","shrink","riseAway","fall","spinShrink","recedeDepth","flowRight","flowLeft","directional" };
-        public static readonly string[] PathIds = { "line","bezier","circle","spiral" };
+        public static readonly string[] PathIds = { "line","bezier","circle","spiral","helix" };
+        public static readonly string[] StaggerOrderIds = { "forward","reverse" };
 
         static DirectionField F(string name, float min, float max, bool common = false, bool character = true)
         { return new DirectionField { Name = name, Kind = DirectionFieldKind.Float, Min = min, Max = max, InCommon = common, InCharacter = character }; }
@@ -82,7 +83,7 @@ namespace LyricParticleLive
             V("move", DirectionFieldKind.Vec3, -100, 100), F("drift", 0, 10, true),
             F("scatterTime", .01f, 60, true), F("scatterDistance", 0, 100, true),
             E("path", PathIds), V("curveA", DirectionFieldKind.Vec3, -100, 100), V("curveB", DirectionFieldKind.Vec3, -100, 100),
-            F("radius", 0, 100), F("turns", -100, 100), V("pathRotation", DirectionFieldKind.Vec3, -3600, 3600), F("entryDistance", 0, 100),
+            F("radius", 0, 100), F("turns", -100, 100), F("pathStrength", 0, 5), V("pathRotation", DirectionFieldKind.Vec3, -3600, 3600), F("entryDistance", 0, 100),
             F("jitter", 0, 10), F("frequency", .1f, 15), F("glitch", 0, 1), F("warp", 0, 1),
             B("background"), C("backgroundColor")
         };
@@ -90,7 +91,8 @@ namespace LyricParticleLive
         // Line/song-wide spacing. Not allowed per character.
         public static readonly DirectionField[] LayoutFields = {
             new DirectionField { Name = "spacing", Kind = DirectionFieldKind.Float, Min = -1, Max = 10, Layout = true, InCommon = true },
-            new DirectionField { Name = "stagger", Kind = DirectionFieldKind.Float, Min = 0, Max = 10, Layout = true, InCommon = true }
+            new DirectionField { Name = "stagger", Kind = DirectionFieldKind.Float, Min = 0, Max = 10, Layout = true, InCommon = true },
+            new DirectionField { Name = "staggerOrder", Kind = DirectionFieldKind.Enum, Ids = StaggerOrderIds, Layout = true, InCommon = true }
         };
 
         public static IEnumerable<DirectionField> AllFields { get { return StyleFields.Concat(LayoutFields); } }

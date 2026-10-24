@@ -201,7 +201,7 @@ namespace LyricParticleLive
             if(song.exit==9)song.exitDirection=EditorGUILayout.Vector3Field("消滅時の移動量（m）",song.exitDirection);
             song.enter=Mathf.Max(.01f,EditorGUILayout.FloatField("出現時間（秒）",song.enter));song.scatterTime=Mathf.Max(.01f,EditorGUILayout.FloatField("消滅時間（秒）",song.scatterTime));
             song.scatterDistance=Mathf.Max(0,EditorGUILayout.FloatField("散る距離（m）",song.scatterDistance));song.drift=Mathf.Max(0,EditorGUILayout.FloatField("浮遊（m）",song.drift));
-            song.spacing=EditorGUILayout.FloatField("字間（m）",song.spacing);song.stagger=Mathf.Max(0,EditorGUILayout.FloatField("文字ごとの時間差（秒）",song.stagger));
+            song.spacing=EditorGUILayout.FloatField("字間（m）",song.spacing);song.stagger=Mathf.Max(0,EditorGUILayout.FloatField("文字ごとの時間差（秒）",song.stagger));song.staggerOrder=EditorGUILayout.Popup("時間差の順序",song.staggerOrder,LyricMotion.StaggerOrderNames);
             song.layout=EditorGUILayout.Popup("全行の配置",song.layout,new[]{"横並び","円形","アーチ","らせん"});
             if(song.layout!=0){song.layoutRadius=Mathf.Max(.01f,EditorGUILayout.FloatField("配置半径（m）",song.layoutRadius));song.layoutRotation=EditorGUILayout.Vector3Field("配置面の角度",song.layoutRotation);}
             song.position=EditorGUILayout.Vector3Field("全体の位置",song.position);song.rotation=EditorGUILayout.Vector3Field("全体の角度",song.rotation);
@@ -241,13 +241,13 @@ namespace LyricParticleLive
                 EditorGUILayout.EndHorizontal();
                 int count=line.characters.Count(c=>c.custom);EditorGUILayout.HelpBox((line.customStyle?"行設定を使用中。":"現在は共通値を使用。編集すると行設定になります。")+(count>0?" 個別設定のある "+count+" 文字はそちらが優先されます。":" この行の全ての文字に適用されます。"),MessageType.Info);
                 var settings=song.LineStyle(line);
-                EditorGUILayout.BeginHorizontal();linePreset=EditorGUILayout.Popup(linePreset,new[]{"3D集合","曲線","円軌道","らせん","震え","グリッチ","ネオン","背景"});
+                EditorGUILayout.BeginHorizontal();linePreset=EditorGUILayout.Popup(linePreset,new[]{"3D集合","曲線","円軌道","らせん","震え","グリッチ","ネオン","背景","3Dらせん（軸移動）"});
                 if(GUILayout.Button("行にプリセット適用",GUILayout.Width(135))){ApplyPreset(settings,linePreset);SaveLineStyle(line,settings);MarkChanged();}
                 EditorGUILayout.EndHorizontal();
-                float spacing=line.customStyle?line.spacing:song.spacing,stagger=line.customStyle?line.stagger:song.stagger;
-                EditorGUI.BeginChangeCheck();spacing=EditorGUILayout.FloatField("この行の字間（m）",spacing);stagger=Mathf.Max(0,EditorGUILayout.FloatField("この行の文字時間差（秒）",stagger));
+                float spacing=line.customStyle?line.spacing:song.spacing,stagger=line.customStyle?line.stagger:song.stagger;int order=line.customStyle?line.staggerOrder:song.staggerOrder;
+                EditorGUI.BeginChangeCheck();spacing=EditorGUILayout.FloatField("この行の字間（m）",spacing);stagger=Mathf.Max(0,EditorGUILayout.FloatField("この行の文字時間差（秒）",stagger));order=EditorGUILayout.Popup("この行の時間差の順序",order,LyricMotion.StaggerOrderNames);
                 bool layoutChanged=EditorGUI.EndChangeCheck();bool styleChanged=DrawStyle(settings);
-                if(layoutChanged||styleChanged){SaveLineStyle(line,settings);line.spacing=spacing;line.stagger=stagger;MarkChanged();}
+                if(layoutChanged||styleChanged){SaveLineStyle(line,settings);line.spacing=spacing;line.stagger=stagger;line.staggerOrder=order;MarkChanged();}
             }
             else
             {
@@ -267,10 +267,10 @@ namespace LyricParticleLive
                 if(DrawStyle(settings)){character.custom=true;character.style=settings;MarkChanged();}
             }
         }
-        void SaveLineStyle(LyricLine line,CharacterStyle settings){if(!line.customStyle){line.spacing=song.spacing;line.stagger=song.stagger;}line.customStyle=true;line.style=settings;}
+        void SaveLineStyle(LyricLine line,CharacterStyle settings){if(!line.customStyle){line.spacing=song.spacing;line.stagger=song.stagger;line.staggerOrder=song.staggerOrder;}line.customStyle=true;line.style=settings;}
         static void ApplyPreset(CharacterStyle s,int preset)
         {
-            if(preset==0)s.entrance=8;else if(preset==1){s.path=1;s.move=new Vector3(.6f,0,.6f);}else if(preset==2)s.path=2;else if(preset==3){s.path=3;s.move=new Vector3(0,0,1);}else if(preset==4)s.jitter=.02f;else if(preset==5)s.glitch=.65f;else if(preset==6)s.entrance=13;else s.background=true;
+            if(preset==0)s.entrance=8;else if(preset==1){s.path=1;s.move=new Vector3(.6f,0,.6f);}else if(preset==2)s.path=2;else if(preset==3){s.path=3;s.move=new Vector3(0,0,1);}else if(preset==4)s.jitter=.02f;else if(preset==5)s.glitch=.65f;else if(preset==6)s.entrance=13;else if(preset==7)s.background=true;else if(preset==8){s.path=LyricMotion.PathHelix;s.move=new Vector3(0,0,1);s.radius=.3f;s.turns=2;s.pathStrength=1;}
         }
         bool DrawStyle(CharacterStyle s)
         {
@@ -286,9 +286,10 @@ namespace LyricParticleLive
             spatialOpen=EditorGUILayout.Foldout(spatialOpen,"3Dの軌道",true);
             if(spatialOpen)
             {
-                s.path=EditorGUILayout.Popup("移動経路",s.path,new[]{"直線","ベジェ曲線","円軌道","らせん"});
+                s.path=EditorGUILayout.Popup("移動経路",s.path,new[]{"直線","ベジェ曲線","円軌道","らせん","3Dらせん（移動方向を軸に回る）"});
                 if(s.path==1){s.curveA=EditorGUILayout.Vector3Field("開始側の曲がり",s.curveA);s.curveB=EditorGUILayout.Vector3Field("終了側の曲がり",s.curveB);}
-                if(s.path>=2){s.radius=Mathf.Max(0,EditorGUILayout.FloatField("軌道半径（m）",s.radius));s.turns=EditorGUILayout.FloatField("周回数",s.turns);s.pathRotation=EditorGUILayout.Vector3Field("軌道面の角度",s.pathRotation);}
+                if(s.path>=2){s.radius=Mathf.Max(0,EditorGUILayout.FloatField("軌道半径（m）",s.radius));s.turns=EditorGUILayout.FloatField("周回数",s.turns);if(s.path<LyricMotion.PathHelix)s.pathRotation=EditorGUILayout.Vector3Field("軌道面の角度",s.pathRotation);}
+                if(s.path==LyricMotion.PathHelix){s.pathStrength=Mathf.Clamp(EditorGUILayout.Slider("動きの強さ（半径に掛ける）",s.pathStrength,0,5),0,5);EditorGUILayout.HelpBox("「表示中の移動量」の向きに進みながら回ります（0のときは奥行きZ方向）。",MessageType.None);}
                 s.entryDistance=Mathf.Max(0,EditorGUILayout.FloatField("3D集合の広がり（m）",s.entryDistance));
             }
             effectsOpen=EditorGUILayout.Foldout(effectsOpen,"震え・色ズレ・歪み・背景",true);

@@ -20,6 +20,7 @@ namespace LyricParticleLive
         public string windowsFont="Yu Gothic";
         public Font font;
         public float spacing=.02f,stagger=.045f;
+        public int staggerOrder; // 0 = first character first, 1 = last character first
 
         public void SyncCharacters()
         {
@@ -67,6 +68,7 @@ namespace LyricParticleLive
         public int path;
         public Vector3 curveA=new Vector3(0,.5f,.5f),curveB=new Vector3(0,.5f,-.5f),pathRotation;
         public float radius=.4f,turns=1,entryDistance=1,jitter,frequency=8,glitch,warp;
+        public float pathStrength=1; // orbit scale for the helix path only
         public bool background;
         public Color backgroundColor=new Color(.03f,.08f,.16f,.85f);
         public Color color = new Color(.4f,.85f,1);
@@ -87,6 +89,7 @@ namespace LyricParticleLive
         public int fbxQuality=64;
         public float bpm = 120, beatOffset, beatsPerLine = 4;
         public float height = .22f, spacing = .02f, enter = .35f, stagger = .045f, scatterTime = .8f;
+        public int staggerOrder;
         public float scatterDistance = .65f, drift = .04f, brightness = 1.5f;
         public int divisions = 8, entrance;
         public int exit;
