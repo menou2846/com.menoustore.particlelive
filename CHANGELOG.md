@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- 演出JSON（`lyricparticlelive.direction/1`）の書き出し・取り込み前検証・差分プレビュー・Undo付き適用を追加(`Meno Tools > Lyric Particle Live > 演出JSON（書き出し・取り込み）`)。既存の保存形式・演出int値・生成処理は変更なし。詳細は `Documentation~/DirectionJson_JA.md`
+
 ## [1.0.0] - 2026-09-12
 
 - `com.menoustore.lyricparticlelive`(旧 `G:\unity\particlelive_202604\Assets\LyricParticleLive`, v0.7.3)を初回パッケージ化

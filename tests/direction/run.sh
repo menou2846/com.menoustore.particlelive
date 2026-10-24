@@ -1,0 +1,8 @@
+#!/bin/bash
+# Runs the Unity-independent direction tests under Mono (compiles the real package sources against UnityStubs.cs).
+set -e
+cd "$(dirname "$0")"
+E=../../packages/com.menoustore.lyricparticlelive/Editor
+mcs -nowarn:0168,0219,0414 -out:/tmp/direction_tests.exe UnityStubs.cs Tests.cs \
+  $E/LyricSong.cs $E/LyricDirectionJson.cs $E/LyricDirectionSchema.cs $E/LyricDirectionPlanner.cs
+LANG=C.UTF-8 MONO_IOMAP=all mono /tmp/direction_tests.exe

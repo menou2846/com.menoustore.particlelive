@@ -2,6 +2,10 @@
 
 メニューは `Meno Tools > Lyric Particle Live` に統一しました。開発元は `C:\_VPMDev\com.menoustore.particlelive` です。以下の0.x表記は移植前の機能履歴です。
 
+# 演出JSONの書き出し・取り込み（開発中）
+
+`Meno Tools > Lyric Particle Live > 演出JSON（書き出し・取り込み）` で、演出設定をJSONで書き出し、検証・差分確認のうえUndo付きで取り込めます。AI通信は行いません。仕様は `Documentation~/DirectionJson_JA.md`。Unity実機は未検証です。
+
 # Lyric Particle Live 0.7.3
 
 Unityで歌詞を行・文字単位に調整し、Timeline用Prefabとアニメーション、厚み付き文字FBXと再生用Prefabを生成するツールです。
