@@ -1,3 +1,7 @@
+# VPMパッケージ 2.0.0-beta.1（検証用ベータ）
+
+演出JSON・AI演出プロンプト・3Dらせん・文字時間差の順序を含みます。Unity実機での検証はこれからです。安定版は 1.0.1 です。
+
 # VPMパッケージ 1.0.1
 
 メニューは `Meno Tools > Lyric Particle Live` に統一しました。開発元は `C:\_VPMDev\com.menoustore.particlelive` です。以下の0.x表記は移植前の機能履歴です。

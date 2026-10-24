@@ -26,6 +26,8 @@ jobs:
             zipfile="/tmp/dist/${name}-${version}.zip"
             (cd "$dir" && zip -r "$zipfile" . -x ".git/*")
             sha256=$(sha256sum "$zipfile" | cut -d' ' -f1)
+            # Keep the tagged commit's package.json: after "git checkout main" below, packages/ is main's copy.
+            cp "$dir/package.json" "/tmp/dist/${name}.package.json"
             echo "$name|$version|$sha256|$zipfile" >> /tmp/dist/manifest.txt
           done
 
@@ -36,10 +38,14 @@ jobs:
           mkdir -p Releases
 
           while IFS='|' read -r name version sha256 zipfile; do
+            if [ -e "Releases/${name}-${version}.zip" ]; then
+              echo "Releases/${name}-${version}.zip already exists; refusing to overwrite a released version." >&2
+              exit 1
+            fi
             cp "$zipfile" "Releases/${name}-${version}.zip"
             url="https://raw.githubusercontent.com/${{ github.repository }}/main/Releases/${name}-${version}.zip"
             python3 .github/scripts/update_index.py \
-              "packages/${name}/package.json" \
+              "/tmp/dist/${name}.package.json" \
               "$name" "$version" "$sha256" "$url" "${{ github.repository }}"
           done < /tmp/dist/manifest.txt
 
