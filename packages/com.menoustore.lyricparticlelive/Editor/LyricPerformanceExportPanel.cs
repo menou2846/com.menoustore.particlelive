@@ -9,6 +9,7 @@ namespace LyricParticleLive
     public sealed class LyricPerformanceExportPanel
     {
         const string FolderKey = "LyricParticleLive.PerformanceExportFolder";
+        const string OptimizeKey = "LyricParticleLive.PerformanceExportOptimize";
         string folder;
         string message;
         bool failed;
@@ -38,6 +39,11 @@ namespace LyricParticleLive
             if (GUILayout.Button("選択", GUILayout.Width(50))) Choose();
             EditorGUILayout.EndHorizontal();
             EditorGUILayout.HelpBox("出力先に新しいフォルダーを作成します。既存ファイルは上書きしません。失敗時は作成したフォルダーを削除します。プレビュー表示（表示チェック）は出力に影響せず、有効なトラックのみ出力します。", MessageType.None);
+
+            bool optimize = EditorPrefs.GetBool(OptimizeKey, true);
+            bool toggled = EditorGUILayout.ToggleLeft("AnimationClipを軽量化（見た目が変わらない固定・定数カーブを省く）", optimize);
+            if (toggled != optimize) EditorPrefs.SetBool(OptimizeKey, toggled);
+            EditorGUILayout.HelpBox("OFFで従来どおりの全カーブを出力します。計測結果（時間・Binding・キー・ファイルサイズ）はConsoleの [LyricPerf] に表示されます。ON/OFFで同じ曲を出力すると比較できます。", MessageType.None);
 
             using (new EditorGUI.DisabledScope(!plan.IsValid))
                 if (GUILayout.Button("Performanceを出力", GUILayout.Height(30))) Run(performance, plan, beforeExport);
@@ -71,10 +77,16 @@ namespace LyricParticleLive
                 if (plan.IsLarge && !EditorUtility.DisplayDialog("大量の文字オブジェクト", "文字オブジェクトが約" + plan.estimatedGlyphs + "個になります。生成に時間がかかり、Prefabも重くなります。続行しますか？", "続行", "キャンセル")) return;
                 if (beforeExport != null) beforeExport();
                 AssetDatabase.SaveAssets();
-                last = LyricPerformanceExporter.Export(performance, Folder);
+                last = LyricPerformanceExporter.Export(performance, Folder, new LyricExportOptions { optimizeClips = EditorPrefs.GetBool(OptimizeKey, true) });
                 failed = false;
-                message = "出力しました：" + last.folder + "\nトラック: " + string.Join(", ", last.trackNames.ToArray()) + " / 文字オブジェクト " + last.glyphCount + "個";
+                message = "出力しました：" + last.folder + "\nトラック: " + string.Join(", ", last.trackNames.ToArray()) + " / 文字オブジェクト " + last.glyphCount + "個" +
+                    (last.metrics != null ? "\n" + last.metrics.Summary() : "");
                 Select(last.prefabPath);
+            }
+            catch (OperationCanceledException)
+            {
+                failed = true; last = null;
+                message = "出力をキャンセルしました（作成途中のフォルダーは削除済みです）。";
             }
             catch (Exception ex)
             {
