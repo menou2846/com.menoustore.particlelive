@@ -249,7 +249,18 @@ namespace LyricParticleLive
         public static AnimationClip MakeClip(LyricRig rig,float duration,int fps,int lineIndex=-1,float origin=0)
         {
             var clip=new AnimationClip { name=lineIndex<0?"Lyrics":"Line_"+lineIndex.ToString("D3"),frameRate=fps };
-            var bindings=new List<EditorCurveBinding>();var outputCurves=new List<AnimationCurve>();Action<EditorCurveBinding,AnimationCurve> SetCurve=(binding,curve)=>{bindings.Add(binding);outputCurves.Add(curve);};
+            var bindings=new List<EditorCurveBinding>();var outputCurves=new List<AnimationCurve>();
+            BuildCurves(rig,duration,fps,lineIndex,origin,LyricClipOptions.Legacy,null,bindings,outputCurves);
+            AnimationUtility.SetEditorCurves(clip,bindings.ToArray(),outputCurves.ToArray());
+            return clip;
+        }
+
+        // Builds the curves MakeClip writes. With LyricClipOptions.Legacy the result is identical to the former MakeClip body.
+        // Lean options leave out channels whose value the Prefab/Material already holds (verified against the live objects).
+        public static void BuildCurves(LyricRig rig,float duration,int fps,int lineIndex,float origin,LyricClipOptions options,LyricClipStats stats,List<EditorCurveBinding> bindings,List<AnimationCurve> outputCurves)
+        {
+            options=options??LyricClipOptions.Legacy;
+            Action<EditorCurveBinding,AnimationCurve> SetCurve=(binding,curve)=>{bindings.Add(binding);outputCurves.Add(curve);};
             if(lineIndex<0){var visual=rig.root.transform.Find("Visual");for(int axis=0;axis<3;axis++){string suffix="xyz"[axis].ToString();SetCurve(EditorCurveBinding.FloatCurve("Visual",typeof(Transform),"m_LocalPosition."+suffix),AnimationCurve.Constant(0,duration,visual.localPosition[axis]));SetCurve(EditorCurveBinding.FloatCurve("Visual",typeof(Transform),"localEulerAnglesRaw."+suffix),AnimationCurve.Constant(0,duration,visual.localEulerAngles[axis]));}}
             foreach(var glyph in rig.glyphs.Where(g=>lineIndex<0 || g.lineIndex==lineIndex))
             {
@@ -259,27 +270,79 @@ namespace LyricParticleLive
                 foreach(float t in new[]{from,Mathf.Min(glyph.end,glyph.start+glyph.style.enter)-origin,glyph.end-origin,to})
                     if(t>=0&&t<=duration)times.Add(t);
                 for(int f=Mathf.CeilToInt(from*fps);f<=Mathf.FloorToInt(to*fps);f++)times.Add((float)f/fps);
-                var curves=Enumerable.Range(0,15).Select(_=>new AnimationCurve()).ToArray();
+                var curves=Enumerable.Range(0,LyricClipChannels.Count).Select(_=>new AnimationCurve()).ToArray();
+                var samples=new float[LyricClipChannels.Count][];for(int n=0;n<samples.Length;n++)samples[n]=new float[times.Count];
+                int sampleIndex=0;
                 foreach(float t in times)
                 {
                     var pose=Evaluate(glyph,t+origin);
                     float[] v={pose.position.x,pose.position.y,pose.position.z,pose.euler.x,pose.euler.y,pose.euler.z,pose.scale.x,pose.scale.y,pose.scale.z,pose.opacity,pose.scatter,pose.glitch,pose.warp,pose.phase,pose.glow};
-                    for(int n=0;n<v.Length;n++)curves[n].AddKey(t,v[n]);
-                }
-                string[] properties={"m_LocalPosition.x","m_LocalPosition.y","m_LocalPosition.z","localEulerAnglesRaw.x","localEulerAnglesRaw.y","localEulerAnglesRaw.z","m_LocalScale.x","m_LocalScale.y","m_LocalScale.z","material._Opacity","material._Scatter","material._Glitch","material._Warp","material._Phase","material._Glow"};
-                for(int n=0;n<curves.Length;n++)
-                {
-                    curves[n]=LyricCurveOptimizer.Linear(curves[n]);
-                    SetCurve(EditorCurveBinding.FloatCurve(path,n<9?typeof(Transform):typeof(MeshRenderer),properties[n]),curves[n]);
+                    for(int n=0;n<v.Length;n++){curves[n].AddKey(t,v[n]);samples[n][sampleIndex]=v[n];}
+                    sampleIndex++;
                 }
                 var style=glyph.style;
-                SetCurve(EditorCurveBinding.FloatCurve(path,typeof(MeshRenderer),"m_Enabled"),LyricCurveOptimizer.Visibility(glyph.start-origin,glyph.end+style.scatterTime-origin,duration));
                 string[] constantNames={"_Distance","_Color.r","_Color.g","_Color.b","_Color.a","_Background","_BackColor.r","_BackColor.g","_BackColor.b","_BackColor.a"};
                 float[] constantValues={style.scatterDistance/style.height,style.color.r*style.brightness,style.color.g*style.brightness,style.color.b*style.brightness,style.color.a,style.background?1:0,style.backgroundColor.r,style.backgroundColor.g,style.backgroundColor.b,style.backgroundColor.a};
-                for(int n=0;n<constantNames.Length;n++)SetCurve(EditorCurveBinding.FloatCurve(path,typeof(MeshRenderer),"material."+constantNames[n]),AnimationCurve.Constant(0,duration,constantValues[n]));
+                // Channels the clip would only repeat are left out when the live Prefab objects already hold the very same value.
+                LyricChannelPlan plan;bool dropFixed=false;
+                if(options.dropFixedMaterial||options.dropConstantShader||options.dropConstantTransform)
+                {
+                    var rest=Evaluate(glyph,-1f);
+                    float[] initial={rest.position.x,rest.position.y,rest.position.z,rest.euler.x,rest.euler.y,rest.euler.z,rest.scale.x,rest.scale.y,rest.scale.z,rest.opacity,rest.scatter,rest.glitch,rest.warp,rest.phase,rest.glow};
+                    plan=LyricClipChannels.Plan(samples,initial,options,TransformHolds(glyph,rest),ShaderHolds(glyph,rest));
+                    dropFixed=options.dropFixedMaterial&&FixedMaterialHolds(glyph,constantNames,constantValues);
+                }
+                else plan=LyricClipChannels.Plan(samples,new float[LyricClipChannels.Count],LyricClipOptions.Legacy,false,false);
+                for(int n=0;n<curves.Length;n++)
+                {
+                    if(!plan.keep[n])continue;
+                    curves[n]=LyricCurveOptimizer.Linear(curves[n]);
+                    SetCurve(EditorCurveBinding.FloatCurve(path,n<LyricClipChannels.TransformCount?typeof(Transform):typeof(MeshRenderer),LyricClipChannels.Properties[n]),curves[n]);
+                }
+                SetCurve(EditorCurveBinding.FloatCurve(path,typeof(MeshRenderer),"m_Enabled"),LyricCurveOptimizer.Visibility(glyph.start-origin,glyph.end+style.scatterTime-origin,duration));
+                if(!dropFixed)for(int n=0;n<constantNames.Length;n++)SetCurve(EditorCurveBinding.FloatCurve(path,typeof(MeshRenderer),"material."+constantNames[n]),AnimationCurve.Constant(0,duration,constantValues[n]));
+                if(stats!=null)
+                {
+                    stats.glyphs++;
+                    stats.droppedConstantTransform+=plan.droppedTransform;stats.droppedConstantShader+=plan.droppedShader;stats.droppedUnneededPhase+=plan.droppedPhase;
+                    int constantDropped=plan.droppedTransform+plan.droppedShader;
+                    stats.droppedKeysEstimate+=constantDropped*2+(plan.droppedPhase>0?times.Count:0);
+                    if(dropFixed){stats.droppedFixedMaterial+=constantNames.Length;stats.droppedKeysEstimate+=constantNames.Length*2;}
+                }
             }
-            AnimationUtility.SetEditorCurves(clip,bindings.ToArray(),outputCurves.ToArray());
-            return clip;
+            if(stats!=null)
+            {
+                stats.bindings+=bindings.Count;
+                foreach(var written in outputCurves)stats.keys+=written.length;
+            }
+        }
+
+        static bool Near(float a,float b){return Mathf.Abs(a-b)<=1e-5f*Mathf.Max(1,Mathf.Abs(b));}
+        // The live Transform really has the initial pose (rotation compared as a rotation, not as Euler numbers).
+        static bool TransformHolds(LyricGlyph g,GlyphPose rest)
+        {
+            var t=g.gameObject.transform;
+            return Near(t.localPosition.x,rest.position.x)&&Near(t.localPosition.y,rest.position.y)&&Near(t.localPosition.z,rest.position.z)
+                &&Near(t.localScale.x,rest.scale.x)&&Near(t.localScale.y,rest.scale.y)&&Near(t.localScale.z,rest.scale.z)
+                &&Quaternion.Angle(t.localRotation,Quaternion.Euler(rest.euler))<.01f;
+        }
+        static bool ShaderHolds(LyricGlyph g,GlyphPose rest)
+        {
+            var m=g.material;if(!m)return false;
+            return Near(m.GetFloat("_Opacity"),rest.opacity)&&Near(m.GetFloat("_Scatter"),rest.scatter)&&Near(m.GetFloat("_Glitch"),rest.glitch)
+                &&Near(m.GetFloat("_Warp"),rest.warp)&&Near(m.GetFloat("_Phase"),rest.phase)&&Near(m.GetFloat("_Glow"),rest.glow);
+        }
+        static bool FixedMaterialHolds(LyricGlyph g,string[] names,float[] values)
+        {
+            var m=g.material;if(!m)return false;
+            for(int i=0;i<names.Length;i++)
+            {
+                string name=names[i];float actual;
+                if(name.Contains(".")){var c=m.GetColor(name.Substring(0,name.IndexOf('.')));switch(name[name.Length-1]){case 'r':actual=c.r;break;case 'g':actual=c.g;break;case 'b':actual=c.b;break;default:actual=c.a;break;}}
+                else actual=m.GetFloat(name);
+                if(!Near(actual,values[i]))return false;
+            }
+            return true;
         }
 
         public static string Export(LyricSong song,bool fbx)
