@@ -45,11 +45,13 @@ namespace LyricParticleLive
 
                 var result = new LyricParticleFusionResult { gpu = gpu, plan = plan, folder = gpu.folder, prefabPath = gpu.prefabPath, clipPath = gpu.clipPath };
                 result.calculated = LyricFusionReport.From(plan, gpu.gpu);
+                CheckBurstLimit(plan);
+                int burstsSet = 0;
                 if (plan.systemCount > 0)
                 {
                     EditorUtility.DisplayProgressBar("Particle Fusionを焼き込み", "Particle Systemを作成しています", .5f);
                     var material = CreateMaterial(gpu.folder);
-                    BakePrefab(gpu.prefabPath, plan, material);
+                    burstsSet = BakePrefab(gpu.prefabPath, plan, material);
                     BakeClip(gpu.clipPath, plan);
                 }
                 result.manifestPath = gpu.folder + "/ParticleFusionManifest.json";
@@ -57,6 +59,9 @@ namespace LyricParticleLive
                 AssetDatabase.SaveAssets(); AssetDatabase.Refresh();
 
                 result.measured = Measure(result);
+                result.measured.burstsSet = burstsSet;
+                if (result.measured.burstsReadBack != plan.burstsTotal)
+                    throw new InvalidOperationException("Unityで読み戻したBurst数（" + result.measured.burstsReadBack + "）が計画（" + plan.burstsTotal + "）と一致しません。ParticleSystemのBurst上限に当たった可能性があります。出力を中止しました。");
                 result.reportPath = gpu.folder + "/ParticleFusionReport.txt";
                 File.WriteAllText(result.reportPath, ReportText(result, plan));
                 AssetDatabase.Refresh();
@@ -68,6 +73,13 @@ namespace LyricParticleLive
                 throw;
             }
             finally { EditorUtility.ClearProgressBar(); }
+        }
+
+        // Unity keeps only 8 bursts per ParticleSystem and drops the rest silently, so this is an error, never a warning or a trim.
+        static void CheckBurstLimit(LyricFusionPlan plan)
+        {
+            string violation = LyricFusionPlanner.FindBurstLimitViolation(plan);
+            if (violation != null) throw new InvalidOperationException(violation);
         }
 
         static Material CreateMaterial(string folder)
@@ -99,24 +111,26 @@ namespace LyricParticleLive
             return material;
         }
 
-        static void BakePrefab(string prefabPath, LyricFusionPlan plan, Material material)
+        static int BakePrefab(string prefabPath, LyricFusionPlan plan, Material material)
         {
+            int set = 0;
             var root = PrefabUtility.LoadPrefabContents(prefabPath);
             try
             {
                 foreach (var emitter in plan.emitters)
                     foreach (var window in emitter.windows)
-                        CreateSystem(root.transform, emitter.layer, window, material);
+                        set += CreateSystem(root.transform, emitter.layer, window, material);
                 bool success;
                 var saved = PrefabUtility.SaveAsPrefabAsset(root, prefabPath, out success);
                 if (!success || !saved) throw new IOException("Prefabを保存できませんでした：" + prefabPath);
+                return set;
             }
             finally { PrefabUtility.UnloadPrefabContents(root); }
         }
 
         // One window = one ParticleSystem. Static: region (position + semi-axes as a unit sphere scaled by the Transform), burst list, look.
         // The system is saved INACTIVE; the output clip switches it on exactly at the window start (the system then counts from its own time 0).
-        static void CreateSystem(Transform parent, LyricParticleLayer layer, LyricFusionWindow window, Material material)
+        static int CreateSystem(Transform parent, LyricParticleLayer layer, LyricFusionWindow window, Material material)
         {
             var go = new GameObject(window.systemName);
             go.transform.SetParent(parent, false);
@@ -143,6 +157,8 @@ namespace LyricParticleLive
             var bursts = new ParticleSystem.Burst[window.bursts.Count];
             for (int i = 0; i < bursts.Length; i++) bursts[i] = new ParticleSystem.Burst(window.bursts[i].time, (short)window.bursts[i].count);
             emission.SetBursts(bursts);
+            if (emission.burstCount != bursts.Length)
+                throw new InvalidOperationException("Particle System「" + window.systemName + "」に設定したBurstが " + emission.burstCount + " 個に打ち切られました（予定 " + bursts.Length + " 個）。");
 
             var shape = ps.shape;
             shape.enabled = true; shape.shapeType = ParticleSystemShapeType.Sphere; shape.radius = 1;
@@ -172,6 +188,7 @@ namespace LyricParticleLive
             renderer.lightProbeUsage = UnityEngine.Rendering.LightProbeUsage.Off; renderer.reflectionProbeUsage = UnityEngine.Rendering.ReflectionProbeUsage.Off;
 
             go.SetActive(false);
+            return bursts.Length;
         }
 
         static void BakeClip(string clipPath, LyricFusionPlan plan)
@@ -209,9 +226,12 @@ namespace LyricParticleLive
                 var materials = new HashSet<Material>();
                 foreach (var renderer in renderers) foreach (var m in renderer.sharedMaterials) if (m) materials.Add(m);
                 report.materials = materials.Count;
-                foreach (var ps in systems) report.maxParticlesSetOnSystems += ps.main.maxParticles;
+                report.burstsReadBack = 0;
+                foreach (var ps in systems) { report.maxParticlesSetOnSystems += ps.main.maxParticles; report.burstsReadBack += ps.emission.burstCount; }
             }
             report.emitterGroups = r.plan.emitters.Count; report.peakParticlesGlobal = r.plan.peakParticlesGlobal; report.bursts = r.plan.burstsTotal;
+            report.maxBurstsPerSystem = r.plan.maxBurstsPerSystem; report.eventsMatched = r.plan.eventsMatched;
+            report.missingEvents = report.burstsReadBack >= 0 ? r.plan.burstsTotal - report.burstsReadBack : r.plan.eventsMatched - r.plan.burstsTotal;
             report.eventsTotal = r.plan.eventsTotal; report.eventsUsed = r.plan.eventsUsed;
             return report;
         }

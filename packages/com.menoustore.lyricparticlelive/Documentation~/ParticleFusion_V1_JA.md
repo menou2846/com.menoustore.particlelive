@@ -31,7 +31,20 @@ Runtime C#、Timeline、PlayableDirector、TSV読み込みは出力に含まれ�
 3. **窓1つにつきParticle System 1個**。窓内のイベントは、窓開始からの相対時刻の**バースト**としてParticle Systemに焼き込む。領域（イベント位置の範囲 + `regionPadding`）は、単位球形状をTransformのPosition/Scaleで楕円体にして静的に設定する（`Scaling Mode = Shape` なので粒サイズは変わらない）。
 4. クリップは `m_IsActive` を窓の開始で1、終了で0にする。**Particle Systemは有効化された瞬間に自分の時刻0から再生される**ので、窓の開始 = 内部時刻0となり、バースト時刻は `イベント時刻 − 窓開始` で一致する。
 
-バースト列はParticle Systemの静的データのため、同じ系統でも窓ごとに別オブジェクトにしています。1文字1個にはならず、デモでは52文字に対して16個（PerTrack）。
+バースト列はParticle Systemの静的データのため、同じ系統でも窓ごとに別オブジェクトにしています。
+
+### Burst上限8個による窓の分割（B2.1）
+
+Unity 2022.3.22f1では、1つのParticle Systemに設定できるBurstは**8個**で、`emission.SetBursts` に9個以上渡すと残りが黙って切り捨てられます（B2初版で、計画208個のうち128個しか焼き込まれないことを実機で確認）。
+
+* 時間的にまとまったイベントの塊を、**時刻順に8個ずつ**別の活動窓（別のParticle System）に分けます。イベントは間引かず、イベント時刻は変えません。
+* 各窓は「**自分の最初のイベントの lead 前から、自分の最後のイベント＋粒子寿命まで**」です。バースト時刻は `イベント絶対時刻 − 新しい窓の開始時刻`。
+* 同じ塊から分けた窓は**時間的に重なります**。前の窓は自分の粒子が消えるまで有効なままなので、生きている粒子は途中で消えません。
+* 領域（位置・楕円体の大きさ）は、窓ごとに自分のイベントだけから計算し直します。トラックごとの奥行きは保たれます。
+* 同時刻のイベント（行末の飛散など）は、同じ瞬間に発火する複数のParticle Systemになります。
+* 防御: 計画側で1窓9個以上になった場合と、Exporter側で設定後の `emission.burstCount` が予定と違う場合・読み戻した総数が計画と違う場合は、**警告ではなくエラーで出力を中止**し、作成途中のフォルダーを削除します。
+
+デモ（52文字）の計画は208 Burstで、PerTrackでは**32個**のParticle System（最大8 Burst/System）に分配されます（B2初版は16個で、Unityが実際に保持したのは208個中128 Burst）。GPUリリックのRenderer 1個に比べると、Renderer総数は増えます。
 
 ### 同期ケース別の保証範囲
 
@@ -64,14 +77,15 @@ Runtime C#、Timeline、PlayableDirector、TSV読み込みは出力に含まれ�
 
 | 項目 | GPU文字のみ（B1） | + Particle Fusion V1 |
 |---|---|---|
-| Particle System | 0 | 16（PerLayer 8 / PerLine 16） |
-| Renderer総数 | 1 | 17（GPU 1 + ParticleSystemRenderer 16） |
+| Particle System | 0 | 32（PerLayer 28 / PerLine 32） |
+| Renderer総数 | 1 | 33（GPU 1 + ParticleSystemRenderer 32） |
 | Material | 1 | 2 |
-| Animation Binding | 2 | 18 |
-| キーフレーム | 4 | 52 |
+| Animation Binding | 2 | 34 |
+| キーフレーム | 4 | 100 |
 | バースト / 使ったイベント | — | 208 / 208（全312イベント中） |
+| 最大Burst数 / System | — | 8（Unity上限） |
 | 最大同時粒子数（見込み） | — | 240 |
-| 各システムのmaxParticles合計 | — | 1,036（同時に動くのは一部） |
+| 各システムのmaxParticles合計 | — | 1,040（同時に動くのは一部） |
 
 * GPU Rendererを1個に減らした利点は、Particle Systemを窓単位にとどめることで保っています（文字数52に対し16）。同じ数値でも `PerLayer` なら8個です。
 * 最大同時粒子数は、全バーストと寿命から数えた**見込み**です。CPU/GPU負荷そのものではなく、実測はUnity・VRChat実機で行います。

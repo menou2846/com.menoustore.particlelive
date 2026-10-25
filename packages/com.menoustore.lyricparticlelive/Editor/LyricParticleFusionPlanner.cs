@@ -15,11 +15,19 @@ namespace LyricParticleLive
     // switched on. Each window therefore starts the system exactly when its first burst is due, and burst times are relative to that start.
     // A lost frame or a mid-song start can misplace particles only inside the current window, never across the whole song.
 
+    public static class LyricFusionLimits
+    {
+        // Unity 2022.3 keeps only 8 bursts per ParticleSystem (confirmed on 2022.3.22f1): emission.SetBursts silently truncates the rest.
+        // The planner splits activity windows so that no window carries more, and the exporter refuses to bake more.
+        public const int MaxBurstsPerSystem = 8;
+    }
+
     public struct LyricFusionBurst
     {
         public float time;       // seconds since the window start (= ParticleSystem time)
         public float absolute;   // seconds on the shared _SongTime axis (= the lyric event time)
         public int count;
+        public int line, character;   // the lyric glyph this burst belongs to (identity of the source event)
     }
 
     public sealed class LyricFusionWindow
@@ -57,7 +65,7 @@ namespace LyricParticleLive
         public readonly List<LyricFusionEmitter> emitters = new List<LyricFusionEmitter>();
         public readonly List<string> errors = new List<string>();
         public readonly List<string> warnings = new List<string>();
-        public int eventsTotal, eventsUsed, duplicatesRemoved, eventsOutOfRange, burstsTotal;
+        public int eventsTotal, eventsMatched, eventsUsed, duplicatesRemoved, eventsOutOfRange, burstsTotal, maxBurstsPerSystem;
         public int peakParticlesGlobal, sumOfSystemPeaks, systemCount;
         public bool IsValid { get { return errors.Count == 0; } }
     }
@@ -132,6 +140,7 @@ namespace LyricParticleLive
                     if (layer.anchor == LyricParticleAnchor.Assembled && assembled.TryGetValue(e.planTrack + "|" + e.line + "|" + e.character, out anchored)) e.position = anchored;
                     if (e.kind != layer.trigger || (layer.track >= 0 && e.planTrack != layer.track)) continue;
                     if (e.time < -Eps || e.time > duration - Eps) { plan.eventsOutOfRange++; continue; }
+                    plan.eventsMatched++;
                     string key = settings.grouping == LyricParticleGrouping.PerLayer ? "" : settings.grouping == LyricParticleGrouping.PerTrack ? e.planTrack.ToString("D3") : e.planTrack.ToString("D3") + "_" + e.line.ToString("D3");
                     List<LyricGpuEvent> list;
                     if (!groups.TryGetValue(key, out list)) { list = new List<LyricGpuEvent>(); groups[key] = list; order.Add(key); }
@@ -160,10 +169,13 @@ namespace LyricParticleLive
                     plan.eventsUsed += emitter.BurstCount;
                     plan.burstsTotal += emitter.BurstCount;
                     plan.systemCount += emitter.windows.Count;
+                    foreach (var window in emitter.windows) plan.maxBurstsPerSystem = Math.Max(plan.maxBurstsPerSystem, window.bursts.Count);
                     if (emitter.BurstCount > settings.maxBurstsPerEmitter)
                         plan.errors.Add("エミッター「" + emitter.name + "」のバースト数（" + emitter.BurstCount + "）が上限（" + settings.maxBurstsPerEmitter + "）を超えました。グルーピングを分けるか、粒子演出の対象イベントを減らしてください。");
                 }
             }
+            if (plan.maxBurstsPerSystem > LyricFusionLimits.MaxBurstsPerSystem) plan.errors.Add("内部エラー：1つのParticle Systemのバースト数（" + plan.maxBurstsPerSystem + "）がUnityの上限（" + LyricFusionLimits.MaxBurstsPerSystem + "）を超えています。");
+            if (plan.eventsMatched != plan.burstsTotal) plan.errors.Add("内部エラー：粒子演出の対象イベント " + plan.eventsMatched + " 件のうちバーストになったのは " + plan.burstsTotal + " 件です（欠落）。");
             if (plan.burstsTotal > settings.maxBurstsTotal) plan.errors.Add("バースト総数（" + plan.burstsTotal + "）が上限（" + settings.maxBurstsTotal + "）を超えました。");
             var all = new List<float[]>();
             foreach (var e in plan.emitters) all.AddRange(Intervals(e));
@@ -182,8 +194,11 @@ namespace LyricParticleLive
             return n;
         }
 
-        // Activity windows: [first burst - lead, last burst + lifetime]; overlapping / nearly touching windows are merged so that an emitter
-        // is never asked to restart without one inactive moment in between.
+        // Activity windows. Events are first clustered in time ([first - lead, last + lifetime]; clusters closer than restartGap are one), then
+        // each cluster is cut into windows of at most LyricFusionLimits.MaxBurstsPerSystem events in time order. Nothing is dropped and no
+        // event time changes: a window starts `lead` before ITS first event and ends `lifetime` after ITS last event, so a window that is
+        // followed by another one of the same cluster simply keeps running (the two ParticleSystems overlap in time and the particles of
+        // the earlier one are never cut short).
         static void BuildWindows(LyricFusionEmitter emitter, List<LyricGpuEvent> events, LyricParticleFusionSettings s, float duration, LyricFusionPlan plan)
         {
             events.Sort(delegate (LyricGpuEvent a, LyricGpuEvent b)
@@ -194,15 +209,25 @@ namespace LyricParticleLive
                 return c != 0 ? c : a.character.CompareTo(b.character);
             });
             float tail = emitter.layer.lifetime + .05f;
-            var current = new List<LyricGpuEvent>(); float cs = 0, ce = 0;
+            var current = new List<LyricGpuEvent>(); float ce = 0;
             foreach (var e in events)
             {
                 float ws = e.time - s.leadSeconds, we = e.time + tail;
                 if (current.Count > 0 && ws <= ce + s.restartGap) { ce = Mathf.Max(ce, we); current.Add(e); continue; }
-                if (current.Count > 0) Close(emitter, current, cs, ce, s, duration, plan);
-                current = new List<LyricGpuEvent> { e }; cs = ws; ce = we;
+                if (current.Count > 0) Split(emitter, current, tail, s, duration, plan);
+                current = new List<LyricGpuEvent> { e }; ce = we;
             }
-            if (current.Count > 0) Close(emitter, current, cs, ce, s, duration, plan);
+            if (current.Count > 0) Split(emitter, current, tail, s, duration, plan);
+        }
+
+        static void Split(LyricFusionEmitter emitter, List<LyricGpuEvent> cluster, float tail, LyricParticleFusionSettings s, float duration, LyricFusionPlan plan)
+        {
+            for (int i = 0; i < cluster.Count; i += LyricFusionLimits.MaxBurstsPerSystem)
+            {
+                int n = Math.Min(LyricFusionLimits.MaxBurstsPerSystem, cluster.Count - i);
+                var chunk = cluster.GetRange(i, n);
+                Close(emitter, chunk, chunk[0].time - s.leadSeconds, chunk[n - 1].time + tail, s, duration, plan);
+            }
         }
 
         static void Close(LyricFusionEmitter emitter, List<LyricGpuEvent> events, float start, float end, LyricParticleFusionSettings s, float duration, LyricFusionPlan plan)
@@ -212,7 +237,7 @@ namespace LyricParticleLive
             foreach (var e in events)
             {
                 if (e.time >= w.end - Eps) { plan.eventsOutOfRange++; continue; }   // would burst after the emitter is switched off
-                w.bursts.Add(new LyricFusionBurst { time = e.time - w.start, absolute = e.time, count = emitter.layer.count });
+                w.bursts.Add(new LyricFusionBurst { time = e.time - w.start, absolute = e.time, count = emitter.layer.count, line = e.line, character = e.character });
                 lo = new Vector3(Mathf.Min(lo.x, e.position.x), Mathf.Min(lo.y, e.position.y), Mathf.Min(lo.z, e.position.z));
                 hi = new Vector3(Mathf.Max(hi.x, e.position.x), Mathf.Max(hi.y, e.position.y), Mathf.Max(hi.z, e.position.z));
             }
@@ -244,12 +269,31 @@ namespace LyricParticleLive
 
         // ---- sync helpers -------------------------------------------------------------------------------------------------------
 
-        // What the baked keys describe at time t (also what the Editor scrub preview reproduces with ParticleSystem.Simulate).
+        // Defensive check shared by the exporter: null when every window respects the Unity burst limit, otherwise an explicit error text.
+        // Unity truncates silently, so a violation must stop the export instead of being trimmed or reported as a warning.
+        public static string FindBurstLimitViolation(LyricFusionPlan plan)
+        {
+            foreach (var emitter in plan.emitters)
+                foreach (var window in emitter.windows)
+                    if (window.bursts.Count > LyricFusionLimits.MaxBurstsPerSystem)
+                        return "Particle System「" + window.systemName + "」のバースト数（" + window.bursts.Count + "）がUnityの上限（" + LyricFusionLimits.MaxBurstsPerSystem +
+                            "）を超えています。このまま焼き込むと後半のイベントの粒子が出なくなるため、出力を中止しました（活動窓の分割に不具合があります）。";
+            return null;
+        }
+
+        // State of ONE window's ParticleSystem at time t (what its m_IsActive curve and the Editor scrub preview describe).
+        public static LyricFusionState StateAt(LyricFusionWindow w, float t)
+        {
+            return t >= w.start && t < w.end ? new LyricFusionState { active = true, window = 0, systemTime = t - w.start } : new LyricFusionState { active = false, window = -1 };
+        }
+
+        // The group's most recently started active window (windows of one group may overlap when a burst-limit split continues a window).
         public static LyricFusionState StateAt(LyricFusionEmitter e, float t)
         {
+            int best = -1;
             for (int i = 0; i < e.windows.Count; i++)
-                if (t >= e.windows[i].start && t < e.windows[i].end) return new LyricFusionState { active = true, window = i, systemTime = t - e.windows[i].start };
-            return new LyricFusionState { active = false, window = -1 };
+                if (t >= e.windows[i].start && t < e.windows[i].end && (best < 0 || e.windows[i].start >= e.windows[best].start)) best = i;
+            return best < 0 ? new LyricFusionState { active = false, window = -1 } : new LyricFusionState { active = true, window = best, systemTime = t - e.windows[best].start };
         }
 
         // Stepped (constant tangent) keys of one window's m_IsActive curve: inactive from 0, active for [start, end), inactive again.
@@ -303,11 +347,13 @@ namespace LyricParticleLive
             return m;
         }
 
+        // Same rule as LyricFusionPlanner.StateAt(emitter): the most recently started active window.
         public LyricFusionState StateAt(LyricFusionManifestEmitter e, float t)
         {
+            int best = -1;
             for (int i = 0; i < e.windows.Count; i++)
-                if (t >= e.windows[i].start && t < e.windows[i].end) return new LyricFusionState { active = true, window = i, systemTime = t - e.windows[i].start };
-            return new LyricFusionState { active = false, window = -1 };
+                if (t >= e.windows[i].start && t < e.windows[i].end && (best < 0 || e.windows[i].start >= e.windows[best].start)) best = i;
+            return best < 0 ? new LyricFusionState { active = false, window = -1 } : new LyricFusionState { active = true, window = best, systemTime = t - e.windows[best].start };
         }
     }
 
@@ -316,7 +362,9 @@ namespace LyricParticleLive
     {
         public bool measured;
         public int particleSystems, gpuRenderers, particleRenderers, rendererTotal, materials, animationBindings, animationKeyframes;
-        public int emitterGroups, peakParticlesGlobal, maxParticlesSetOnSystems, bursts, eventsTotal, eventsUsed, assetFiles;
+        public int emitterGroups, peakParticlesGlobal, maxParticlesSetOnSystems, bursts, eventsTotal, eventsMatched, eventsUsed, assetFiles, maxBurstsPerSystem;
+        public int burstsSet = -1, burstsReadBack = -1;     // -1 = not done (needs Unity); filled in by the exporter
+        public int missingEvents;                            // matched events that did not become a burst (calculated) / planned bursts missing after read-back (measured)
 
         public static LyricFusionReport From(LyricFusionPlan plan, LyricGpuMetrics gpu)
         {
@@ -324,7 +372,8 @@ namespace LyricParticleLive
             {
                 particleSystems = plan.systemCount, emitterGroups = plan.emitters.Count, gpuRenderers = gpu.renderers, particleRenderers = plan.systemCount,
                 peakParticlesGlobal = plan.peakParticlesGlobal, maxParticlesSetOnSystems = plan.sumOfSystemPeaks, bursts = plan.burstsTotal,
-                eventsTotal = plan.eventsTotal, eventsUsed = plan.eventsUsed
+                eventsTotal = plan.eventsTotal, eventsMatched = plan.eventsMatched, eventsUsed = plan.eventsUsed,
+                maxBurstsPerSystem = plan.maxBurstsPerSystem, missingEvents = plan.eventsMatched - plan.burstsTotal
             };
             r.rendererTotal = r.gpuRenderers + r.particleRenderers;
             r.materials = gpu.materials + (plan.systemCount > 0 ? 1 : 0);
@@ -343,11 +392,16 @@ namespace LyricParticleLive
             Row(sb, "Material数", materials);
             Row(sb, "Animation Binding数", animationBindings); Row(sb, "キーフレーム数", animationKeyframes);
             Row(sb, "最大同時粒子数（全体の見込み）", peakParticlesGlobal); Row(sb, "各システムのmaxParticles合計（上限設定の和）", maxParticlesSetOnSystems);
-            Row(sb, "バースト総数", bursts); Row(sb, "イベント総数（TSV）", eventsTotal); Row(sb, "粒子演出に使ったイベント数", eventsUsed);
+            Row(sb, "入力イベント数（TSV）", eventsTotal); Row(sb, "粒子演出の対象イベント数", eventsMatched); Row(sb, "実際に使用するイベント数", eventsUsed);
+            Row(sb, "計画Burst総数", bursts); Row(sb, "最大Burst数 / System（Unity上限 " + LyricFusionLimits.MaxBurstsPerSystem + "）", maxBurstsPerSystem);
+            Row(sb, "Exporterが設定したBurst総数", burstsSet, "未実施（Unityで出力した時のみ）");
+            Row(sb, "Unityで読み戻したBurst総数", burstsReadBack, "未測定（Unityで出力した時のみ）");
+            Row(sb, "欠落イベント数" + (burstsReadBack >= 0 ? "（計画 − 読み戻し）" : "（計画上。読み戻しは未測定）"), missingEvents);
             Row(sb, "アセットファイル数(.meta除く)", assetFiles);
             return sb.ToString();
         }
 
         static void Row(StringBuilder sb, string name, int v) { sb.Append(name + "\t" + v + "\n"); }
+        static void Row(StringBuilder sb, string name, int v, string unset) { sb.Append(name + "\t" + (v < 0 ? unset : v.ToString()) + "\n"); }
     }
 }

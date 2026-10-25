@@ -116,7 +116,7 @@ static class FusionTests
         T.Ok(Program.Dump(s.layers) + s.grouping + s.regionPadding == settingsBefore, "fusion plan: settings not modified by planning");
         T.Ok(plan.emitters.Count == 8, "fusion plan: 4 layers x 2 tracks = 8 emitter groups (" + plan.emitters.Count + ")");
         T.Ok(plan.systemCount == plan.emitters.Sum(e => e.windows.Count) && plan.systemCount > plan.emitters.Count, "fusion plan: one Particle System per activity window");
-        T.Ok(plan.systemCount <= layout.glyphs.Count / 3, "fusion plan: far fewer Particle Systems than glyphs (" + plan.systemCount + " for " + layout.glyphs.Count + ")");
+        T.Ok(plan.systemCount < layout.glyphs.Count && plan.systemCount <= (plan.burstsTotal + 7) / 8 + plan.emitters.Count, "fusion plan: fewer Particle Systems than glyphs, near the minimum of bursts / 8 (" + plan.systemCount + " for " + layout.glyphs.Count + " glyphs, " + plan.burstsTotal + " bursts)");
         T.Ok(plan.emitters.SelectMany(e => e.windows).Select(w => w.systemName).Distinct().Count() == plan.systemCount && plan.emitters.SelectMany(e => e.windows).All(w => !string.IsNullOrEmpty(w.systemName) && w.systemName.All(c => char.IsLetterOrDigit(c) || c == '_' || c == '-')), "fusion plan: unique, path-safe Particle System names");
         T.Ok(plan.emitters.Select(e => e.name).Distinct().Count() == plan.emitters.Count && plan.emitters.All(e => e.name.StartsWith("PF_") && e.name.All(c => char.IsLetterOrDigit(c) || c == '_' || c == '-')), "fusion plan: unique, path-safe emitter names");
         T.Ok(plan.emitters.Any(e => e.name == "PF_AppearDust_Original_EN") && plan.emitters.Any(e => e.name == "PF_RebuildFlash_Translation_JA"), "fusion plan: names carry layer and track");
@@ -141,9 +141,12 @@ static class FusionTests
             {
                 var w = e.windows[i];
                 if (!(w.start >= 0 && w.end > w.start && w.end <= duration + 1e-4f)) ordered = false;
-                if (i > 0 && !(w.start - e.windows[i - 1].end >= s.restartGap - 1e-4f)) ordered = false;
+                if (i > 0 && w.start < e.windows[i - 1].start - 1e-6f) ordered = false;
+                // windows of one group only overlap when the earlier one is full (burst-limit split); otherwise they keep the restart gap
+                if (i > 0 && w.start < e.windows[i - 1].end && e.windows[i - 1].bursts.Count != LyricFusionLimits.MaxBurstsPerSystem) ordered = false;
+                if (i > 0 && w.start >= e.windows[i - 1].end && w.start - e.windows[i - 1].end < s.restartGap - 1e-4f && e.windows[i - 1].bursts.Count != LyricFusionLimits.MaxBurstsPerSystem) ordered = false;
             }
-        T.Ok(ordered, "fusion windows: inside [0, duration], sorted, separated by at least the restart gap");
+        T.Ok(ordered, "fusion windows: inside [0, duration], sorted by start; overlap only after a full (8-burst) window");
         T.Ok(plan.emitters.All(e => e.windows.Count >= 1), "fusion windows: every emitter has a window");
 
         // track positions
@@ -156,11 +159,12 @@ static class FusionTests
         bool contains = true;
         foreach (var e in plan.emitters)
             foreach (var w in e.windows)
-                foreach (var x in ev.Where(x => x.kind == e.layer.trigger && x.planTrack == e.planTrack && x.time >= w.start && x.time < w.end))
+                foreach (var burst in w.bursts)
                 {
+                    var x = ev.First(y => y.kind == e.layer.trigger && y.planTrack == e.planTrack && y.line == burst.line && y.character == burst.character);
                     var pos = x.position;
                     if (e.layer.anchor == LyricParticleAnchor.Assembled) pos = ev.First(y => y.kind == LyricGpuEventKind.Assembled && y.planTrack == x.planTrack && y.line == x.line && y.character == x.character).position;
-                    if (Math.Abs(pos.x - w.center.x) > w.halfExtent.x + 1e-4f || Math.Abs(pos.y - w.center.y) > w.halfExtent.y + 1e-4f || Math.Abs(pos.z - w.center.z) > w.halfExtent.z + 1e-4f) contains = false;
+                    if (Math.Abs(pos.x - w.center.x) > w.halfExtent.x + 1e-4f || Math.Abs(pos.y - w.center.y) > w.halfExtent.y + 1e-4f || Math.Abs(pos.z - w.center.z) > w.halfExtent.z + 1e-4f || !Near(x.time, burst.absolute)) contains = false;
                 }
         T.Ok(contains, "fusion position: the region of each window contains the positions of its events");
         T.Ok(plan.emitters.All(e => e.windows.All(w => w.halfExtent.x >= .05f && w.halfExtent.y >= .05f && w.halfExtent.z >= .05f)), "fusion position: semi-axes never collapse");
@@ -191,14 +195,14 @@ static class FusionTests
                 if (st.active != on && t >= 0) disagree++;
                 if (st.active && !Near(st.systemTime, t - e.windows[st.window].start)) disagree++;
             }
-            foreach (var w in e.windows) foreach (var b in w.bursts) { bursts++; var st = LyricFusionPlanner.StateAt(e, b.absolute); if (!st.active || !Near(st.systemTime, b.time)) burstBad++; }
+            foreach (var w in e.windows) foreach (var b in w.bursts) { bursts++; var st = LyricFusionPlanner.StateAt(w, b.absolute); if (!st.active || !Near(st.systemTime, b.time)) burstBad++; }
         }
         T.Ok(disagree == 0, "fusion sync: StateAt agrees with the baked m_IsActive keys over a time sweep (" + disagree + ")");
         T.Ok(burstBad == 0 && bursts == plan.burstsTotal, "fusion sync: at each event time the emitter is active and its system time equals the burst time");
         // seek mid-window: system time restarts counting from the window start, never from 0 of the song
         var any = plan.emitters.First(e => e.windows.Count > 0).windows[0];
         var emitter0 = plan.emitters.First(e => e.windows.Count > 0);
-        T.Ok(Near(LyricFusionPlanner.StateAt(emitter0, any.start + .2f).systemTime, .2f) && !LyricFusionPlanner.StateAt(emitter0, any.end).active && !LyricFusionPlanner.StateAt(emitter0, any.start - .001f).active, "fusion sync: seek inside a window gives the elapsed time of that window; window edges");
+        T.Ok(Near(LyricFusionPlanner.StateAt(any, any.start + .2f).systemTime, .2f) && !LyricFusionPlanner.StateAt(any, any.end).active && !LyricFusionPlanner.StateAt(any, any.start - .001f).active, "fusion sync: seek inside a window gives the elapsed time of that window; window edges");
 
         // song end: nothing stays on
         T.Ok(plan.emitters.All(e => !LyricFusionPlanner.StateAt(e, duration).active && !LyricFusionPlanner.StateAt(e, duration + 3).active && e.windows.Last().end <= duration + 1e-4f), "fusion end: all emitters inactive at and after the song end");
@@ -314,6 +318,131 @@ static class FusionTests
         LyricSong en, ja; return LyricGpuDemoData.Create("Yu Gothic", out en, out ja);
     }
 
+
+    // ---- Phase B2.1: Unity keeps only 8 bursts per ParticleSystem -> windows are split, nothing is dropped ----
+    static List<LyricGpuEvent> Seq(int n, float t0, float dt, int track = 0, int line = 0, float z = 0)
+    {
+        var l = new List<LyricGpuEvent>();
+        for (int i = 0; i < n; i++) l.Add(Ev(LyricGpuEventKind.Appear, track, line, i, t0 + i * dt, i * .1f, 0, z));
+        return l;
+    }
+
+    static List<string> Identities(IEnumerable<LyricFusionBurst> bursts, int track = 0)
+    {
+        return bursts.Select(b => track + "|" + b.line + "|" + b.character + "|" + Math.Round(b.absolute * 10000)).OrderBy(x => x, StringComparer.Ordinal).ToList();
+    }
+
+    static void SplitTests()
+    {
+        T.Ok(LyricFusionLimits.MaxBurstsPerSystem == 8, "burst split: the Unity limit constant is 8");
+        foreach (int n in new[] { 1, 2, 7, 8 })
+        {
+            var p = LyricFusionPlanner.Plan(Seq(n, 1, .1f), OneLayer(LyricGpuEventKind.Appear), 20, Names);
+            T.Ok(p.IsValid && p.systemCount == 1 && p.emitters[0].windows[0].bursts.Count == n, "burst split: " + n + " events stay in one Particle System");
+        }
+        foreach (var c in new[] { new[] { 9, 2 }, new[] { 14, 2 }, new[] { 16, 2 }, new[] { 17, 3 }, new[] { 18, 3 } })
+        {
+            var src = Seq(c[0], 1, .05f);
+            var p = LyricFusionPlanner.Plan(src, OneLayer(LyricGpuEventKind.Appear), 30, Names);
+            var wins = p.emitters[0].windows;
+            T.Ok(p.IsValid && wins.Count == c[1] && wins.All(w => w.bursts.Count <= 8) && wins.Sum(w => w.bursts.Count) == c[0], "burst split: " + c[0] + " events -> " + c[1] + " Particle Systems, none above 8, none lost");
+            T.Ok(Identities(wins.SelectMany(w => w.bursts)).SequenceEqual(src.Select(e => "0|" + e.line + "|" + e.character + "|" + Math.Round(e.time * 10000)).OrderBy(x => x, StringComparer.Ordinal)), "burst split: " + c[0] + " events keep every event time");
+            T.Ok(wins.All(w => w.bursts.All(b => Near(w.start + b.time, b.absolute) && b.time >= 0)) && p.maxBurstsPerSystem <= 8 && p.eventsMatched == p.burstsTotal && p.burstsTotal == c[0], "burst split: " + c[0] + " relative time = absolute - new window start; counts match");
+        }
+
+        // 9 events: 8 + 1, split in time order, each window starts `lead` before ITS first event
+        var s9 = Seq(9, 2, .1f); var p9 = LyricFusionPlanner.Plan(s9, OneLayer(LyricGpuEventKind.Appear, 5, 1), 30, Names); var w9 = p9.emitters[0].windows;
+        T.Ok(w9[0].bursts.Count == 8 && w9[1].bursts.Count == 1 && Near(w9[0].start, 1.9f) && Near(w9[1].start, 2.8f - .1f) && Near(w9[1].bursts[0].time, .1f), "burst split: 8 + 1, each window starts lead before its own first event");
+        // overlap: the first window keeps running while the second starts, so its live particles are not cut
+        T.Ok(w9[1].start < w9[0].end && Near(w9[0].end, 2.7f + 1 + .05f) && Near(w9[0].end - w9[0].bursts.Last().absolute, 1.05f), "burst split: windows overlap; the earlier one runs until its last burst + lifetime");
+        T.Ok(LyricFusionPlanner.Eval(LyricFusionPlanner.ActiveKeys(w9[0]), 2.9f) == 1 && LyricFusionPlanner.Eval(LyricFusionPlanner.ActiveKeys(w9[1]), 2.9f) == 1 && LyricFusionPlanner.Eval(LyricFusionPlanner.ActiveKeys(w9[0]), w9[0].end) == 0, "burst split: m_IsActive keys of the two windows are independent (both on in the overlap)");
+        T.Ok(p9.peakParticlesGlobal == LyricFusionPlanner.Peak(p9.emitters[0].windows.SelectMany(w => w.bursts).Select(b => new[] { b.absolute, b.absolute + 1, (float)b.count }).ToList()), "burst split: particle peak counts the overlap of both windows");
+
+        // long lifetime: particles of the first window outlive the start of later windows
+        var longLife = LyricFusionPlanner.Plan(Seq(24, 1, .05f), OneLayer(LyricGpuEventKind.Appear, 3, 6), 30, Names);
+        var lw = longLife.emitters[0].windows;
+        T.Ok(lw.Count == 3 && lw.All(w => w.bursts.Count == 8) && lw.All(w => Near(w.end, w.bursts.Last().absolute + 6.05f)) && lw[2].start < lw[0].end, "burst split: long lifetime (6s) keeps every window alive until its own particles are gone");
+        T.Ok(longLife.emitters[0].peakParticles == 24 * 3, "burst split: long lifetime peak = all particles alive together");
+
+        // many consecutive bursts
+        var many = Seq(100, 2, .02f);
+        var pm = LyricFusionPlanner.Plan(many, OneLayer(LyricGpuEventKind.Appear, 2, .5f), 30, Names);
+        T.Ok(pm.IsValid && pm.systemCount == 13 && pm.burstsTotal == 100 && pm.maxBurstsPerSystem == 8, "burst split: 100 consecutive events -> 13 Particle Systems of at most 8 bursts");
+        bool chain = true; var mw = pm.emitters[0].windows;
+        for (int i = 1; i < mw.Count; i++) if (!(mw[i].bursts[0].absolute >= mw[i - 1].bursts.Last().absolute)) chain = false;
+        T.Ok(chain && Identities(mw.SelectMany(w => w.bursts)).SequenceEqual(Identities(many.Select(e => new LyricFusionBurst { line = e.line, character = e.character, absolute = e.time }))), "burst split: split follows time order, every event kept once");
+
+        // simultaneous events (all glyphs scatter at the line end)
+        var sim = new List<LyricGpuEvent>(); for (int i = 0; i < 20; i++) sim.Add(Ev(LyricGpuEventKind.ScatterStart, 0, 0, i, 4, i * .05f, 0, 0));
+        var ps = LyricFusionPlanner.Plan(sim, OneLayer(LyricGpuEventKind.ScatterStart, 4, .7f), 30, Names);
+        var sw = ps.emitters[0].windows;
+        T.Ok(ps.IsValid && sw.Count == 3 && sw.All(w => w.bursts.All(b => Near(b.absolute, 4) && Near(b.time, .1f))) && sw.Select(w => w.start).Distinct().Count() == 1 && sw.Sum(w => w.bursts.Count) == 20, "burst split: 20 simultaneous events -> 3 systems that all fire at the same instant");
+        T.Ok(sw[0].center.x < sw[2].center.x && sw[0].halfExtent.x < 1, "burst split: each part gets the region of its own events");
+        T.Ok(ps.peakParticlesGlobal == 80, "burst split: simultaneous bursts add up in the peak");
+
+        // end of song
+        var near = LyricFusionPlanner.Plan(Seq(20, 4, .2f), OneLayer(LyricGpuEventKind.Appear, 3, 1.5f), 8, Names);
+        T.Ok(near.IsValid && near.emitters[0].windows.All(w => w.end <= 8 + 1e-4f && !LyricFusionPlanner.StateAt(w, 8).active && !LyricFusionPlanner.StateAt(w, 9).active) && near.eventsOutOfRange == 0 && near.burstsTotal == 20, "burst split: every split window is inactive at the song end");
+
+        // positions: English / Japanese depth survives the split
+        var both = Seq(12, 1, .1f, 0, 0, 0); both.AddRange(Seq(12, 1, .1f, 1, 0, .45f));
+        var pb = LyricFusionPlanner.Plan(both, OneLayer(LyricGpuEventKind.Appear, 4, 1, LyricParticleGrouping.PerTrack), 30, Names);
+        var en = pb.emitters.First(e => e.planTrack == 0); var ja = pb.emitters.First(e => e.planTrack == 1);
+        T.Ok(en.windows.Count == 2 && ja.windows.Count == 2 && en.windows.All(w => Math.Abs(w.center.z) < 1e-4f) && ja.windows.All(w => Math.Abs(w.center.z - .45f) < 1e-4f), "burst split: track depth (EN z=0, JA z=.45) is kept in every split window");
+        T.Ok(en.windows[0].center.x < en.windows[1].center.x, "burst split: windows follow the events (later part is further along)");
+        var perLayer = LyricFusionPlanner.Plan(both, OneLayer(LyricGpuEventKind.Appear, 4, 1, LyricParticleGrouping.PerLayer), 30, Names);
+        T.Ok(perLayer.IsValid && perLayer.systemCount == 3 && perLayer.burstsTotal == 24 && perLayer.emitters[0].windows.All(w => w.bursts.Count <= 8), "burst split: PerLayer merges both tracks first, then splits (24 -> 3)");
+        var lines = Seq(10, 1, .1f, 0, 0); lines.AddRange(Seq(10, 6, .1f, 0, 1));
+        var perLine = LyricFusionPlanner.Plan(lines, OneLayer(LyricGpuEventKind.Appear, 4, 1, LyricParticleGrouping.PerLine), 30, Names);
+        T.Ok(perLine.IsValid && perLine.emitters.Count == 2 && perLine.systemCount == 4 && perLine.emitters.All(e => e.windows.All(w => w.bursts.Count <= 8)) && perLine.burstsTotal == 20, "burst split: PerLine keeps its groups, each split by 8");
+
+        // the demo: all 208 bursts, none above 8, for every grouping
+        float duration; LyricGpuLayoutResult layout;
+        var ev = DemoEvents(out duration, out layout);
+        foreach (var g in new[] { LyricParticleGrouping.PerLayer, LyricParticleGrouping.PerTrack, LyricParticleGrouping.PerLine })
+        {
+            var s = LyricParticleFusionSettings.CreateDefault(); s.grouping = g;
+            var plan = LyricFusionPlanner.Plan(ev, s, duration, Names);
+            var expected = new List<string>();
+            foreach (var layer in s.layers) foreach (var e in ev.Where(x => x.kind == layer.trigger)) expected.Add(layer.name + "|" + e.line + "|" + e.character + "|" + Math.Round(e.time * 10000));
+            expected.Sort(StringComparer.Ordinal);
+            var baked = plan.emitters.SelectMany(em => em.windows.SelectMany(w => w.bursts.Select(b => em.layer.name + "|" + b.line + "|" + b.character + "|" + Math.Round(b.absolute * 10000)))).OrderBy(x => x, StringComparer.Ordinal).ToList();
+            T.Ok(plan.IsValid && plan.burstsTotal == 208 && plan.eventsMatched == 208 && plan.eventsUsed == 208 && plan.maxBurstsPerSystem <= 8 && plan.emitters.SelectMany(em => em.windows).All(w => w.bursts.Count <= 8), "burst split: demo (" + g + "): all 208 bursts, no system above 8, " + plan.systemCount + " Particle Systems");
+            T.Ok(expected.SequenceEqual(baked), "burst split: demo (" + g + "): every event time of every layer is baked exactly once");
+            T.Ok(plan.emitters.All(em => em.windows.All(w => !LyricFusionPlanner.StateAt(w, duration).active)) && LyricFusionPlanner.FindBurstLimitViolation(plan) == null, "burst split: demo (" + g + "): all systems inactive at the song end, no limit violation");
+        }
+        var demoPlan = LyricFusionPlanner.Plan(ev, LyricParticleFusionSettings.CreateDefault(), duration, Names);
+        T.Ok(demoPlan.systemCount == 32 && demoPlan.emitters.Count == 8, "burst split: demo PerTrack = 8 groups -> 32 Particle Systems (was 16 with 128 of 208 bursts kept by Unity)");
+        // events sit inside their window region after splitting; Japanese keeps its own depth
+        bool inside = true;
+        foreach (var em in demoPlan.emitters)
+            foreach (var w in em.windows)
+                foreach (var b in w.bursts)
+                {
+                    var src = ev.First(y => y.kind == em.layer.trigger && y.planTrack == em.planTrack && y.line == b.line && y.character == b.character);
+                    var pos = em.layer.anchor == LyricParticleAnchor.Assembled ? ev.First(y => y.kind == LyricGpuEventKind.Assembled && y.planTrack == src.planTrack && y.line == src.line && y.character == src.character).position : src.position;
+                    if (Math.Abs(pos.x - w.center.x) > w.halfExtent.x + 1e-4f || Math.Abs(pos.y - w.center.y) > w.halfExtent.y + 1e-4f || Math.Abs(pos.z - w.center.z) > w.halfExtent.z + 1e-4f) inside = false;
+                }
+        T.Ok(inside && demoPlan.emitters.Where(em => em.planTrack == 1).All(em => em.windows.All(w => Math.Abs(w.center.z - .45f) < .3f)), "burst split: demo events sit inside their window region, Japanese stays at its own depth");
+
+        // defensive check used by the exporter
+        var bad = LyricFusionPlanner.Plan(Seq(8, 1, .1f), OneLayer(LyricGpuEventKind.Appear), 20, Names);
+        T.Ok(LyricFusionPlanner.FindBurstLimitViolation(bad) == null, "burst limit check: 8 bursts accepted");
+        bad.emitters[0].windows[0].bursts.Add(new LyricFusionBurst { time = .9f, absolute = 2, count = 5 });
+        var msg = LyricFusionPlanner.FindBurstLimitViolation(bad);
+        T.Ok(msg != null && msg.Contains("9") && msg.Contains("8") && msg.Contains(bad.emitters[0].windows[0].systemName) && msg.Contains("中止"), "burst limit check: 9 bursts is an explicit error naming the system (no trim, no warning)");
+
+        // report: calculated vs measured fields
+        var r = LyricFusionReport.From(demoPlan, LyricGpuMetrics.Gpu(layout));
+        var text = r.Format();
+        T.Ok(r.eventsTotal == ev.Count && r.eventsMatched == 208 && r.eventsUsed == 208 && r.bursts == 208 && r.maxBurstsPerSystem <= 8 && r.missingEvents == 0 && r.particleSystems == demoPlan.systemCount, "burst report: input / matched / used events, planned bursts, systems, max per system, missing = 0 (calculated)");
+        T.Ok(r.burstsSet == -1 && r.burstsReadBack == -1 && text.Contains("未実施") && text.Contains("未測定") && text.Contains("最大Burst数 / System") && text.Contains("欠落イベント数") && text.Contains("入力イベント数"), "burst report: Unity-only numbers are shown as not done / not measured, never as measured");
+        r.measured = true; r.burstsSet = 208; r.burstsReadBack = 128; r.missingEvents = 208 - 128;
+        T.Ok(r.Format().Contains("Unityで読み戻したBurst総数\t128") && r.Format().Contains("欠落イベント数（計画 − 読み戻し）\t80"), "burst report: a truncated read-back (the Unity 8-burst bug) shows up as missing events");
+        var gpu2 = LyricGpuMetrics.Gpu(layout);
+        T.Ok(gpu2.renderers == 1 && gpu2.animationBindings == 2 && gpu2.animationKeyframes == 4, "burst split: GPU lyric metrics unchanged");
+    }
+
     public static void Run()
     {
         SettingsTests();
@@ -321,5 +450,6 @@ static class FusionTests
         PlanTests();
         EdgeTests();
         ReportAndIsolationTests();
+        SplitTests();
     }
 }
