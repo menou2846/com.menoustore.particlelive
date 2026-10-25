@@ -17,6 +17,7 @@ namespace LyricParticleLive
         readonly LyricPerformanceSession session = new LyricPerformanceSession();
         readonly LyricPerformanceClock clock = new LyricPerformanceClock();
         PreviewRenderUtility renderer;
+        readonly LyricPerformanceExportPanel exportPanel = new LyricPerformanceExportPanel();
         string error;
 
         [MenuItem("Meno Tools/Lyric Particle Live/Performance", false, 102)]
@@ -79,6 +80,7 @@ namespace LyricParticleLive
             if (!string.IsNullOrEmpty(error)) EditorGUILayout.HelpBox(error, MessageType.Error);
             scroll = EditorGUILayout.BeginScrollView(scroll, GUILayout.MaxHeight(position.height * .45f));
             DrawTracks();
+            exportPanel.Draw(performance, Stop);
             EditorGUILayout.EndScrollView();
             DrawPreview();
         }
