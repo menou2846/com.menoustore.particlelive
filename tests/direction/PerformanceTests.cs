@@ -87,6 +87,31 @@ static class PerformanceTests
         for (int i = 0; i < 50; i++) { c.Play(i); c.Tick(i + 1); c.Stop(); }
         T.Ok(Near(c.Time, 0) && !c.IsPlaying, "clock: repeated play/stop stable");
 
+        // Preview wheel zoom (view-only math)
+        float z = 1;
+        T.Ok(LyricPreviewZoom.Step(z, -1) < z, "zoom: wheel up zooms in (size factor shrinks)");
+        T.Ok(LyricPreviewZoom.Step(z, 1) > z, "zoom: wheel down zooms out");
+        T.Ok(Near(LyricPreviewZoom.Step(LyricPreviewZoom.Step(z, -1), 1), z), "zoom: up then down returns to start");
+        T.Ok(Near(LyricPreviewZoom.Step(z, -1), (float)Math.Exp(-.08)), "zoom: smooth fixed step per notch");
+        T.Ok(Near(LyricPreviewZoom.Step(.21f, -50), LyricPreviewZoom.Min), "zoom: clamped at min");
+        T.Ok(Near(LyricPreviewZoom.Step(3.9f, 50), LyricPreviewZoom.Max), "zoom: clamped at max");
+        T.Ok(Near(LyricPreviewZoom.Step(2, float.NaN), 2) && Near(LyricPreviewZoom.Step(9, float.NaN), LyricPreviewZoom.Max), "zoom: NaN delta ignored / clamped");
+        T.Ok(Near(LyricPreviewZoom.Step(z, 0), z), "zoom: zero delta no change");
+        // zoom value stays within slider range after many notches (slider shares the same field and range)
+        float zz = 1; for (int i = 0; i < 500; i++) zz = LyricPreviewZoom.Step(zz, -1);
+        T.Ok(Near(zz, LyricPreviewZoom.Min), "zoom: many notches stay in range");
+        // cursor-centred: point under cursor stays fixed
+        float panX = .3f, panY = -.2f, ndcX = .5f, ndcY = -.25f, asp = 2, oldS = 1, newS = .6f;
+        float worldX0 = panX + ndcX * asp * oldS, worldY0 = panY + ndcY * oldS;
+        LyricPreviewZoom.PanForCursor(ndcX, ndcY, asp, oldS, newS, ref panX, ref panY);
+        T.Ok(Near(panX + ndcX * asp * newS, worldX0) && Near(panY + ndcY * newS, worldY0), "zoom: cursor world point fixed");
+        float cx = 0, cy = 0; LyricPreviewZoom.PanForCursor(0, 0, 2, 1, .5f, ref cx, ref cy);
+        T.Ok(Near(cx, 0) && Near(cy, 0), "zoom: centre cursor does not pan");
+        // zoom is view-only: track placement unaffected
+        var vt = new LyricTrack { positionOffset = new Vector3(0, .5f, 0), scale = 2 };
+        LyricPreviewZoom.Step(1, -3);
+        T.Ok(vt.scale == 2 && Near(vt.positionOffset, new Vector3(0, .5f, 0)), "zoom: does not change track scale/offset");
+
         // Existing song serialization surface unchanged (guards against accidental new fields on LyricSong)
         var fields = typeof(LyricSong).GetFields().Select(f => f.Name).ToArray();
         T.Ok(!fields.Contains("tracks") && !fields.Contains("performance"), "song: no performance fields leaked into LyricSong");

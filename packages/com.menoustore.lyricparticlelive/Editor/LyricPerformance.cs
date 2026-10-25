@@ -108,4 +108,22 @@ namespace LyricParticleLive
             return true;
         }
     }
+
+    // Editor-view-only zoom math for the performance preview. Never touches track Scale / Position Offset.
+    public static class LyricPreviewZoom
+    {
+        public const float Min = .2f, Max = 4, WheelSpeed = .08f;
+        // IMGUI ScrollWheel: delta.y < 0 = wheel up. The value is the camera size factor, so wheel up (zoom in) lowers it.
+        public static float Step(float zoom, float wheelDeltaY)
+        {
+            if (float.IsNaN(wheelDeltaY) || float.IsInfinity(wheelDeltaY)) return Mathf.Clamp(zoom, Min, Max);
+            return Mathf.Clamp(zoom * (float)System.Math.Exp(wheelDeltaY * WheelSpeed), Min, Max);
+        }
+        // Keeps the world point under the cursor fixed. ndc = cursor in [-1,1] from the preview centre (y up).
+        public static void PanForCursor(float ndcX, float ndcY, float aspect, float oldSize, float newSize, ref float panX, ref float panY)
+        {
+            panX += ndcX * aspect * (oldSize - newSize);
+            panY += ndcY * (oldSize - newSize);
+        }
+    }
 }

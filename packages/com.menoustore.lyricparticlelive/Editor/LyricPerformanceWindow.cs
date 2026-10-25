@@ -12,6 +12,8 @@ namespace LyricParticleLive
         [SerializeField] LyricPerformance performance;
         [SerializeField] Vector2 scroll;
         [SerializeField] float zoom = 1;
+        [SerializeField] Vector2 pan;
+        float baseOrtho, lastAspect = 1;
         readonly LyricPerformanceSession session = new LyricPerformanceSession();
         readonly LyricPerformanceClock clock = new LyricPerformanceClock();
         PreviewRenderUtility renderer;
@@ -180,10 +182,30 @@ namespace LyricParticleLive
             EditorUtility.SetDirty(performance);
         }
 
+        // Mouse wheel zoom, only inside the preview rect; the event is consumed only when handled here.
+        void HandleWheel(Rect rect)
+        {
+            var evt = Event.current;
+            if (evt.type != EventType.ScrollWheel || !rect.Contains(evt.mousePosition)) return;
+            float next = LyricPreviewZoom.Step(zoom, evt.delta.y);
+            if (baseOrtho > 0 && rect.width > 0 && rect.height > 0)
+            {
+                float ndcX = (evt.mousePosition.x - rect.center.x) / (rect.height * .5f) / lastAspect;
+                float ndcY = -(evt.mousePosition.y - rect.center.y) / (rect.height * .5f);
+                float px = pan.x, py = pan.y;
+                LyricPreviewZoom.PanForCursor(ndcX, ndcY, lastAspect, baseOrtho * zoom, baseOrtho * next, ref px, ref py);
+                pan = new Vector2(px, py);
+            }
+            zoom = next;
+            evt.Use();
+            Repaint();
+        }
+
         void DrawPreview()
         {
-            zoom = EditorGUILayout.Slider("ズーム", zoom, .2f, 4);
+            zoom = EditorGUILayout.Slider("ズーム", zoom, LyricPreviewZoom.Min, LyricPreviewZoom.Max);
             Rect rect = GUILayoutUtility.GetRect(100, 100, GUILayout.ExpandWidth(true), GUILayout.ExpandHeight(true));
+            HandleWheel(rect);
             if (Event.current.type != EventType.Repaint) return;
             if (!session.HasRigs) { GUI.Label(rect, "「再生」または「更新」で同時プレビューを表示します。", EditorStyles.centeredGreyMiniLabel); return; }
             bool opened = false;
@@ -195,8 +217,9 @@ namespace LyricParticleLive
                 var cam = renderer.camera;
                 cam.clearFlags = CameraClearFlags.SolidColor; cam.backgroundColor = new Color(.025f, .035f, .06f);
                 cam.orthographic = true; cam.transform.rotation = Quaternion.identity;
-                cam.orthographicSize = Mathf.Max(.05f, b.extents.magnitude / Mathf.Min(1, rect.width / rect.height)) * zoom;
-                cam.transform.position = b.center + new Vector3(0, 0, -20); cam.nearClipPlane = .01f; cam.farClipPlane = 100;
+                baseOrtho = Mathf.Max(.05f, b.extents.magnitude / Mathf.Min(1, rect.width / rect.height)); lastAspect = rect.width / rect.height;
+                cam.orthographicSize = baseOrtho * zoom;
+                cam.transform.position = b.center + new Vector3(pan.x, pan.y, -20); cam.nearClipPlane = .01f; cam.farClipPlane = 100;
                 session.Draw(renderer, clock.Time);
                 renderer.Render(true);
                 var frame = renderer.EndPreview(); opened = false;
