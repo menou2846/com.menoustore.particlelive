@@ -1,0 +1,197 @@
+Shader "LyricParticleLive/GPU Lyric (PoC)"
+{
+    // Phase B1 PoC: one Mesh / one Material draws every glyph of a performance.
+    // Per-glyph values live in _GlyphData (RGBAFloat, width 12, one row per glyph, see LyricGpuFormat) and the vertex only carries
+    // the glyph id. vert() follows LyricGpuEval (C#) function by function, which in turn mirrors LyricTimelineBuilder.Evaluate
+    // (motion / entrance / exit) and CharacterScatter.shader (tile scatter). Plain vertex + fragment, no compute / geometry shader.
+    Properties
+    {
+        _MainTex ("Glyph atlas", 2D) = "white" {}
+        _GlyphData ("Glyph data (RGBAFloat, point)", 2D) = "black" {}
+        _SongTime ("Song time (seconds, -1 = hidden)", Float) = -1
+    }
+    SubShader
+    {
+        Tags { "Queue"="Transparent" "RenderType"="Transparent" "IgnoreProjector"="True" }
+        Cull Off ZWrite Off Blend SrcAlpha OneMinusSrcAlpha
+        Pass
+        {
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            #pragma target 3.0
+            #pragma multi_compile_instancing
+            #include "UnityCG.cginc"
+
+            sampler2D _MainTex;
+            sampler2D _GlyphData;
+            float4 _GlyphData_TexelSize;   // x = 1/width, y = 1/height (filled in by Unity)
+            float _SongTime;
+
+            struct appdata
+            {
+                float4 vertex : POSITION;      // mesh units around the glyph centre
+                float2 uv : TEXCOORD0;         // atlas uv
+                float3 tile : TEXCOORD1;       // xy = tile centre (mesh units), z = glyph id
+                float3 seed : TEXCOORD2;       // tile scatter direction
+                UNITY_VERTEX_INPUT_INSTANCE_ID
+            };
+            struct v2f
+            {
+                float4 pos : SV_POSITION;
+                float2 uv : TEXCOORD0;
+                float4 color : TEXCOORD1;      // rgb = HDR colour, a = alpha incl. fade
+                UNITY_VERTEX_OUTPUT_STEREO
+            };
+
+            float4 Texel(float id, float slot)
+            {
+                return tex2Dlod(_GlyphData, float4((slot + .5) * _GlyphData_TexelSize.x, (id + .5) * _GlyphData_TexelSize.y, 0, 0));
+            }
+
+            // LyricGpuEval.Direction
+            float3 Direction(float n)
+            {
+                return float3(sin(n * 12.31 + 1.2), sin(n * 5.17 + 2.5), sin(n * 8.91 + .7));
+            }
+
+            // LyricGpuEval.RotateEuler == Quaternion.Euler(e) * v : Z, then X, then Y (degrees)
+            float3 RotateEuler(float3 e, float3 v)
+            {
+                float3 r = e * 0.017453292519943295;
+                float c = cos(r.z), s = sin(r.z);
+                v = float3(v.x * c - v.y * s, v.x * s + v.y * c, v.z);
+                c = cos(r.x); s = sin(r.x);
+                v = float3(v.x, v.y * c - v.z * s, v.y * s + v.z * c);
+                c = cos(r.y); s = sin(r.y);
+                return float3(v.x * c + v.z * s, v.y, -v.x * s + v.z * c);
+            }
+
+            // LyricMotion.Helix
+            float3 Helix(float3 move, float radius, float strength, float turns, float progress)
+            {
+                float3 axis = dot(move, move) > 1e-8 ? normalize(move) : float3(0, 0, 1);
+                float3 refAxis = abs(axis.y) < .99 ? float3(0, 1, 0) : float3(1, 0, 0);
+                float3 side = normalize(cross(axis, refAxis));
+                float3 lift = cross(axis, side);
+                float angle = progress * turns * 6.283185307179586;
+                float orbit = radius * strength;
+                return move * progress + (side * (cos(angle) - 1) + lift * sin(angle)) * orbit;
+            }
+
+            v2f vert(appdata v)
+            {
+                v2f o;
+                UNITY_SETUP_INSTANCE_ID(v);
+                UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
+
+                // ---- glyph data (LyricGpuFormat texel table) ----
+                float id = v.tile.z;
+                float4 t0 = Texel(id, 0), t1 = Texel(id, 1), t2 = Texel(id, 2), t3 = Texel(id, 3), t4 = Texel(id, 4), t5 = Texel(id, 5);
+                float4 t6 = Texel(id, 6), t7 = Texel(id, 7), t8 = Texel(id, 8), t9 = Texel(id, 9), t10 = Texel(id, 10), t11 = Texel(id, 11);
+                float3 rest = t0.xyz;      float scatterDist = t0.w;
+                float3 baseScale = t1.xyz; float character = t1.w;
+                float gStart = t2.x, gEnd = t2.y, gEnter = t2.z, gScatterTime = t2.w;
+                float3 rotation = t3.xyz;  int entrance = (int)(t3.w + .5);
+                float3 move = t4.xyz;      int path = (int)(t4.w + .5);
+                float3 exitDirection = t5.xyz; int exitId = (int)(t5.w + .5);
+                float radius = t6.x, turns = t6.y, pathStrength = t6.z, entryDistance = t6.w;
+                float drift = t7.x, jitter = t7.y, frequency = t7.z; int flags = (int)(t7.w + .5);
+                float3 pathRotation = t8.xyz; float lineIndex = t8.w;
+                float3 trackOffset = t9.xyz; float trackScale = t9.w;
+                bool assembleOnEnter = (flags & 1) != 0, scatterWithExit = (flags & 2) != 0;
+
+                // ---- LyricGpuEval.Evaluate (== LyricTimelineBuilder.Evaluate, supported subset) ----
+                float time = min(_SongTime, gEnd + gScatterTime);
+                float age = time - gStart;
+                float enter = min(gEnter, gEnd - gStart);
+                float intro = saturate(age / enter);
+                float ease = 1 - pow(1 - intro, 3);
+                float scatterExit = saturate((time - gEnd) / gScatterTime);
+                float progress = saturate(age / (gEnd - gStart));
+                float3 p = rest + move * progress;
+                if (path == 2 || path == 3)
+                {
+                    float a = progress * turns * 6.283185307179586;
+                    float3 route = float3(sin(a) * radius, (cos(a) - 1) * radius, path == 3 ? progress * move.z : 0);
+                    p = rest + RotateEuler(pathRotation, route) + (path == 2 ? move * progress : float3(move.xy, 0) * progress);
+                }
+                else if (path == 4) p = rest + Helix(move, radius, pathStrength, turns, progress);
+                float3 euler = rotation; float scale = 1;
+                if (entrance == 0) p.y -= .3 * (1 - ease);
+                else if (entrance == 1) p.x -= .5 * (1 - ease);
+                else if (entrance == 2) { euler.z += (1 - ease) * 70; scale = .2 + .8 * ease; }
+                else if (entrance == 4) { p.z += (1 - ease) * .8; scale = .05 + .95 * ease; }
+                else if (entrance == 5) p.y += .5 * (1 - ease);
+                else if (entrance == 6) p.x += .5 * (1 - ease);
+                else if (entrance == 7)
+                {
+                    float bounce = intro == 1 ? 1 : 1 - pow(2.0, -8 * intro) * cos(intro * 3.141592653589793 * 3);
+                    scale = max(.05, bounce); p.y -= .2 * (1 - bounce);
+                }
+                else if (entrance == 8)
+                {
+                    float3 random = Direction(character + lineIndex * 137);
+                    p += random * entryDistance * (1 - ease); euler += random * 170 * (1 - ease);
+                }
+                else if (entrance == 12) euler += float3(80, 130, 40) * (1 - ease);
+                p.y += sin(max(0, age) * 2 + character * .6) * drift * intro;
+                float phase = max(0, age) * max(.1, frequency) * 6.283185307179586 + character * 1.7;
+                p += float3(sin(phase), sin(phase * 1.31), sin(phase * .79)) * jitter * intro;
+                float opacity = age < 0 ? 0 : intro;
+                if (exitId != 0)
+                {
+                    if (!scatterWithExit) opacity *= 1 - scatterExit;
+                    if (exitId == 2) scale *= 1 - scatterExit;
+                    else if (exitId == 3) p.y += scatterExit * .7;
+                    else if (exitId == 4) p.y -= scatterExit * scatterExit * .8;
+                    else if (exitId == 5) { euler.z += scatterExit * 180; scale *= 1 - scatterExit; }
+                    else if (exitId == 6) { p.z += scatterExit * 1.2; scale *= 1 - scatterExit * .9; }
+                    else if (exitId == 7) p.x += scatterExit * .8;
+                    else if (exitId == 8) p.x -= scatterExit * .8;
+                    else if (exitId == 9) p += exitDirection * scatterExit;
+                }
+                float scatter = max(assembleOnEnter ? 1 - ease : 0, (exitId == 0 || scatterWithExit) ? scatterExit : 0);
+                // GPU-only mid-life "scatter -> rebuild" burst: pieces fly out and come back, the glyph stays visible.
+                float burst = t11.y > 0 ? sin(3.141592653589793 * saturate((time - t11.x) / t11.y)) : 0;
+
+                // ---- fade (fragment alpha of CharacterScatter: coverage * colour.a * opacity * (1 - scatter)) ----
+                float alpha = opacity * (1 - saturate(scatter)) * t10.a;
+                if (_SongTime < 0 || !(alpha > .0001))
+                {
+                    // not visible: move every vertex outside the clip volume so no fragment work is done
+                    o.pos = float4(2, 2, 2, 1);
+                    o.uv = v.uv; o.color = float4(0, 0, 0, 0);
+                    return o;
+                }
+
+                // ---- CharacterScatter.shader vert(): tile scatter in mesh units ----
+                float s = saturate(max(scatter, burst));
+                float3 q = v.vertex.xyz;
+                q.xy = v.tile.xy + (q.xy - v.tile.xy) * (1 - s * .92);
+                q += v.seed * scatterDist * s;
+                q.y -= s * s * scatterDist * .35;
+
+                // ---- Transform of the legacy glyph object: scale -> rotate -> translate, then the track transform ----
+                q *= baseScale * scale;
+                q = RotateEuler(euler, q) + p;
+                q = trackOffset + q * trackScale;
+
+                o.pos = UnityObjectToClipPos(float4(q, 1));
+                o.uv = v.uv;
+                o.color = float4(t10.rgb, alpha);
+                return o;
+            }
+
+            float4 frag(v2f i) : SV_Target
+            {
+                UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(i);
+                float a = tex2D(_MainTex, i.uv).a * i.color.a;
+                clip(a - .003);
+                return float4(i.color.rgb, a);
+            }
+            ENDCG
+        }
+    }
+    Fallback Off
+}

@@ -1,0 +1,392 @@
+using System;
+using System.Collections.Generic;
+using System.Text;
+using UnityEngine;
+
+namespace LyricParticleLive
+{
+    // GPU-integrated lyrics (Phase B1 PoC), Unity-independent half 2/2: turns a LyricPerformance export plan into
+    // merged mesh arrays + glyph data texels. Reuses the legacy layout rules of LyricTimelineBuilder.Build (advance, stagger,
+    // layout, per-character style) and the CharacterScatter tile/seed scheme, but creates no GameObject / Mesh / Material per glyph.
+    // The LyricSong / LyricLine objects are only read (lines are cloned before SyncCharacters).
+
+    public struct LyricGpuGlyphMetrics
+    {
+        public float advance, minX, maxX, minY, maxY;                       // 64px font units (CharacterInfo)
+        public Vector2 uvBottomLeft, uvBottomRight, uvTopLeft, uvTopRight;  // final atlas UVs (region remap already applied)
+        public bool hasImage;                                               // glyphWidth != 0 && glyphHeight != 0
+    }
+
+    public interface ILyricGpuFontSource
+    {
+        // planTrack = index in LyricPerformanceExportPlan.tracks. False = the font cannot provide this character.
+        bool TryGet(int planTrack, int line, char c, out LyricGpuGlyphMetrics metrics);
+    }
+
+    public sealed class LyricGpuGroup
+    {
+        public string name;
+        public readonly List<LyricGpuGlyph> glyphs = new List<LyricGpuGlyph>();
+        public Vector3[] vertices;          // mesh-local (glyph centre = origin, mesh units)
+        public Vector2[] uv;                // atlas UV
+        public Vector3[] centerAndId;       // tile centre xy (mesh units), glyph id in the data texture
+        public Vector3[] seeds;             // tile scatter direction (same System.Random scheme as the legacy MakeMesh)
+        public int[] indices;
+        public float[] texels;              // glyphs * TexelsPerGlyph * 4 floats (RGBA per texel)
+        public Vector3 boundsMin, boundsMax;
+        public int VertexCount { get { return vertices == null ? 0 : vertices.Length; } }
+        public int TriangleCount { get { return indices == null ? 0 : indices.Length / 3; } }
+    }
+
+    public sealed class LyricGpuLayoutResult
+    {
+        public readonly List<LyricGpuGlyph> glyphs = new List<LyricGpuGlyph>();
+        public readonly List<LyricGpuGroup> groups = new List<LyricGpuGroup>();
+        public readonly List<string> warnings = new List<string>();
+        public float duration;
+        public int trackCount;
+    }
+
+    public static class LyricGpuLayout
+    {
+        public static LyricGpuLayoutResult Build(LyricPerformanceExportPlan plan, ILyricGpuFontSource fonts, LyricGpuBuildOptions options)
+        {
+            if (plan == null || !plan.IsValid) throw new InvalidOperationException(plan == null ? "出力計画がありません。" : string.Join("\n", plan.errors.ToArray()));
+            if (fonts == null) throw new ArgumentNullException("fonts");
+            options = options ?? new LyricGpuBuildOptions();
+            options.Validate();
+            var result = new LyricGpuLayoutResult { duration = plan.duration, trackCount = plan.tracks.Count };
+            var warned = new HashSet<string>();
+
+            for (int pt = 0; pt < plan.tracks.Count; pt++)
+            {
+                var tp = plan.tracks[pt];
+                var song = tp.track.song;
+                song.Validate();
+                for (int li = 0; li < song.lines.Count; li++)
+                    LayoutLine(result, warned, pt, tp, song, li, fonts, options);
+            }
+            if (result.glyphs.Count == 0) throw new InvalidOperationException("表示できる文字がありません。");
+            Group(result, plan, options);
+            return result;
+        }
+
+        static LyricLine CloneLine(LyricLine source)
+        {
+            return new LyricLine
+            {
+                text = source.text, start = source.start, end = source.end,
+                characters = source.characters == null ? new List<LyricCharacter>() : new List<LyricCharacter>(source.characters),
+                customStyle = source.customStyle, style = source.style,
+                spacing = source.spacing, stagger = source.stagger, staggerOrder = source.staggerOrder
+            };
+        }
+
+        static CharacterStyle StyleOf(LyricSong song, LyricLine line, int i)
+        {
+            return line.characters[i].custom ? line.characters[i].style.Copy() : song.LineStyle(line);
+        }
+
+        static bool Finite(float f) { return !float.IsNaN(f) && !float.IsInfinity(f); }
+
+        // Same checks as LyricTimelineBuilder.ValidateStyle (private there).
+        static void ValidateStyle(CharacterStyle s)
+        {
+            float[] values = { s.height, s.proportions.x, s.proportions.y, s.offset.x, s.offset.y, s.offset.z, s.rotation.x, s.rotation.y, s.rotation.z,
+                s.exitDirection.x, s.exitDirection.y, s.exitDirection.z, s.move.x, s.move.y, s.move.z, s.delay, s.endOffset, s.enter, s.scatterTime, s.scatterDistance, s.drift, s.brightness,
+                s.curveA.x, s.curveA.y, s.curveA.z, s.curveB.x, s.curveB.y, s.curveB.z, s.pathRotation.x, s.pathRotation.y, s.pathRotation.z, s.radius, s.turns, s.entryDistance, s.jitter, s.frequency, s.glitch, s.warp, s.pathStrength };
+            foreach (var v in values) if (!Finite(v)) throw new InvalidOperationException("文字サイズは1mm以上、縦横倍率・時間は正の数、散る距離は0以上にしてください。");
+            if (s.height < .001f || s.proportions.x <= 0 || s.proportions.y <= 0 || s.enter <= 0 || s.scatterTime <= 0 || s.scatterDistance < 0)
+                throw new InvalidOperationException("文字サイズは1mm以上、縦横倍率・時間は正の数、散る距離は0以上にしてください。");
+        }
+
+        static void LayoutLine(LyricGpuLayoutResult result, HashSet<string> warned, int pt, LyricExportTrackPlan tp, LyricSong song, int li,
+            ILyricGpuFontSource fonts, LyricGpuBuildOptions options)
+        {
+            var line = CloneLine(song.lines[li]);
+            line.SyncCharacters();
+            int count = line.text.Length;
+            var metrics = new LyricGpuGlyphMetrics[count];
+            for (int ci = 0; ci < count; ci++)
+                if (!fonts.TryGet(pt, li, line.text[ci], out metrics[ci]))
+                    throw new InvalidOperationException("トラック「" + tp.track.name + "」" + (li + 1) + "行目のフォントで表示できない文字: " + line.text[ci]);
+
+            float spacing = line.customStyle ? line.spacing : song.spacing, stagger = line.customStyle ? line.stagger : song.stagger;
+            float width = 0;
+            for (int ci = 0; ci < count; ci++)
+            {
+                var s = StyleOf(song, line, ci); ValidateStyle(s);
+                width += metrics[ci].advance / LyricGpuFormat.Pixels * s.height * s.proportions.x;
+                if (ci + 1 < count) width += spacing;
+            }
+            float x = -width / 2;
+            int staggerOrder = line.customStyle ? line.staggerOrder : song.staggerOrder;
+            float gap = Mathf.Min(stagger, Mathf.Max(0, line.end - line.start - song.LineStyle(line).enter) / Mathf.Max(1, count - 1));
+
+            for (int ci = 0; ci < count; ci++)
+            {
+                char c = line.text[ci]; var m = metrics[ci]; var s = StyleOf(song, line, ci);
+                float centerX = (m.minX + m.maxX) / (LyricGpuFormat.Pixels * 2), centerY = (m.minY + m.maxY) / (LyricGpuFormat.Pixels * 2);
+                var rest = new Vector3(x + centerX * s.height * s.proportions.x, centerY * s.height * s.proportions.y, 0) + s.offset;
+                if (song.layout != 0)
+                {
+                    float fraction = (float)ci / Mathf.Max(1, count - 1);
+                    float angle = song.layout == 2 ? Mathf.Lerp(-70, 70, fraction) * Mathf.Deg2Rad : (float)ci / Mathf.Max(1, count) * Mathf.PI * 2;
+                    Vector3 arranged = song.layout == 2 ? new Vector3(Mathf.Sin(angle), Mathf.Cos(angle) - 1, 0) : new Vector3(Mathf.Sin(angle), Mathf.Cos(angle), 0);
+                    arranged = arranged * song.layoutRadius; if (song.layout == 3) arranged.z = (fraction - .5f) * song.layoutRadius * 2;
+                    rest = LyricGpuEval.RotateEuler(song.layoutRotation, arranged) + s.offset;
+                }
+                x += m.advance / LyricGpuFormat.Pixels * s.height * s.proportions.x + spacing;
+                if (char.IsWhiteSpace(c) || !m.hasImage) continue;
+
+                float start = line.start + LyricMotion.StaggerSlot(ci, count, staggerOrder) * gap + s.delay, end = line.end + s.endOffset;
+                if (start < 0 || end <= start) throw new InvalidOperationException((li + 1) + "行目「" + c + "」の終了は開始より後、開始は0以上にしてください。");
+                Warn(result, warned, tp, li, s);
+
+                var g = new LyricGpuGlyph
+                {
+                    planTrack = pt, line = li, character = ci, ch = c,
+                    rest = rest, scale = new Vector3(s.height * s.proportions.x, s.height * s.proportions.y, s.height),
+                    rotation = s.rotation, move = s.move, exitDirection = s.exitDirection, pathRotation = s.pathRotation,
+                    distance = s.scatterDistance / s.height,
+                    start = start + tp.timeOffset, end = end + tp.timeOffset, enter = s.enter, scatterTime = s.scatterTime, timeOffset = tp.timeOffset,
+                    entrance = LyricGpuFormat.EntranceSupported(s.entrance) ? s.entrance : 3,
+                    exit = s.exit, path = LyricGpuFormat.PathSupported(s.path) ? s.path : 0,
+                    assembleOnEnter = s.assembleOnEnter, scatterWithExit = s.scatterWithExit,
+                    radius = s.radius, turns = s.turns, pathStrength = s.pathStrength, entryDistance = s.entryDistance,
+                    drift = s.drift, jitter = s.jitter, frequency = s.frequency,
+                    trackOffset = tp.positionOffset, trackScale = tp.scale,
+                    color = new Color(s.color.r * s.brightness, s.color.g * s.brightness, s.color.b * s.brightness, s.color.a),
+                    div = options.divisions > 0 ? options.divisions : song.divisions,
+                    meshW = (m.maxX - m.minX) / LyricGpuFormat.Pixels, meshH = (m.maxY - m.minY) / LyricGpuFormat.Pixels, metrics = m
+                };
+                if (!LyricGpuFormat.ExitSupported(g.exit)) g.exit = 1;
+                RebuildWindow(g, options);
+                result.glyphs.Add(g);
+            }
+        }
+
+        // Mid-life burst window: starts at `fraction` of the line (never before the entrance has finished) and is cut to end by the line end.
+        public static void RebuildWindow(LyricGpuGlyph g, LyricGpuBuildOptions options)
+        {
+            g.rebuildStart = 0; g.rebuildSeconds = 0;
+            if (!(options.rebuildAtFraction >= 0) || !(options.rebuildSeconds > 0)) return;
+            float lo = g.start + Mathf.Min(g.enter, g.end - g.start);
+            float s = Mathf.Max(lo, g.start + options.rebuildAtFraction * (g.end - g.start));
+            float d = Mathf.Min(options.rebuildSeconds, g.end - s);
+            if (d < .05f) return;
+            g.rebuildStart = s; g.rebuildSeconds = d;
+        }
+
+        static void Warn(LyricGpuLayoutResult result, HashSet<string> warned, LyricExportTrackPlan tp, int line, CharacterStyle s)
+        {
+            if (!LyricGpuFormat.EntranceSupported(s.entrance)) Once(result, warned, tp, line, "entrance" + s.entrance, "登場「" + Name(CharacterStyle.EntranceNames, s.entrance) + "」はGPU方式未対応のため「その場でフェード」で代替");
+            if (!LyricGpuFormat.PathSupported(s.path)) Once(result, warned, tp, line, "path" + s.path, "移動経路ID " + s.path + " はGPU方式未対応のため直線移動で代替");
+            if (!LyricGpuFormat.ExitSupported(s.exit)) Once(result, warned, tp, line, "exit" + s.exit, "退場ID " + s.exit + " はGPU方式未対応のため「フェードアウト」で代替");
+            if (s.glitch != 0) Once(result, warned, tp, line, "glitch", "RGBずれ(glitch)はGPU方式未対応のため無視");
+            if (s.warp != 0) Once(result, warned, tp, line, "warp", "歪み(warp)はGPU方式未対応のため無視");
+            if (s.background) Once(result, warned, tp, line, "background", "文字背景はGPU方式未対応のため無視");
+        }
+
+        static string Name(string[] names, int id) { return id >= 0 && id < names.Length ? names[id] : id.ToString(); }
+
+        static void Once(LyricGpuLayoutResult result, HashSet<string> warned, LyricExportTrackPlan tp, int line, string key, string text)
+        {
+            string id = tp.objectName + "/" + (line + 1) + "/" + key;
+            if (warned.Add(id)) result.warnings.Add(tp.objectName + " " + (line + 1) + "行目: " + text);
+        }
+
+        // ---- grouping, mesh arrays, data texels, bounds -------------------------------------------------------------------------
+
+        static void Group(LyricGpuLayoutResult result, LyricPerformanceExportPlan plan, LyricGpuBuildOptions options)
+        {
+            var byKey = new Dictionary<string, LyricGpuGroup>();
+            foreach (var g in result.glyphs)
+            {
+                string tn = plan.tracks[g.planTrack].objectName;
+                string key = options.grouping == LyricGpuGrouping.Single ? "Lyrics"
+                    : options.grouping == LyricGpuGrouping.PerTrack ? tn : tn + "_Line" + g.line.ToString("D3");
+                LyricGpuGroup group;
+                if (!byKey.TryGetValue(key, out group)) { group = new LyricGpuGroup { name = key }; byKey[key] = group; result.groups.Add(group); }
+                g.group = result.groups.IndexOf(group); g.idInGroup = group.glyphs.Count;
+                group.glyphs.Add(g);
+            }
+            foreach (var group in result.groups)
+            {
+                if (group.glyphs.Count > LyricGpuFormat.MaxGlyphsPerGroup)
+                    throw new InvalidOperationException("1つのRendererにまとめられる文字数（" + LyricGpuFormat.MaxGlyphsPerGroup + "）を超えました。グルーピングを「トラック別」または「行別」にしてください。");
+                long vertices = 0;
+                foreach (var g in group.glyphs) vertices += (long)g.div * g.div * 4;
+                if (vertices > LyricGpuFormat.MaxVerticesPerGroup)
+                    throw new InvalidOperationException("頂点数が" + LyricGpuFormat.MaxVerticesPerGroup + "を超えます。分割数を下げるか、グルーピングを分けてください。");
+                BuildMesh(group);
+                BuildTexels(group);
+                BuildBounds(group);
+            }
+        }
+
+        // Mirrors LyricTimelineBuilder.MakeMesh: tile loops y then x, 4 vertices per tile, one random direction per tile from
+        // System.Random(line * 10007 + character). Only difference: tile centre carries the glyph id instead of a per-glyph mesh.
+        static void BuildMesh(LyricGpuGroup group)
+        {
+            int vertexTotal = 0;
+            foreach (var g in group.glyphs) vertexTotal += g.div * g.div * 4;
+            group.vertices = new Vector3[vertexTotal]; group.uv = new Vector2[vertexTotal];
+            group.centerAndId = new Vector3[vertexTotal]; group.seeds = new Vector3[vertexTotal];
+            group.indices = new int[vertexTotal / 4 * 6];
+            int v = 0, ix = 0;
+            foreach (var g in group.glyphs)
+            {
+                var m = g.metrics; int div = g.div;
+                var rng = new System.Random(g.line * 10007 + g.character);
+                for (int y = 0; y < div; y++)
+                    for (int x = 0; x < div; x++)
+                    {
+                        float ax = (float)x / div, bx = (float)(x + 1) / div, ay = (float)y / div, by = (float)(y + 1) / div;
+                        float cx = ((ax + bx) / 2 - .5f) * g.meshW, cy = ((ay + by) / 2 - .5f) * g.meshH;
+                        var direction = new Vector3((float)rng.NextDouble() * 2 - 1, (float)rng.NextDouble() * 2 - 1, (float)rng.NextDouble() * 2 - 1);
+                        float[] xs = { ax, bx, bx, ax }, ys = { ay, ay, by, by };
+                        int first = v;
+                        for (int k = 0; k < 4; k++)
+                        {
+                            group.vertices[v] = new Vector3((xs[k] - .5f) * g.meshW, (ys[k] - .5f) * g.meshH, 0);
+                            group.uv[v] = Bilerp(m, xs[k], ys[k]);
+                            group.centerAndId[v] = new Vector3(cx, cy, g.idInGroup);
+                            group.seeds[v] = direction;
+                            v++;
+                        }
+                        group.indices[ix++] = first; group.indices[ix++] = first + 1; group.indices[ix++] = first + 2;
+                        group.indices[ix++] = first; group.indices[ix++] = first + 2; group.indices[ix++] = first + 3;
+                    }
+            }
+        }
+
+        // Vector2.Lerp(Lerp(bottomLeft, bottomRight, x), Lerp(topLeft, topRight, x), y) of the legacy mesh.
+        static Vector2 Bilerp(LyricGpuGlyphMetrics m, float x, float y)
+        {
+            float bx = m.uvBottomLeft.x + (m.uvBottomRight.x - m.uvBottomLeft.x) * x, by = m.uvBottomLeft.y + (m.uvBottomRight.y - m.uvBottomLeft.y) * x;
+            float tx = m.uvTopLeft.x + (m.uvTopRight.x - m.uvTopLeft.x) * x, ty = m.uvTopLeft.y + (m.uvTopRight.y - m.uvTopLeft.y) * x;
+            return new Vector2(bx + (tx - bx) * y, by + (ty - by) * y);
+        }
+
+        static void BuildTexels(LyricGpuGroup group)
+        {
+            group.texels = new float[group.glyphs.Count * LyricGpuFormat.TexelsPerGlyph * 4];
+            foreach (var g in group.glyphs) WriteTexels(g, group.texels, g.idInGroup * LyricGpuFormat.TexelsPerGlyph * 4);
+        }
+
+        public static void WriteTexels(LyricGpuGlyph g, float[] d, int o)
+        {
+            int flags = (g.assembleOnEnter ? LyricGpuFormat.FlagAssemble : 0) | (g.scatterWithExit ? LyricGpuFormat.FlagScatterWithExit : 0);
+            float[] t =
+            {
+                g.rest.x, g.rest.y, g.rest.z, g.distance,
+                g.scale.x, g.scale.y, g.scale.z, g.character,
+                g.start, g.end, g.enter, g.scatterTime,
+                g.rotation.x, g.rotation.y, g.rotation.z, g.entrance,
+                g.move.x, g.move.y, g.move.z, g.path,
+                g.exitDirection.x, g.exitDirection.y, g.exitDirection.z, g.exit,
+                g.radius, g.turns, g.pathStrength, g.entryDistance,
+                g.drift, g.jitter, g.frequency, flags,
+                g.pathRotation.x, g.pathRotation.y, g.pathRotation.z, g.line,
+                g.trackOffset.x, g.trackOffset.y, g.trackOffset.z, g.trackScale,
+                g.color.r, g.color.g, g.color.b, g.color.a,
+                g.rebuildStart, g.rebuildSeconds, 0, 0
+            };
+            Array.Copy(t, 0, d, o, t.Length);
+        }
+
+        // Conservative box that contains every vertex at every time (frustum culling must never drop a visible glyph).
+        // displacement of the glyph origin + (half quad diagonal + scatter reach) * largest scale * margin, all times the track scale.
+        static void BuildBounds(LyricGpuGroup group)
+        {
+            bool first = true;
+            foreach (var g in group.glyphs)
+            {
+                float move = g.move.magnitude;
+                float path = g.path == 4 ? move + 2 * g.radius * Mathf.Max(1, g.pathStrength) : g.path == 2 || g.path == 3 ? move + 2 * g.radius : move;
+                float entrance = g.entrance == 0 ? .3f : g.entrance == 1 || g.entrance == 5 || g.entrance == 6 ? .5f : g.entrance == 4 ? .8f : g.entrance == 7 ? .2f
+                    : g.entrance == 8 ? 1.75f * g.entryDistance : 0;                       // |Direction| <= sqrt(3)
+                float exit = g.exit == 3 ? .7f : g.exit == 4 || g.exit == 7 || g.exit == 8 ? .8f : g.exit == 6 ? 1.2f : g.exit == 9 ? g.exitDirection.magnitude : 0;
+                float displacement = path + entrance + exit + g.drift + g.jitter * 1.75f;
+                float local = (Mathf.Sqrt(g.meshW * g.meshW + g.meshH * g.meshH) / 2 + g.distance * 1.8f) * Mathf.Max(g.scale.x, Mathf.Max(g.scale.y, g.scale.z)) * 1.5f;
+                float reach = (displacement + local) * g.trackScale;
+                var c = g.trackOffset + g.rest * g.trackScale;
+                var lo = new Vector3(c.x - reach, c.y - reach, c.z - reach); var hi = new Vector3(c.x + reach, c.y + reach, c.z + reach);
+                if (first) { group.boundsMin = lo; group.boundsMax = hi; first = false; }
+                else
+                {
+                    group.boundsMin = new Vector3(Mathf.Min(group.boundsMin.x, lo.x), Mathf.Min(group.boundsMin.y, lo.y), Mathf.Min(group.boundsMin.z, lo.z));
+                    group.boundsMax = new Vector3(Mathf.Max(group.boundsMax.x, hi.x), Mathf.Max(group.boundsMax.y, hi.y), Mathf.Max(group.boundsMax.z, hi.z));
+                }
+            }
+        }
+    }
+
+    // Counts that can be derived without Unity. Real asset sizes / Animation bindings are measured by LyricGpuMeasure (Editor, needs Unity).
+    public sealed class LyricGpuMetrics
+    {
+        public string label;
+        public bool estimated;                  // true = computed from the layout (not read back from generated assets)
+        public int tracks, glyphs, renderers, materials, meshes, vertices, triangles;
+        public int dataTextures;
+        public long dataTextureBytes, atlasBytes;   // atlasBytes: measured only (depends on the font)
+        public int animationBindings, animationKeyframes;
+        public int assetFiles, metaFiles;
+
+        public static LyricGpuMetrics Gpu(LyricGpuLayoutResult r)
+        {
+            int groups = r.groups.Count;
+            var m = new LyricGpuMetrics { label = "GPU統合方式", estimated = true, tracks = r.trackCount, glyphs = r.glyphs.Count, renderers = groups, materials = groups, meshes = groups, dataTextures = groups };
+            foreach (var g in r.groups) { m.vertices += g.VertexCount; m.triangles += g.TriangleCount; m.dataTextureBytes += (long)g.glyphs.Count * LyricGpuFormat.TexelsPerGlyph * 16; }
+            // per group: material._SongTime (2 keys) + m_Enabled (2 keys, stepped). Particle event curves are not included.
+            m.animationBindings = groups * 2; m.animationKeyframes = groups * 4;
+            // atlas.png + per group (mesh, data, material) + prefab, anim, controller, SETUP, events, report; folder(1)
+            m.assetFiles = 1 + groups * 3 + 6; m.metaFiles = m.assetFiles + 1;
+            return m;
+        }
+
+        // What the legacy per-glyph export (LyricPerformanceExporter, PR #6 base) produces for the SAME layout, before LyricCurveOptimizer.
+        // Keyframes are therefore an upper bound. Real values must be read back in Unity (LyricGpuMeasure).
+        public static LyricGpuMetrics LegacyEstimate(LyricPerformanceExportPlan plan, LyricGpuLayoutResult r)
+        {
+            var m = new LyricGpuMetrics { label = "従来方式（1文字1Renderer）", estimated = true, tracks = r.trackCount, glyphs = r.glyphs.Count };
+            m.renderers = m.materials = m.meshes = r.glyphs.Count;
+            foreach (var g in r.glyphs) { m.vertices += g.div * g.div * 4; m.triangles += g.div * g.div * 2; }
+            m.animationBindings = 6 * r.trackCount; m.animationKeyframes = 12 * r.trackCount;   // per-track Visual position/rotation (constant)
+            foreach (var g in r.glyphs)
+            {
+                var song = plan.tracks[g.planTrack].track.song;
+                int fps = Math.Max(1, song.bakeFPS); float dur = plan.tracks[g.planTrack].songDuration;
+                float start = g.start - g.timeOffset, end = g.end - g.timeOffset, scatter = g.scatterTime;
+                float from = Mathf.Max(0, start), to = Mathf.Min(dur, end + scatter);
+                var times = new SortedSet<float> { 0, dur };
+                foreach (float t in new[] { from, Mathf.Min(end, start + g.enter), end, to }) if (t >= 0 && t <= dur) times.Add(t);
+                for (int f = Mathf.CeilToInt(from * fps); f <= Mathf.FloorToInt(to * fps); f++) times.Add((float)f / fps);
+                int enabledKeys = 1 + (start > 0 && start < dur ? 1 : 0) + (end + scatter > 0 && end + scatter <= dur ? 1 : 0);
+                m.animationBindings += 15 + 1 + 10;
+                m.animationKeyframes += 15 * times.Count + enabledKeys + 10 * 2;
+            }
+            // files: mesh + material per glyph, atlas per track, anim, controller, prefab, SETUP. folders: root + per track (track, Characters).
+            m.assetFiles = 2 * r.glyphs.Count + r.trackCount + 4;
+            m.metaFiles = m.assetFiles + 1 + 2 * r.trackCount;
+            return m;
+        }
+
+        public static string Format(LyricGpuMetrics a, LyricGpuMetrics b)
+        {
+            var sb = new StringBuilder();
+            sb.Append("項目\t" + a.label + (a.estimated ? "（算出）" : "（実測）") + "\t" + b.label + (b.estimated ? "（算出）" : "（実測）") + "\n");
+            Row(sb, "トラック数", a.tracks, b.tracks); Row(sb, "文字数", a.glyphs, b.glyphs);
+            Row(sb, "Renderer数", a.renderers, b.renderers); Row(sb, "Material数", a.materials, b.materials); Row(sb, "Mesh数", a.meshes, b.meshes);
+            Row(sb, "頂点数", a.vertices, b.vertices); Row(sb, "三角形数", a.triangles, b.triangles);
+            Row(sb, "Animation Binding数", a.animationBindings, b.animationBindings); Row(sb, "キーフレーム数", a.animationKeyframes, b.animationKeyframes);
+            Row(sb, "アセットファイル数(.meta除く)", a.assetFiles, b.assetFiles); Row(sb, "メタ/フォルダー数", a.metaFiles, b.metaFiles);
+            Row(sb, "Glyph Dataテクスチャ(個)", a.dataTextures, b.dataTextures); Row(sb, "Glyph Dataテクスチャ(byte)", a.dataTextureBytes, b.dataTextureBytes);
+            Row(sb, "Glyph Atlas(byte, 実測のみ)", a.atlasBytes, b.atlasBytes);
+            return sb.ToString();
+        }
+
+        static void Row(StringBuilder sb, string name, long a, long b) { sb.Append(name + "\t" + a + "\t" + b + "\n"); }
+    }
+}

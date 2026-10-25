@@ -3,6 +3,21 @@
 set -e
 cd "$(dirname "$0")"
 E=../../packages/com.menoustore.lyricparticlelive/Editor
-mcs -nowarn:0168,0219,0414 -out:/tmp/direction_tests.exe UnityStubs.cs Tests.cs PromptTests.cs MotionTests.cs PerformanceTests.cs ExportTests.cs \
-  $E/LyricSong.cs $E/LyricDirectionJson.cs $E/LyricDirectionSchema.cs $E/LyricMotion.cs $E/LyricDirectionPlanner.cs $E/LyricDirectionPrompt.cs $E/LyricPerformance.cs $E/LyricPerformanceExportPlan.cs
-LANG=C.UTF-8 MONO_IOMAP=all mono /tmp/direction_tests.exe
+# GPU lyric parity test: extract the REAL LyricTimelineBuilder.Evaluate (+ Direction) from the package source, so the shader's CPU reference
+# is compared against the current legacy code and not against a copy. Fails loudly if the source layout changes.
+X=$(mktemp -d)
+trap 'rm -rf "$X"' EXIT
+awk '/public static GlyphPose Evaluate\(LyricGlyph g,float time\)/{on=1} on{print} /static Vector3 Direction\(int n\)/{if(on){exit}}' $E/LyricTimelineBuilder.cs > $X/body.txt
+[ "$(wc -l < $X/body.txt)" -ge 40 ] || { echo "could not extract LyricTimelineBuilder.Evaluate"; exit 2; }
+{
+  echo 'using System; using System.Linq; using UnityEngine; namespace LyricParticleLive {'
+  echo 'public sealed class LyricGlyph { public CharacterStyle style; public Vector3 restPosition; public float start, end; public int lineIndex, characterIndex; }'
+  echo 'public struct GlyphPose { public Vector3 position, euler, scale; public float opacity, scatter; public float glitch, warp, phase, glow; }'
+  echo 'public static class LegacyTimeline {'
+  cat $X/body.txt
+  echo '}}'
+} > $X/LegacyEvaluate.cs
+mcs -nowarn:0168,0219,0414 -out:$X/direction_tests.exe UnityStubs.cs Tests.cs PromptTests.cs MotionTests.cs PerformanceTests.cs ExportTests.cs GpuLyricTests.cs $X/LegacyEvaluate.cs \
+  $E/LyricSong.cs $E/LyricDirectionJson.cs $E/LyricDirectionSchema.cs $E/LyricMotion.cs $E/LyricDirectionPlanner.cs $E/LyricDirectionPrompt.cs $E/LyricPerformance.cs $E/LyricPerformanceExportPlan.cs \
+  $E/LyricGpuModel.cs $E/LyricGpuLayout.cs $E/LyricGpuDemoData.cs
+LANG=C.UTF-8 MONO_IOMAP=all mono $X/direction_tests.exe

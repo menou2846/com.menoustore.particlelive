@@ -50,11 +50,20 @@ namespace UnityEngine
         public static float Abs(float v) { return v < 0 ? -v : v; }
         public static float Sin(float v) { return (float)System.Math.Sin(v); }
         public static float Cos(float v) { return (float)System.Math.Cos(v); }
+        // Added for the GPU lyric tests
+        public const float Deg2Rad = PI / 180f;
+        public static float Pow(float a, float b) { return (float)System.Math.Pow(a, b); }
+        public static float Sqrt(float v) { return (float)System.Math.Sqrt(v); }
+        public static float Clamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+        public static int FloorToInt(float v) { return (int)System.Math.Floor(v); }
+        public static int CeilToInt(float v) { return (int)System.Math.Ceiling(v); }
+        public static float Lerp(float a, float b, float t) { return a + (b - a) * Clamp01(t); }
     }
     public struct Vector2
     {
         public float x, y; public Vector2(float x, float y) { this.x = x; this.y = y; }
         public static Vector2 one { get { return new Vector2(1, 1); } }
+        public static Vector2 operator +(Vector2 a, Vector2 b) { return new Vector2(a.x + b.x, a.y + b.y); }
     }
     public struct Vector3
     {
@@ -65,6 +74,35 @@ namespace UnityEngine
         public static Vector3 Cross(Vector3 a, Vector3 b) { return new Vector3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x); }
         public static Vector3 operator +(Vector3 a, Vector3 b) { return new Vector3(a.x + b.x, a.y + b.y, a.z + b.z); }
         public static Vector3 operator *(Vector3 a, float f) { return new Vector3(a.x * f, a.y * f, a.z * f); }
+        // Added for the GPU lyric tests
+        public static Vector3 operator *(float f, Vector3 a) { return new Vector3(a.x * f, a.y * f, a.z * f); }
+        public static Vector3 operator -(Vector3 a, Vector3 b) { return new Vector3(a.x - b.x, a.y - b.y, a.z - b.z); }
+        public static Vector3 zero { get { return new Vector3(0, 0, 0); } }
+        public float this[int i] { get { return i == 0 ? x : i == 1 ? y : z; } }
+    }
+    // Real quaternion algebra (Unity's Euler = Y * X * Z), deliberately independent of LyricGpuEval.RotateEuler's matrix form.
+    public struct Quaternion
+    {
+        public float x, y, z, w;
+        public Quaternion(float x, float y, float z, float w) { this.x = x; this.y = y; this.z = z; this.w = w; }
+        static Quaternion Axis(float ax, float ay, float az, float deg)
+        {
+            float h = deg * Mathf.Deg2Rad / 2, s = Mathf.Sin(h);
+            return new Quaternion(ax * s, ay * s, az * s, Mathf.Cos(h));
+        }
+        public static Quaternion operator *(Quaternion a, Quaternion b)
+        {
+            return new Quaternion(a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+                a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z);
+        }
+        public static Quaternion Euler(Vector3 e) { return Axis(0, 1, 0, e.y) * Axis(1, 0, 0, e.x) * Axis(0, 0, 1, e.z); }
+        public static Vector3 operator *(Quaternion q, Vector3 v)
+        {
+            var qv = new Quaternion(v.x, v.y, v.z, 0);
+            var conj = new Quaternion(-q.x, -q.y, -q.z, q.w);
+            var r = q * qv * conj;
+            return new Vector3(r.x, r.y, r.z);
+        }
     }
     public struct Color
     {
