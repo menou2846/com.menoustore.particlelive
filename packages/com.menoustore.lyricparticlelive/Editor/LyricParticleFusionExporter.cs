@@ -1,0 +1,233 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using UnityEditor;
+using UnityEngine;
+using Object = UnityEngine.Object;
+
+namespace LyricParticleLive
+{
+    public sealed class LyricParticleFusionResult
+    {
+        public LyricGpuExportResult gpu;
+        public LyricFusionPlan plan;
+        public LyricFusionReport calculated, measured;
+        public string folder, prefabPath, clipPath, manifestPath, reportPath;
+    }
+
+    // Particle Fusion V1 (Phase B2), Unity half: creates the GPU lyric output with the existing LyricGpuExporter (unchanged), then bakes the
+    // particle plan into THAT new folder: one ParticleSystem per activity window as a child of the output prefab, and one m_IsActive curve per
+    // system in the output AnimationClip. No script, Timeline or TSV reader is added to the output: everything the avatar needs is serialized data.
+    // The LyricPerformance / LyricSong assets and every existing output folder are only read. A failure removes the new folder again.
+    public static class LyricParticleFusionExporter
+    {
+        static readonly string[] ParticleShaders = { "Legacy Shaders/Particles/Additive", "Mobile/Particles/Additive" };
+
+        public static LyricParticleFusionResult Export(LyricPerformance performance, LyricParticleFusionSettings settings, LyricGpuBuildOptions gpuOptions, string baseFolder)
+        {
+            if (!settings) throw new InvalidOperationException("Particle Fusion設定が選択されていません。");
+            var problems = settings.Validate();
+            if (problems.Count > 0) throw new InvalidOperationException(string.Join("\n", problems.ToArray()));
+            var exportPlan = LyricPerformanceExportPlan.Create(performance);
+            if (!exportPlan.IsValid) throw new InvalidOperationException(string.Join("\n", exportPlan.errors.ToArray()));
+
+            LyricGpuExportResult gpu = LyricGpuExporter.Export(performance, baseFolder, gpuOptions);
+            try
+            {
+                EditorUtility.DisplayProgressBar("Particle Fusionを焼き込み", "イベントを読み取っています", .2f);
+                var errors = new List<string>();
+                var events = LyricFusionTsv.Parse(File.ReadAllText(gpu.eventsPath), errors);
+                if (errors.Count > 0) throw new InvalidOperationException(string.Join("\n", errors.ToArray()));
+                var names = exportPlan.tracks.Select(t => t.objectName).ToList();
+                var plan = LyricFusionPlanner.Plan(events, settings, exportPlan.duration, names);
+                if (!plan.IsValid) throw new InvalidOperationException(string.Join("\n", plan.errors.ToArray()));
+
+                var result = new LyricParticleFusionResult { gpu = gpu, plan = plan, folder = gpu.folder, prefabPath = gpu.prefabPath, clipPath = gpu.clipPath };
+                result.calculated = LyricFusionReport.From(plan, gpu.gpu);
+                if (plan.systemCount > 0)
+                {
+                    EditorUtility.DisplayProgressBar("Particle Fusionを焼き込み", "Particle Systemを作成しています", .5f);
+                    var material = CreateMaterial(gpu.folder);
+                    BakePrefab(gpu.prefabPath, plan, material);
+                    BakeClip(gpu.clipPath, plan);
+                }
+                result.manifestPath = gpu.folder + "/ParticleFusionManifest.json";
+                File.WriteAllText(result.manifestPath, JsonUtility.ToJson(LyricFusionManifest.From(plan), true));
+                AssetDatabase.SaveAssets(); AssetDatabase.Refresh();
+
+                result.measured = Measure(result);
+                result.reportPath = gpu.folder + "/ParticleFusionReport.txt";
+                File.WriteAllText(result.reportPath, ReportText(result, plan));
+                AssetDatabase.Refresh();
+                return result;
+            }
+            catch
+            {
+                AssetDatabase.DeleteAsset(gpu.folder);   // never leave a half-written export behind
+                throw;
+            }
+            finally { EditorUtility.ClearProgressBar(); }
+        }
+
+        static Material CreateMaterial(string folder)
+        {
+            Shader shader = null;
+            foreach (var name in ParticleShaders) { shader = Shader.Find(name); if (shader) break; }
+            if (!shader) throw new InvalidOperationException("粒子用の加算シェーダーが見つかりません（" + string.Join(" / ", ParticleShaders) + "）。");
+            var tex = new Texture2D(64, 64, TextureFormat.RGBA32, false, false) { name = "ParticleDot" };
+            for (int y = 0; y < 64; y++)
+                for (int x = 0; x < 64; x++)
+                {
+                    float dx = (x - 31.5f) / 32f, dy = (y - 31.5f) / 32f;
+                    float a = Mathf.Clamp01(1 - Mathf.Sqrt(dx * dx + dy * dy));
+                    a *= a;
+                    tex.SetPixel(x, y, new Color(1, 1, 1, a));
+                }
+            tex.Apply();
+            string texPath = folder + "/ParticleDot.png";
+            File.WriteAllBytes(texPath, tex.EncodeToPNG());
+            Object.DestroyImmediate(tex);
+            AssetDatabase.ImportAsset(texPath);
+            var importer = (TextureImporter)AssetImporter.GetAtPath(texPath);
+            importer.mipmapEnabled = false; importer.alphaIsTransparency = true; importer.wrapMode = TextureWrapMode.Clamp;
+            importer.SaveAndReimport();
+            var material = new Material(shader) { name = "ParticleFusion" };
+            material.SetTexture("_MainTex", AssetDatabase.LoadAssetAtPath<Texture2D>(texPath));
+            if (material.HasProperty("_TintColor")) material.SetColor("_TintColor", new Color(.5f, .5f, .5f, .5f));   // legacy particle shaders double the tint
+            AssetDatabase.CreateAsset(material, folder + "/ParticleFusion.mat");
+            return material;
+        }
+
+        static void BakePrefab(string prefabPath, LyricFusionPlan plan, Material material)
+        {
+            var root = PrefabUtility.LoadPrefabContents(prefabPath);
+            try
+            {
+                foreach (var emitter in plan.emitters)
+                    foreach (var window in emitter.windows)
+                        CreateSystem(root.transform, emitter.layer, window, material);
+                bool success;
+                var saved = PrefabUtility.SaveAsPrefabAsset(root, prefabPath, out success);
+                if (!success || !saved) throw new IOException("Prefabを保存できませんでした：" + prefabPath);
+            }
+            finally { PrefabUtility.UnloadPrefabContents(root); }
+        }
+
+        // One window = one ParticleSystem. Static: region (position + semi-axes as a unit sphere scaled by the Transform), burst list, look.
+        // The system is saved INACTIVE; the output clip switches it on exactly at the window start (the system then counts from its own time 0).
+        static void CreateSystem(Transform parent, LyricParticleLayer layer, LyricFusionWindow window, Material material)
+        {
+            var go = new GameObject(window.systemName);
+            go.transform.SetParent(parent, false);
+            go.transform.localPosition = window.center;
+            go.transform.localScale = window.halfExtent;
+            var ps = go.AddComponent<ParticleSystem>();
+            ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+
+            var main = ps.main;
+            main.duration = Mathf.Max(.1f, window.Length + .1f);
+            main.loop = false; main.playOnAwake = true; main.prewarm = false; main.startDelay = 0;
+            main.startLifetime = new ParticleSystem.MinMaxCurve(layer.lifetime * (1 - layer.lifetimeVariation), layer.lifetime);
+            main.startSpeed = layer.style == LyricParticleStyle.Gather ? -layer.speed : layer.speed;   // Gather flies inward from the shell
+            main.startSize = new ParticleSystem.MinMaxCurve(layer.size * (1 - layer.sizeVariation), layer.size);
+            float b = layer.brightness;   // vertex colours are clamped to 0..1: the brightness only lifts colours that are below 1
+            main.startColor = new ParticleSystem.MinMaxGradient(new Color(Mathf.Clamp01(layer.color.r * b), Mathf.Clamp01(layer.color.g * b), Mathf.Clamp01(layer.color.b * b), layer.color.a));
+            main.gravityModifier = layer.gravity;
+            main.simulationSpace = ParticleSystemSimulationSpace.Local;
+            main.scalingMode = ParticleSystemScalingMode.Shape;   // the Transform scale shapes the region, it must not scale the particle size
+            main.maxParticles = window.peakParticles;
+
+            var emission = ps.emission;
+            emission.enabled = true; emission.rateOverTime = 0f;
+            var bursts = new ParticleSystem.Burst[window.bursts.Count];
+            for (int i = 0; i < bursts.Length; i++) bursts[i] = new ParticleSystem.Burst(window.bursts[i].time, (short)window.bursts[i].count);
+            emission.SetBursts(bursts);
+
+            var shape = ps.shape;
+            shape.enabled = true; shape.shapeType = ParticleSystemShapeType.Sphere; shape.radius = 1;
+            shape.radiusThickness = layer.style == LyricParticleStyle.Gather ? 0f : 1f;   // Gather starts on the shell
+
+            var colors = ps.colorOverLifetime;
+            colors.enabled = true;
+            var gradient = new Gradient();
+            gradient.SetKeys(new[] { new GradientColorKey(Color.white, 0), new GradientColorKey(Color.white, 1) },
+                new[] { new GradientAlphaKey(0, 0), new GradientAlphaKey(1, .15f), new GradientAlphaKey(0, 1) });
+            colors.color = new ParticleSystem.MinMaxGradient(gradient);
+
+            if (layer.style == LyricParticleStyle.Sparks || layer.style == LyricParticleStyle.Flash || layer.style == LyricParticleStyle.Gather)
+            {
+                var size = ps.sizeOverLifetime;
+                size.enabled = true;
+                size.size = new ParticleSystem.MinMaxCurve(1f, layer.style == LyricParticleStyle.Flash
+                    ? new AnimationCurve(new Keyframe(0, 0), new Keyframe(.25f, 1), new Keyframe(1, 0))
+                    : AnimationCurve.Linear(0, 1, 1, .2f));
+            }
+
+            var renderer = go.GetComponent<ParticleSystemRenderer>();
+            renderer.sharedMaterial = material;
+            renderer.renderMode = layer.stretch ? ParticleSystemRenderMode.Stretch : ParticleSystemRenderMode.Billboard;
+            if (layer.stretch) { renderer.lengthScale = 2f; renderer.velocityScale = .05f; }
+            renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off; renderer.receiveShadows = false;
+            renderer.lightProbeUsage = UnityEngine.Rendering.LightProbeUsage.Off; renderer.reflectionProbeUsage = UnityEngine.Rendering.ReflectionProbeUsage.Off;
+
+            go.SetActive(false);
+        }
+
+        static void BakeClip(string clipPath, LyricFusionPlan plan)
+        {
+            var clip = AssetDatabase.LoadAssetAtPath<AnimationClip>(clipPath);
+            if (!clip) throw new InvalidOperationException("出力クリップを読み込めません：" + clipPath);
+            foreach (var emitter in plan.emitters)
+                foreach (var window in emitter.windows)
+                {
+                    var curve = new AnimationCurve();
+                    foreach (var k in LyricFusionPlanner.ActiveKeys(window)) curve.AddKey(new Keyframe(k.time, k.value));
+                    for (int i = 0; i < curve.length; i++)
+                    {
+                        AnimationUtility.SetKeyLeftTangentMode(curve, i, AnimationUtility.TangentMode.Constant);
+                        AnimationUtility.SetKeyRightTangentMode(curve, i, AnimationUtility.TangentMode.Constant);
+                    }
+                    AnimationUtility.SetEditorCurve(clip, EditorCurveBinding.FloatCurve(window.systemName, typeof(GameObject), "m_IsActive"), curve);
+                }
+            EditorUtility.SetDirty(clip);
+        }
+
+        // Reads the generated prefab / clip back (needs Unity). Renderer, Material and Binding numbers here are measured, not calculated.
+        static LyricFusionReport Measure(LyricParticleFusionResult r)
+        {
+            var gpu = LyricGpuMeasure.FromFolder("Particle Fusion", r.folder, r.prefabPath, r.clipPath);
+            var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(r.prefabPath);
+            var report = new LyricFusionReport { measured = true, gpuRenderers = gpu.renderers, animationBindings = gpu.animationBindings, animationKeyframes = gpu.animationKeyframes, assetFiles = gpu.assetFiles };
+            if (prefab)
+            {
+                var systems = prefab.GetComponentsInChildren<ParticleSystem>(true);
+                report.particleSystems = systems.Length;
+                report.particleRenderers = prefab.GetComponentsInChildren<ParticleSystemRenderer>(true).Length;
+                var renderers = prefab.GetComponentsInChildren<Renderer>(true);
+                report.rendererTotal = renderers.Length;
+                var materials = new HashSet<Material>();
+                foreach (var renderer in renderers) foreach (var m in renderer.sharedMaterials) if (m) materials.Add(m);
+                report.materials = materials.Count;
+                foreach (var ps in systems) report.maxParticlesSetOnSystems += ps.main.maxParticles;
+            }
+            report.emitterGroups = r.plan.emitters.Count; report.peakParticlesGlobal = r.plan.peakParticlesGlobal; report.bursts = r.plan.burstsTotal;
+            report.eventsTotal = r.plan.eventsTotal; report.eventsUsed = r.plan.eventsUsed;
+            return report;
+        }
+
+        static string ReportText(LyricParticleFusionResult r, LyricFusionPlan plan)
+        {
+            var sb = new System.Text.StringBuilder();
+            sb.Append("Particle Fusion V1 計測メモ（見た目・GPU/CPU負荷・VRChat実機は未測定）\n\n");
+            sb.Append("[算出値]\n" + r.calculated.Format() + "\n[Unityで読み戻した値]\n" + r.measured.Format() + "\n");
+            sb.Append("最大同時粒子数は全窓のバーストと寿命から数えた見込みで、実際にGPU/CPUがどれだけ負荷を受けるかを示す値ではありません。\n");
+            sb.Append("\nParticle System（活動窓）一覧\n");
+            foreach (var e in plan.emitters)
+                foreach (var w in e.windows)
+                    sb.Append(w.systemName + "\t" + w.start.ToString("0.00") + "-" + w.end.ToString("0.00") + "s\tbursts " + w.bursts.Count + "\tmaxParticles " + w.peakParticles + "\n");
+            foreach (var warning in plan.warnings) sb.Append("\n注意: " + warning);
+            return sb.ToString();
+        }
+    }
+}
