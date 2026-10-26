@@ -19,6 +19,10 @@ namespace LyricParticleLive
     //  mist     - the wide soft part of the halo is modulated by slow value noise, so it reads as haze and not as a round plate
     // They do not depend on the style (Normal / Glow / Outline), and a glyph without them is written and drawn exactly as in D3B-1.1.
 
+    // D3B-3 (Bloom-first): the HDR core follows the glyph's state. Per line arriveBoost (while the glyph gathers), burstBoost (charging before the burst, then the
+    // burst itself decaying), exitBoost (while it scatters / melts) add to the core gain; per character coreBoost (static) and boostMultiplier pick out the words that
+    // shine more. stateDust adds small stars that flow in while the glyph gathers and fly out on the burst / exit. Same shader, same quad, no script.
+
     public enum LyricGlyphStyle { Normal = 0, Glow, Outline, OutlineGlow }
 
     // Per-character override on top of its line. Every field that is "multiplier = 1 / has* = false" leaves the line's value alone.
@@ -29,10 +33,12 @@ namespace LyricParticleLive
         public bool hasColor;
         public Color color = Color.white;              // RGBA, each 0..1 (replaces the line colour; alpha replaces the line alpha)
         public float glowMultiplier = 1, haloWidthMultiplier = 1, opacityMultiplier = 1, flashMultiplier = 1, sparkleMultiplier = 1;
+        public float coreBoost;                        // D3B-3: static HDR gain added to the line's Core Intensity for this character (0..8)
+        public float boostMultiplier = 1;              // D3B-3: scales the line's arrive / burst / exit boosts for this character (0..8)
         public bool hasStyle;
         public LyricGlyphStyle style = LyricGlyphStyle.Glow;
         public LyricCharVisual Copy() { return (LyricCharVisual)MemberwiseClone(); }
-        public bool IsDefault { get { return !hasColor && !hasStyle && glowMultiplier == 1 && haloWidthMultiplier == 1 && opacityMultiplier == 1 && flashMultiplier == 1 && sparkleMultiplier == 1; } }
+        public bool IsDefault { get { return !hasColor && !hasStyle && glowMultiplier == 1 && haloWidthMultiplier == 1 && opacityMultiplier == 1 && flashMultiplier == 1 && sparkleMultiplier == 1 && coreBoost == 0 && boostMultiplier == 1; } }
     }
 
     // Visual of ONE lyric line, keyed (like the typography layout) by the track's index in LyricPerformance.tracks and the line index in that track's song.
@@ -68,6 +74,9 @@ namespace LyricParticleLive
         public float dissolveEdge = .18f;              // width of the noise band the glyph melts through
         public float dissolveDrift = .3f;              // em the dust rises while the glyph melts
         public float mist;                             // D3B-2: 0..1 patchiness of the wide halo (0 = smooth cloud)
+        public float arriveBoost, burstBoost, exitBoost;   // D3B-3: HDR gain added while gathering / around the burst / while scattering (0..8 each; 0 = off)
+        public float stateDust;                        // D3B-3: 0..1 stars flowing in on arrival and out on burst / exit (0 = off)
+        public float burstAt = -1, burstSeconds = .8f; // D3B-3: this line's mid-life scatter -> rebuild burst (fraction of the line, -1 = follow the export option)
         public float farCloud = LyricVisualParams.FarCloudLegacy;   // D3B-2.1: strength of the wide analytic cloud, 0..1. -1 = legacy value (0.35); new lines made by the editor start at 0
         public List<LyricCharVisual> chars = new List<LyricCharVisual>();
 
@@ -82,7 +91,7 @@ namespace LyricParticleLive
         {
             get
             {
-                return style == LyricGlyphStyle.Normal && !hasColor && opacity == 1 && glow == 0 && flash == 0 && coreWhite == 0 && core == 1 && fillOpacity == 1 && sparkle == 0 && dissolve == 0 && mist == 0
+                return style == LyricGlyphStyle.Normal && !hasColor && opacity == 1 && glow == 0 && flash == 0 && coreWhite == 0 && core == 1 && fillOpacity == 1 && sparkle == 0 && dissolve == 0 && mist == 0 && arriveBoost == 0 && burstBoost == 0 && exitBoost == 0 && stateDust == 0 && burstAt < 0
                     && (chars == null || chars.All(e => e == null || e.IsDefault));
             }
         }
@@ -96,6 +105,7 @@ namespace LyricParticleLive
         public Color outlineColor = Color.white;           // rgb with the glyph's brightness applied
         public float glowDelay, glowIn, glowEnd, glowOut, flash, flashSeconds = .4f;
         public float sparkle, sparkleSize = .02f, sparkleSpeed = 1.2f, sparkleReach = .25f, dissolve, dissolveEdge = .18f, dissolveDrift = .3f, mist;   // D3B-2
+        public float arriveBoost, burstBoost, exitBoost, stateDust;   // D3B-3 (boost multiplier already applied)
         public float farCloud = LyricVisualParams.FarMass; public bool farLegacy = true;   // D3B-2.1: resolved far cloud strength (farLegacy = the line left it at the legacy value)
 
         public bool NeedsHalo { get { return haloWidth > 0 && halo > 0 && (glow > 0 || flash > 0); } }
@@ -103,9 +113,10 @@ namespace LyricParticleLive
         // The quad must reach as far out as the halo so the glow never gets cut by the quad edge (taps never reach further than haloWidth).
         public bool HasSparkle { get { return sparkle > 0 && sparkleSize > 0; } }
         public bool HasDissolve { get { return dissolve > 0; } }
-        public bool UsesDust { get { return HasSparkle || HasDissolve || mist > 0; } }      // needs texels 18..19 (data texture 20 wide)
+        public bool UsesBoost { get { return arriveBoost > 0 || burstBoost > 0 || exitBoost > 0 || stateDust > 0; } }   // needs texel 20 (data texture 21 wide)
+        public bool UsesDust { get { return HasSparkle || HasDissolve || mist > 0 || UsesBoost; } }      // needs texels 18..19 (data texture 20 wide)
         // Sparkles and the dissolve dust live in the padding too (sparkleReach); the halo needs haloWidth. Whichever is larger.
-        public float Pad { get { return Mathf.Max(NeedsHalo ? haloWidth : 0, HasSparkle || HasDissolve ? sparkleReach : 0); } }
+        public float Pad { get { return Mathf.Max(NeedsHalo ? haloWidth : 0, HasSparkle || HasDissolve || stateDust > 0 ? sparkleReach : 0); } }
     }
 
     public static class LyricVisualParams
@@ -116,7 +127,8 @@ namespace LyricParticleLive
         public const int NearTaps = 20;
         // D3B-2.1 (Bloom-first). Far cloud: a saved line keeps the legacy strength (farCloud = FarCloudLegacy -> FarMass); lines made by the menus / demos start at NewFarCloud (off),
         // because the wide part of the light is left to the world's Bloom. HDR: gains up to HdrKnee pass through, above it a soft shoulder (cap HdrCap) tames the white-out.
-        public const float FarCloudLegacy = -1, NewFarCloud = 0, WhiteHdr = .6f, FlashCore = .6f, HdrKnee = 4, HdrCap = 6, SparkleGain = 1.2f, SparkleTint = .55f, SparkleFarWeight = .35f, ProximityRadius = .05f;
+        public const float FarCloudLegacy = -1, NewFarCloud = 0, WhiteHdr = .6f, FlashCore = .6f, HdrKnee = 4, HdrCap = 6, SparkleGain = 1.6f, SparkleTint = .55f, SparkleFarWeight = .25f, ProximityRadius = .05f;
+        public const float BurstCharge = .3f, MaxBoost = 8;      // seconds of pre-burst charge; D3B-3 boost range
         public const float OutlineSparkleReach = .15f;      // an Outline-only line keeps its sparkles close to the strokes (giant background words)
         // D3B-2 (shader twins: SPARK_CELL, SPARK_DENSITY, MIST_FREQ, DISS_FREQ)
         public const float SparkleCell = .14f, SparkleDensity = .45f, MistFreq = 3.2f, DissolveFreq = 9f;
@@ -159,6 +171,12 @@ namespace LyricParticleLive
             Range(l.dissolveEdge, .02f, .5f, "Dissolveの縁幅", label, errors);
             Range(l.dissolveDrift, 0, MaxDrift, "Dissolveの上昇量", label, errors);
             Range(l.mist, 0, 1, "Mist", label, errors);
+            Range(l.arriveBoost, 0, MaxBoost, "集合ブースト", label, errors);
+            Range(l.burstBoost, 0, MaxBoost, "破裂ブースト", label, errors);
+            Range(l.exitBoost, 0, MaxBoost, "散りブースト", label, errors);
+            Range(l.stateDust, 0, 1, "状態粒", label, errors);
+            if (l.burstAt != -1) Range(l.burstAt, 0, 1, "破裂位置", label, errors);
+            Range(l.burstSeconds, .05f, 10, "破裂時間", label, errors);
             if (l.farCloud != LyricVisualParams.FarCloudLegacy) Range(l.farCloud, 0, 1, "Far Cloud（-1=従来値）", label, errors);
             if (l.chars == null) { errors.Add(label + "文字設定のリストがありません。"); return; }
             if (l.chars.Count > MaxChars) errors.Add(label + "文字単位の設定が多すぎます（最大 " + MaxChars + "）。");
@@ -175,6 +193,8 @@ namespace LyricParticleLive
                 Range(c.opacityMultiplier, 0, 1, "文字の不透明度倍率", label, errors);
                 Range(c.flashMultiplier, 0, 8, "文字のFlash倍率", label, errors);
                 Range(c.sparkleMultiplier, 0, 8, "文字のSparkle倍率", label, errors);
+                Range(c.coreBoost, 0, MaxBoost, "文字のCore加算", label, errors);
+                Range(c.boostMultiplier, 0, 8, "文字のブースト倍率", label, errors);
             }
         }
 
@@ -188,6 +208,7 @@ namespace LyricParticleLive
             float opacity = line.opacity * (ch == null ? 1 : ch.opacityMultiplier);
             finalColor = new Color(color.r * brightness, color.g * brightness, color.b * brightness, color.a * opacity);
 
+            float bm = ch == null ? 1 : ch.boostMultiplier;
             bool glows = style == LyricGlyphStyle.Glow || style == LyricGlyphStyle.OutlineGlow;
             bool outlines = style == LyricGlyphStyle.Outline || style == LyricGlyphStyle.OutlineGlow;
             var oc = line.hasOutlineColor ? line.outlineColor : color;
@@ -195,7 +216,8 @@ namespace LyricParticleLive
             {
                 style = (int)style,
                 glow = glows ? line.glow * (ch == null ? 1 : ch.glowMultiplier) : 0,
-                core = line.core, halo = line.halo, coreWhite = line.coreWhite,
+                core = Mathf.Min(LyricVisualParams.MaxCore + LyricVisualParams.MaxBoost, line.core + (ch == null ? 0 : ch.coreBoost)), halo = line.halo, coreWhite = line.coreWhite,
+                arriveBoost = line.arriveBoost * bm, burstBoost = line.burstBoost * bm, exitBoost = line.exitBoost * bm, stateDust = line.stateDust,
                 haloWidth = glows ? line.haloWidth * (ch == null ? 1 : ch.haloWidthMultiplier) : 0,
                 fillOpacity = line.fillOpacity,
                 outlineWidth = outlines ? line.outlineWidth : 0,
@@ -244,7 +266,7 @@ namespace LyricParticleLive
             float live = songTime < g.end + g.scatterTime ? 1 : 0;
             float follow = DissolveFollow(g, songTime);   // D3B-2.1: the halo and sparkles shrink with the melting body
             s.glow = (v.glow * env + flash) * v.halo * live * g.color.a * follow;
-            s.coreGain = v.core + flash * LyricVisualParams.FlashCore;
+            s.coreGain = v.core + flash * LyricVisualParams.FlashCore + StateEnergy(g, time, intro);
             s.flash = flash;
             s.env = env * live * g.color.a * follow;
             return s;
@@ -271,6 +293,29 @@ namespace LyricParticleLive
             if (g.visual == null || !g.visual.HasDissolve) return 0;
             return Saturate((Mathf.Min(songTime, g.end + g.scatterTime) - g.end) / g.scatterTime);
         }
+
+        // D3B-3: HDR energy that follows the glyph's state (adds to the core gain). Arrive: strongest while the glyph is still gathering, gone when it has assembled.
+        // Burst: charges up over BurstCharge before the burst starts, peaks as it starts and decays over its length. Exit: ramps up fast as the scatter / melt starts,
+        // then decays to 0 at its end (so nothing is left over once the glyph is gone). All deterministic in the song time.
+        public static float ArriveEnergy(float intro) { return 1 - intro; }
+        public static float BurstEnergy(float time, float start, float seconds)
+        {
+            if (!(seconds > 0)) return 0;
+            if (time < start) { float c = Saturate((time - (start - LyricVisualParams.BurstCharge)) / LyricVisualParams.BurstCharge); return c * c; }
+            float d = 1 - Saturate((time - start) / seconds); return d * d;
+        }
+        public static float ExitEnergy(float exitT) { float d = 1 - exitT; return d * d * Saturate(exitT * 8); }
+        public static float StateEnergy(LyricGpuGlyph g, float time, float intro)
+        {
+            var v = g.visual;
+            if (v == null || !v.UsesBoost) return 0;
+            float exitT = Saturate((time - g.end) / g.scatterTime);
+            return v.arriveBoost * ArriveEnergy(intro) + v.burstBoost * BurstEnergy(time, g.rebuildStart, g.rebuildSeconds) + v.exitBoost * ExitEnergy(exitT);
+        }
+        // Motion dust (shader layers): amplitude 4 a (1 - a), and the coordinate warp that makes the star field flow in (arrival) or out (burst / exit).
+        public static float StateDustAmp(float a) { return 4 * a * (1 - a); }
+        public static float InflowScale(float arrive) { return 1 - arrive * .55f; }
+        public static float OutflowScale(float t) { return 1 - t * .5f; }
 
         // D3B-2.1: halo / sparkle follow the body while it melts: (1 - progress)^1.5, exactly 0 when the glyph is gone, 1 without dissolve.
         public static float DissolveFollow(LyricGpuGlyph g, float songTime) { return g.visual != null && g.visual.HasDissolve && songTime >= g.end + g.scatterTime ? 0 : (float)Math.Pow(1 - DissolveT(g, songTime), 1.5); }

@@ -60,6 +60,28 @@ namespace LyricParticleLive
             });
         }
 
+        [MenuItem(Root + "デモを生成（HDR Bloom-first 6場面：集合・破裂・散り）", false, 190)]
+        static void GenerateHdrDemo()
+        {
+            Run(delegate
+            {
+                var installed = Font.GetOSInstalledFontNames();
+                string font = FontCandidates.FirstOrDefault(f => installed.Contains(f));
+                if (font == null) throw new InvalidOperationException("表示できるOSフォントが見つかりません（" + string.Join(" / ", FontCandidates) + "）。");
+                EnsureFolder(BaseFolder);
+                string folder = AssetDatabase.GenerateUniqueAssetPath(BaseFolder + "/HdrDemo");
+                AssetDatabase.CreateFolder(BaseFolder, Path.GetFileName(folder));
+                LyricPerformance performance; LyricSong song; LyricTypographySettings typography;
+                var settings = LyricHdrDemoData.Create(font, out performance, out song, out typography);
+                AssetDatabase.CreateAsset(song, folder + "/HdrDemo_EN.asset");
+                AssetDatabase.CreateAsset(performance, folder + "/HdrDemo.asset");
+                AssetDatabase.CreateAsset(typography, folder + "/HdrDemo_Typography.asset");
+                AssetDatabase.CreateAsset(settings, folder + "/HdrDemo_Visual.asset");
+                AssetDatabase.SaveAssets();
+                Export(settings, folder);
+            });
+        }
+
         [MenuItem(Root + "設定アセットを新規作成（選択中のLyricPerformanceの全行）", false, 191)]
         static void CreateSettings()
         {

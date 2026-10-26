@@ -374,8 +374,8 @@ static class VisualTests
         T.Ok(File.Exists(path), "visual shader: file exists");
         if (!File.Exists(path)) return;
         string s = File.ReadAllText(path);
-        bool slots = true; for (int k = 12; k < LyricGpuFormat.TexelsPerGlyphDust; k++) if (!s.Contains("VisData(id, " + k + ")")) slots = false;
-        T.Ok(slots && !s.Contains("VisData(id, " + LyricGpuFormat.TexelsPerGlyphDust + ")") && !s.Contains("Texel(id, 12)"), "visual shader: glow / dust texels 12..19 are read through VisData, nothing beyond");
+        bool slots = true; for (int k = 12; k < LyricGpuFormat.TexelsPerGlyphBoost; k++) if (!s.Contains("VisData(id, " + k + ")")) slots = false;
+        T.Ok(slots && !s.Contains("VisData(id, " + LyricGpuFormat.TexelsPerGlyphBoost + ")") && !s.Contains("Texel(id, 12)"), "visual shader: glow / dust / boost texels 12..20 are read through VisData, nothing beyond");
         T.Ok(s.Contains("_GlyphData_TexelSize.z > 12.5") && LyricGpuFormat.TexelsPerGlyph == 12, "visual shader: width of the data texture switches the glow data on");
         T.Ok(s.Contains("Blend One OneMinusSrcAlpha") && !s.Contains("Blend SrcAlpha OneMinusSrcAlpha") && s.Contains("float4(i.color.rgb * a, a)"), "visual shader: premultiplied blend, the legacy path writes rgb x alpha once");
         T.Ok(s.Contains("HALO_ALPHA = " + LyricVisualParams.HaloAlpha.ToString(".##", System.Globalization.CultureInfo.InvariantCulture)), "visual shader: HALO_ALPHA equals LyricVisualParams.HaloAlpha");
@@ -751,6 +751,103 @@ static class VisualTests
         T.Ok(Math.Abs(LyricVisualParams.WhiteHdr) > 0 && sh.Count(ch => ch == '{') == sh.Count(ch => ch == '}'), "polish shader: balanced braces");
     }
 
+    // ---- D3B-3 HDR state boosts / state dust ----
+    static LyricLineVisual Boost(int line = 0) { return new LyricLineVisual { trackIndex = 0, lineIndex = line, style = LyricGlyphStyle.Glow, glow = 1, haloWidth = .2f, core = 1.5f, arriveBoost = 2, burstBoost = 3, exitBoost = 2.5f, stateDust = .5f, burstAt = .5f, burstSeconds = .9f }; }
+
+    static void BoostTests()
+    {
+        var perf = Perf(NewSong("Hello", "World"));
+        var l = Boost(0); l.chars.Add(new LyricCharVisual { index = 1, coreBoost = 2, boostMultiplier = 2 });
+        var r = Build(perf, Settings(l, Glow(1, 1)));
+        var grp = r.groups[0]; int stride = grp.TexelsPerGlyph * 4; var t = grp.texels;
+        var a = r.glyphs.First(x => x.line == 0 && x.character == 0); var b = r.glyphs.First(x => x.line == 0 && x.character == 1); var other = r.glyphs.First(x => x.line == 1);
+        T.Ok(grp.TexelsPerGlyph == LyricGpuFormat.TexelsPerGlyphBoost && LyricGpuFormat.TexelsPerGlyphBoost == 21 && grp.HasBoost && t.Length == r.glyphs.Count * 21 * 4, "boost data: 21 texel wide only because a glyph uses D3B-3 state boosts");
+        int oa = a.idInGroup * stride + 80, ob = b.idInGroup * stride + 80, oo = other.idInGroup * stride + 80;
+        T.Ok(Near(t[oa], 2) && Near(t[oa + 1], 3) && Near(t[oa + 2], 2.5f) && Near(t[oa + 3], .5f), "boost data: texel 20 = arrive, burst, exit boost, state dust");
+        T.Ok(Near(t[ob], 4) && Near(t[ob + 1], 6) && Near(t[ob + 2], 5) && Near(t[ob + 3], .5f), "boost data: per-character multiplier scales the three boosts (not the dust)");
+        T.Ok(t[oo] == 0 && t[oo + 1] == 0 && t[oo + 2] == 0 && t[oo + 3] == 0, "boost data: glyphs without boosts get zeros");
+        T.Ok(Near(a.visual.core, 1.5f) && Near(b.visual.core, 3.5f), "boost data: per-character Core boost adds to the line's Core Intensity");
+        T.Ok(Near(a.pad, a.visual.sparkleReach) && a.pad > 0, "boost data: state dust gets room in the quad (sparkle reach)");
+        // widths of the other states are unchanged
+        var perLine = Build(perf, Settings(Boost(0), Dust(1)), null, LyricGpuGrouping.PerLine);
+        T.Ok(perLine.groups[0].TexelsPerGlyph == 21 && perLine.groups[1].TexelsPerGlyph == 20, "boost data: only the boosted group pays for 21 texels (sparkle group stays 20)");
+        var coreOnly = Glow(0, 1); coreOnly.chars.Add(new LyricCharVisual { index = 0, coreBoost = 3 });
+        var co = Build(perf, Settings(coreOnly));
+        T.Ok(co.groups[0].TexelsPerGlyph == 18 && Near(co.glyphs[0].visual.core, 4), "boost data: a static Core boost needs no extra data (18 wide)");
+        T.Ok(Dump(Build(perf, null)) == Dump(Build(perf, Settings(new LyricLineVisual { trackIndex = 0, lineIndex = 0 }))) && new LyricLineVisual().IsDefault && !new LyricLineVisual { arriveBoost = 1 }.IsDefault && !new LyricLineVisual { stateDust = .1f }.IsDefault && !new LyricLineVisual { burstAt = .5f }.IsDefault, "boost compat: default entries are no-ops, any D3B-3 value is not");
+        // per-line burst window: only that line, inside its life
+        var burstG = r.glyphs.Where(x => x.line == 0).ToList(); var noBurst = r.glyphs.Where(x => x.line == 1).ToList();
+        T.Ok(burstG.All(g => g.rebuildSeconds > 0 && g.rebuildStart >= g.start + Math.Min(g.enter, g.end - g.start) - 1e-5f && g.rebuildStart + g.rebuildSeconds <= g.end + 1e-4f) && noBurst.All(g => g.rebuildSeconds == 0), "boost burst: a line's own burst window lies inside its life; other lines keep none");
+        // energy
+        var g0 = One(Boost(0), 1.6f);
+        float t0 = g0.start, tA = g0.start + g0.enter, bs = g0.rebuildStart, bd = g0.rebuildSeconds;
+        Func<float, float> E = time => LyricGlowEval.Envelope(g0, time).coreGain - g0.visual.core - LyricGlowEval.Envelope(g0, time).flash * LyricVisualParams.FlashCore;
+        T.Ok(Near(E(t0), g0.visual.arriveBoost) && E(tA + .01f) < .02f, "boost energy: arrive boost is strongest as the glyph starts to gather and gone once it has assembled");
+        float mid = (tA + bs - LyricVisualParams.BurstCharge) / 2;
+        T.Ok(Math.Abs(E(mid)) < 1e-4f && E(bs - LyricVisualParams.BurstCharge / 2) > 0 && E(bs - .01f) > E(bs - LyricVisualParams.BurstCharge / 2), "boost energy: charging before the burst (zero before the charge window, rising into it)");
+        T.Ok(Near(E(bs), g0.visual.burstBoost, 1e-3f) && E(bs + bd / 2) < E(bs) && Math.Abs(E(bs + bd)) < 1e-4f, "boost energy: peak at the burst, decaying to 0 by its end");
+        float ex0 = g0.end, exN = g0.end + g0.scatterTime;
+        bool exitOk = Math.Abs(E(ex0)) < 1e-4f && Math.Abs(E(exN)) < 1e-3f; float peak = 0; for (float tt = ex0; tt <= exN; tt += .01f) peak = Math.Max(peak, E(tt));
+        T.Ok(exitOk && peak > g0.visual.exitBoost * .5f && peak <= g0.visual.exitBoost + 1e-4f && LyricGlowEval.ExitEnergy(1) == 0, "boost energy: exit boost ramps up as the scatter starts and decays to exactly 0 at its end (no left-over light)");
+        bool allNonNeg = true; for (float tt = 0; tt < exN + 1; tt += .02f) if (E(tt) < -1e-5f) allNonNeg = false;
+        T.Ok(allNonNeg && LyricGlowEval.Envelope(g0, 5).coreGain == LyricGlowEval.Envelope(g0, 5).coreGain && E(bs + .2f) == E(bs + .2f), "boost energy: never negative, deterministic in the song time");
+        // no boost -> exactly the D3B-2.1 gain
+        var plain = One(Glow(0, 1)); T.Ok(LyricGlowEval.StateEnergy(plain, plain.start + 1, 1) == 0 && Near(LyricGlowEval.Envelope(plain, plain.start + .2f).coreGain, plain.visual.core + LyricGlowEval.Envelope(plain, plain.start + .2f).flash * LyricVisualParams.FlashCore), "boost energy: without boosts the gain is the D3B-2.1 gain");
+        // coexistence with the flash and the dissolve
+        var d = Boost(0); d.dissolve = 1; var gd = One(d, 1.6f);
+        T.Ok(LyricGlowEval.Envelope(gd, gd.end + .1f).coreGain > gd.visual.core && LyricGlowEval.Envelope(gd, gd.end + 1.6f).glow == 0, "boost energy: the melt keeps its HDR boost while the halo follows the body to 0");
+        // motion dust helpers
+        T.Ok(LyricGlowEval.StateDustAmp(0) == 0 && LyricGlowEval.StateDustAmp(1) == 0 && Near(LyricGlowEval.StateDustAmp(.5f), 1) && Near(LyricGlowEval.InflowScale(0), 1) && Near(LyricGlowEval.InflowScale(1), .45f) && Near(LyricGlowEval.OutflowScale(1), .5f), "boost dust: amplitude peaks mid-way and vanishes at both ends; the field flows in / out");
+        // the dust field moves: a star seen at some radius while arriving is further out earlier
+        float px = 0, py = 0; bool found = false;
+        for (int i = 0; i < 300 && !found; i++) for (int j = 0; j < 300 && !found; j++) { float x = (i / 300f - .5f) * 1.2f, y = (j / 300f - .5f) * 1.2f; if (LyricGlowEval.Sparkle(x, y, 0, 2, 1, .02f, 0, 0) > .8f) { px = x; py = y; found = true; } }
+        float sx = px / LyricGlowEval.InflowScale(1f), sy = py / LyricGlowEval.InflowScale(1f);
+        T.Ok(found && Math.Abs(LyricGlowEval.Sparkle(sx * LyricGlowEval.InflowScale(1f), sy * LyricGlowEval.InflowScale(1f), 0, 2, 1, .02f, 0, 0)) > .8f && Math.Sqrt(sx * sx + sy * sy) >= Math.Sqrt(px * px + py * py) - 1e-6f, "boost dust: at the start of the arrival the same stars lie further from the glyph (they flow inwards)");
+        // validation
+        var bad = new Action<LyricLineVisual>[] { x => x.arriveBoost = -1, x => x.arriveBoost = 9, x => x.burstBoost = float.NaN, x => x.exitBoost = 99, x => x.stateDust = 2, x => x.stateDust = -.1f, x => x.burstAt = 2, x => x.burstAt = -.5f, x => x.burstSeconds = 0, x => x.chars.Add(new LyricCharVisual { index = 0, coreBoost = -1 }), x => x.chars.Add(new LyricCharVisual { index = 0, coreBoost = 9 }), x => x.chars.Add(new LyricCharVisual { index = 0, boostMultiplier = 9 }), x => x.chars.Add(new LyricCharVisual { index = 0, boostMultiplier = float.NaN }) };
+        int rej = 0; foreach (var m in bad) { var x = Boost(); m(x); if (Rejects(x)) rej++; }
+        var edge = Boost(); edge.arriveBoost = 8; edge.burstBoost = 8; edge.exitBoost = 8; edge.stateDust = 1; edge.burstAt = 0; edge.chars.Add(new LyricCharVisual { index = 0, coreBoost = 8, boostMultiplier = 8 });
+        T.Ok(rej == bad.Length && Settings(edge).Validate().Count == 0 && !Throws(() => Build(Perf(NewSong("Hi")), Settings(edge))), "boost validation: out-of-range / NaN rejected (" + rej + "/" + bad.Length + "), boundary values accepted");
+        // sparkle tuning for Bloom
+        T.Ok(LyricVisualParams.SparkleGain > 1.5f && LyricVisualParams.SparkleFarWeight <= .25f, "boost sparkle: stars are HDR (> 1) and gather close to the strokes");
+        // D3A coexistence
+        var layout = Typo(new LyricLineLayout { trackIndex = 0, lineIndex = 0, preset = LyricLayoutPreset.Diagonal, emphasis = new List<LyricCharEmphasis> { new LyricCharEmphasis { index = 1, scale = 1.6f } } });
+        var pl = Build(perf, null, layout); var bo = Build(perf, Settings(Boost(0)), layout);
+        bool same = pl.glyphs.Count == bo.glyphs.Count; for (int i = 0; i < pl.glyphs.Count && same; i++) { var p0 = pl.glyphs[i]; var q0 = bo.glyphs[i]; same = p0.rest.x == q0.rest.x && p0.rest.y == q0.rest.y && p0.scale.x == q0.scale.x && p0.start == q0.start && p0.end == q0.end; }
+        T.Ok(same && bo.groups.Count == 1, "boost + layout: placement, size and timing unchanged, 1 Renderer / 1 Material");
+    }
+
+    static void HdrDemoTests()
+    {
+        LyricPerformance perf; LyricSong song; LyricTypographySettings typo;
+        var settings = LyricHdrDemoData.Create("Yu Gothic", out perf, out song, out typo);
+        T.Ok(settings.Validate().Count == 0 && typo.Validate().Count == 0 && LyricHdrDemoData.Scenes.Length == 6, "hdr demo: 6 scenes, settings valid");
+        var r = LyricGpuLayout.Build(LyricPerformanceExportPlan.Create(perf), new Fake(), new LyricGpuBuildOptions { visual = settings, typography = typo });
+        var line = new Func<int, List<LyricGpuGlyph>>(i => r.glyphs.Where(g => g.line == i).OrderBy(g => g.character).ToList());
+        T.Ok(r.groups.Count == 1 && r.groups[0].TexelsPerGlyph == 21, "hdr demo: 1 Renderer / 1 Material, 21 texel data texture");
+        var s1 = line(0); float soft = s1.First(g => g.character == 0).visual.core, bright = s1.First(g => g.character == 6).visual.core, shine = s1.First(g => g.character == 13).visual.core;
+        T.Ok(soft < bright && bright < shine && shine - soft > 2, "hdr demo: scene 1 three HDR levels (" + soft.ToString("0.0") + " < " + bright.ToString("0.0") + " < " + shine.ToString("0.0") + ")");
+        T.Ok(line(1).All(g => g.visual.arriveBoost > 0 && g.visual.flash > 0 && g.assembleOnEnter) && line(2).All(g => g.visual.burstBoost > 0 && g.rebuildSeconds > 0) && line(1).All(g => g.rebuildSeconds == 0), "hdr demo: scene 2 gathers and flashes, scene 3 bursts (only that line)");
+        T.Ok(line(3).All(g => g.visual.exitBoost > 0 && !g.visual.HasDissolve) && line(4).All(g => g.visual.HasDissolve && g.visual.exitBoost > 0), "hdr demo: scene 4 scatters with a boost, scene 5 melts with a boost");
+        var s6 = line(5); var emph = s6.First(g => g.character == 7); var norm = s6.First(g => g.character == 0);
+        T.Ok(emph.visual.core > norm.visual.core && emph.visual.exitBoost > norm.visual.exitBoost * 1.5f && emph.scale.x > norm.scale.x, "hdr demo: scene 6 the emphasised word is larger, brighter and gets a bigger boost");
+        T.Ok(r.glyphs.All(g => g.visual.farCloud == 0 && !g.visual.farLegacy && g.visual.mist == 0), "hdr demo: Bloom-first lines (no far cloud, no mist)");
+        T.Ok(Dump(r) == Dump(LyricGpuLayout.Build(LyricPerformanceExportPlan.Create(perf), new Fake(), new LyricGpuBuildOptions { visual = settings, typography = typo })), "hdr demo: deterministic");
+    }
+
+    static void BoostShaderTextTests()
+    {
+        string path = "../../packages/com.menoustore.lyricparticlelive/Shaders/GpuLyric.shader";
+        if (!File.Exists(path)) { T.Ok(false, "boost shader: file exists"); return; }
+        string sh = File.ReadAllText(path); var inv = System.Globalization.CultureInfo.InvariantCulture;
+        T.Ok(sh.Contains("_GlyphData_TexelSize.z > 20.5") && sh.Contains("BURST_CHARGE = " + LyricVisualParams.BurstCharge.ToString(".##", inv)) && LyricGpuFormat.TexelsPerGlyphBoost == 21, "boost shader: width of the data texture switches the boost data on; BURST_CHARGE = LyricVisualParams");
+        T.Ok(sh.Contains("burstE = time < t11.x ? c * c : d * d") && sh.Contains("(time - (t11.x - BURST_CHARGE)) / BURST_CHARGE") && sh.Contains("1 - saturate((time - t11.x) / t11.y)") && sh.Contains("b0.x * (1 - intro) + b0.y * burstE + b0.z * exitD * exitD * saturate(scatterExit * 8)"), "boost shader: arrive / burst / exit energy = LyricGlowEval.StateEnergy");
+        T.Ok(sh.Contains("g0.y + flash * FLASH_CORE + energy"), "boost shader: the energy adds to the core gain (before the HDR shoulder)");
+        T.Ok(sh.Contains("pe * (1 - ar * .55)") && sh.Contains("pe * (1 - bu * .5)") && sh.Contains("pe * (1 - ex * .5)") && sh.Contains("4 * ar * (1 - ar)") && sh.Contains("4 * ex * (1 - ex)") && sh.Contains("i.dust1.x <= 0"), "boost shader: state dust flows in on arrival, out on burst / exit (not doubled on a dissolving glyph)");
+        int interpolators = System.Text.RegularExpressions.Regex.Matches(sh.Substring(sh.IndexOf("struct v2f"), sh.IndexOf("UNITY_VERTEX_OUTPUT_STEREO") - sh.IndexOf("struct v2f")), "TEXCOORD\\d").Count;
+        T.Ok(interpolators == 10 && sh.Contains("o.dust2 = float4(1 - intro, burst, b0.w, 0)"), "boost shader: " + interpolators + " texcoord interpolators (shader model 3.0 allows 10)");
+    }
+
     public static void Run()
     {
         CompatibilityTests();
@@ -772,5 +869,8 @@ static class VisualTests
         DustDemoTests();
         DustShaderTextTests();
         BloomPolishTests();
+        BoostTests();
+        HdrDemoTests();
+        BoostShaderTextTests();
     }
 }

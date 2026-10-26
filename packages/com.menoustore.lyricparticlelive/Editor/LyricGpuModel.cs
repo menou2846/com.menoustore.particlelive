@@ -36,6 +36,7 @@ namespace LyricParticleLive
     {
         public const string ShaderName = "LyricParticleLive/GPU Lyric (PoC)";
         public const int TexelsPerGlyph = 12;
+        public const int TexelsPerGlyphBoost = 21;       // D3B-3: texel 20 (state boosts + state dust) only in groups that use them
         public const int TexelsPerGlyphDust = 20;        // D3B-2: texels 18..19 (sparkle / dissolve / mist) only in groups that use them
         public const int TexelsPerGlyphVisual = 18;      // D3B-1: a group with at least one glow / outline glyph carries texels 12..17 as well (the shader reads the width)
         public const int MaxGlyphsPerGroup = 16384;      // data texture height
@@ -65,6 +66,7 @@ namespace LyricParticleLive
         // 17: uvAxisX.xy (bottomRight - bottomLeft), uvAxisY.xy (topLeft - bottomLeft)   (atlas uv per unit of the glyph rectangle, to step around inside it)
         // 18: sparkle, sparkleSize (em), sparkleSpeed, sparkleReach (em)                       (only when the data texture is TexelsPerGlyphDust wide)
         // 19: dissolve, dissolveEdge, dissolveDrift (em), mist
+        // 20: arriveBoost, burstBoost, exitBoost (HDR gain added to the core), stateDust             (only when the data texture is TexelsPerGlyphBoost wide)
         public const int FlagAssemble = 1, FlagScatterWithExit = 2;
 
         // Entrance / path ids the GPU evaluation implements. Everything else falls back (fade / linear) and is reported as a warning.

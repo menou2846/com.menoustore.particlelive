@@ -59,3 +59,21 @@ GPUリリックの文字へ「文字ごとの色・発光（Soft Halo + White Co
 - **Sparkle**: 見た目は維持しつつ、星の強さを少し下げ（白飛び防止）、文字の近くに集まりやすくしました。Outlineのみの行（巨大背景文字）では `sparkleReach` を0.15emに制限します。
 - データ: 12 / 18 / 20 texelの幅は不変。texel 14.w に「Quad余白＋Far Cloud」を1つのfloatで格納（floor=Far Cloudコード、小数部/0.99=余白）。D3B-2の焼き込みデータは従来のFar Cloudとして読めます。
 - 未検証: Unity実描画。Bloom ON/OFFでの見た目、Sparkleの強さ、HDR値の最適な範囲はUnityで確認してください。
+
+## D3B-3 状態に連動するHDR発光（集合・破裂・散り）
+Bloom ON（Threshold 1）前提で、文字の芯のHDR強度を「文字の状態」に連動させます。すべて同じShader内で、データテクスチャは使うグループのみ 21 幅（12 / 18 / 20 は不変）。
+
+| 項目 | 意味 |
+|---|---|
+| arriveBoost (0〜8) | 集まっている間のHDR加算。集合完了で0に落ち着く（完成時の一瞬の光は従来の `flash`） |
+| burstBoost (0〜8) | 弾ける直前に溜まり（0.3秒）、破裂の瞬間に最大、その後 破裂時間で減衰して0 |
+| exitBoost (0〜8) | 散り / Dissolve が始まって素早く立ち上がり、退場完了でちょうど0（残光なし） |
+| stateDust (0〜1) | 集合中は内向き、破裂・散り中は外向きに流れる小さな星（Dissolve中は専用の粒を使うので二重にしない） |
+| burstAt / burstSeconds | その行だけの「散って再集合」バースト位置（-1=出力オプションに従う）。 |
+| 文字単位 coreBoost / boostMultiplier | 特定文字のCore Intensityに加算 / その文字の集合・破裂・散りブーストの倍率（強調語だけ強く） |
+
+- 加算は芯のゲインに入り、その後HDR肩（4→上限6）を通るので、強い値でも字形が潰れにくく色が残ります。
+- Sparkleは星の強さを少し上げ（HDR>1でBloomに乗る）、文字の近くに集まりやすくしました。
+- デモ: `…/Glow/デモを生成（HDR Bloom-first 6場面：集合・破裂・散り）`
+- 3D粒子（Particle Fusion）への接続は今回は行っていません。`LyricGpuEvents`（Appear / Assembled / RebuildStart / ScatterStart / Gone の時刻と位置）が既存の出力にあり、既存のParticle Fusionで集合・飛散粒を重ねる際の基準に使えます。
+- 未検証: Unity実描画（Bloom ONでの強さの感触、粒の量、10個のインターポレータ）。

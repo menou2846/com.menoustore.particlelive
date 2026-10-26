@@ -35,7 +35,8 @@ namespace LyricParticleLive
         public float[] texels;              // glyphs * TexelsPerGlyph * 4 floats (RGBA per texel)
         public bool HasVisual { get { foreach (var g in glyphs) if (g.visual != null) return true; return false; } }
         public bool HasDust { get { foreach (var g in glyphs) if (g.visual != null && g.visual.UsesDust) return true; return false; } }
-        public int TexelsPerGlyph { get { return HasDust ? LyricGpuFormat.TexelsPerGlyphDust : HasVisual ? LyricGpuFormat.TexelsPerGlyphVisual : LyricGpuFormat.TexelsPerGlyph; } }   // data texture width
+        public bool HasBoost { get { foreach (var g in glyphs) if (g.visual != null && g.visual.UsesBoost) return true; return false; } }
+        public int TexelsPerGlyph { get { return HasBoost ? LyricGpuFormat.TexelsPerGlyphBoost : HasDust ? LyricGpuFormat.TexelsPerGlyphDust : HasVisual ? LyricGpuFormat.TexelsPerGlyphVisual : LyricGpuFormat.TexelsPerGlyph; } }   // data texture width
         public Vector3 boundsMin, boundsMax;
         public int VertexCount { get { return vertices == null ? 0 : vertices.Length; } }
         public int TriangleCount { get { return indices == null ? 0 : indices.Length / 3; } }
@@ -173,6 +174,7 @@ namespace LyricParticleLive
                 if (typo != null) { g.scale = g.scale * typo.emphasis[ci]; LyricTypographyContext.Bake(g, typo); }
                 if (vis != null && LyricVisualContext.Apply(g, vis, s.color, s.brightness)) Once(result, warned, tp, li, "glowEnd", "発光終了が文字の消失完了より後になっているため、消失完了に合わせました");
                 RebuildWindow(g, options);
+                if (vis != null && vis.burstAt >= 0) RebuildWindow(g, new LyricGpuBuildOptions { rebuildAtFraction = vis.burstAt, rebuildSeconds = vis.burstSeconds });   // D3B-3: this line's own burst
                 result.glyphs.Add(g);
             }
         }
@@ -321,6 +323,7 @@ namespace LyricParticleLive
                 WriteTexels(g, group.texels, g.idInGroup * stride);
                 if (stride > LyricGpuFormat.TexelsPerGlyph * 4) WriteVisualTexels(g, group.texels, g.idInGroup * stride + LyricGpuFormat.TexelsPerGlyph * 4);
                 if (stride > LyricGpuFormat.TexelsPerGlyphVisual * 4) WriteDustTexels(g, group.texels, g.idInGroup * stride + LyricGpuFormat.TexelsPerGlyphVisual * 4);
+                if (stride > LyricGpuFormat.TexelsPerGlyphDust * 4) WriteBoostTexels(g, group.texels, g.idInGroup * stride + LyricGpuFormat.TexelsPerGlyphDust * 4);
             }
         }
 
@@ -359,6 +362,14 @@ namespace LyricParticleLive
                 v.flash, v.flashSeconds, g.meshW, g.meshH,
                 m.uvBottomRight.x - m.uvBottomLeft.x, m.uvBottomRight.y - m.uvBottomLeft.y, m.uvTopLeft.x - m.uvBottomLeft.x, m.uvTopLeft.y - m.uvBottomLeft.y
             };
+            Array.Copy(t, 0, d, o, t.Length);
+        }
+
+        // Texel 20 (D3B-3). Neutral zeros without a visual.
+        public static void WriteBoostTexels(LyricGpuGlyph g, float[] d, int o)
+        {
+            var v = g.visual ?? new LyricGpuVisual();
+            float[] t = { v.arriveBoost, v.burstBoost, v.exitBoost, v.stateDust };
             Array.Copy(t, 0, d, o, t.Length);
         }
 
