@@ -57,6 +57,7 @@ namespace LyricParticleLive
             options.Validate();
             var result = new LyricGpuLayoutResult { duration = plan.duration, trackCount = plan.tracks.Count };
             var warned = new HashSet<string>();
+            var typography = LyricTypographyContext.Create(plan, options.typography);   // null = no free layout: the legacy path below runs untouched
 
             for (int pt = 0; pt < plan.tracks.Count; pt++)
             {
@@ -64,7 +65,7 @@ namespace LyricParticleLive
                 var song = tp.track.song;
                 song.Validate();
                 for (int li = 0; li < song.lines.Count; li++)
-                    LayoutLine(result, warned, pt, tp, song, li, fonts, options);
+                    LayoutLine(result, warned, pt, tp, song, li, fonts, options, typography);
             }
             if (result.glyphs.Count == 0) throw new InvalidOperationException("表示できる文字がありません。");
             Group(result, plan, options);
@@ -101,7 +102,7 @@ namespace LyricParticleLive
         }
 
         static void LayoutLine(LyricGpuLayoutResult result, HashSet<string> warned, int pt, LyricExportTrackPlan tp, LyricSong song, int li,
-            ILyricGpuFontSource fonts, LyricGpuBuildOptions options)
+            ILyricGpuFontSource fonts, LyricGpuBuildOptions options, LyricTypographyContext typography)
         {
             var line = CloneLine(song.lines[li]);
             line.SyncCharacters();
@@ -122,6 +123,7 @@ namespace LyricParticleLive
             float x = -width / 2;
             int staggerOrder = line.customStyle ? line.staggerOrder : song.staggerOrder;
             float gap = Mathf.Min(stagger, Mathf.Max(0, line.end - line.start - song.LineStyle(line).enter) / Mathf.Max(1, count - 1));
+            var typo = typography == null ? null : PrepareTypography(result, warned, typography, tp, song, line, li, metrics, spacing);
 
             for (int ci = 0; ci < count; ci++)
             {
@@ -136,6 +138,7 @@ namespace LyricParticleLive
                     arranged = arranged * song.layoutRadius; if (song.layout == 3) arranged.z = (fraction - .5f) * song.layoutRadius * 2;
                     rest = LyricGpuEval.RotateEuler(song.layoutRotation, arranged) + s.offset;
                 }
+                if (typo != null) rest = typo.flow.offsets[ci] + s.offset;   // D3A: the flow (horizontal / vertical, emphasis) replaces the legacy cursor
                 x += m.advance / LyricGpuFormat.Pixels * s.height * s.proportions.x + spacing;
                 if (char.IsWhiteSpace(c) || !m.hasImage) continue;
 
@@ -161,9 +164,40 @@ namespace LyricParticleLive
                     meshW = (m.maxX - m.minX) / LyricGpuFormat.Pixels, meshH = (m.maxY - m.minY) / LyricGpuFormat.Pixels, metrics = m
                 };
                 if (!LyricGpuFormat.ExitSupported(g.exit)) g.exit = 1;
+                if (typo != null) { g.scale = g.scale * typo.emphasis[ci]; LyricTypographyContext.Bake(g, typo); }
                 RebuildWindow(g, options);
                 result.glyphs.Add(g);
             }
+        }
+
+        // D3A: measures the line with its character emphasis, flows it (horizontal / vertical) and composes it on the stage.
+        static LyricTypographyLine PrepareTypography(LyricGpuLayoutResult result, HashSet<string> warned, LyricTypographyContext typography, LyricExportTrackPlan tp,
+            LyricSong song, LyricLine line, int li, LyricGpuGlyphMetrics[] metrics, float spacing)
+        {
+            var entry = typography.Entry(tp.trackIndex, li);
+            if (entry == null) return null;
+            int count = line.text.Length;
+            var emphasis = new float[count]; for (int i = 0; i < count; i++) emphasis[i] = 1;
+            foreach (var e in entry.emphasis) if (e != null) emphasis[e.index] = e.scale;
+            if (entry.spacingOverride) spacing = entry.charSpacing;
+            bool vertical = LyricTypographyParams.IsVertical(entry.preset);
+            var chars = new LyricFlowChar[count];
+            var sensitive = new List<char>();
+            for (int i = 0; i < count; i++)
+            {
+                var s = StyleOf(song, line, i); ValidateStyle(s);
+                var m = metrics[i]; float k = emphasis[i];
+                chars[i] = new LyricFlowChar
+                {
+                    advance = m.advance / LyricGpuFormat.Pixels * s.height * s.proportions.x * k, cellW = s.height * s.proportions.x * k, cellH = s.height * s.proportions.y * k,
+                    inkCx = (m.minX + m.maxX) / (LyricGpuFormat.Pixels * 2) * s.height * s.proportions.x * k, inkCy = (m.minY + m.maxY) / (LyricGpuFormat.Pixels * 2) * s.height * s.proportions.y * k
+                };
+                if (vertical && !char.IsWhiteSpace(line.text[i]) && LyricTypographyFlow.IsVerticalSensitive(line.text[i]) && !sensitive.Contains(line.text[i])) sensitive.Add(line.text[i]);
+                if (k > LyricTypographyParams.SoftEmphasis) Once(result, warned, tp, li, "emph" + i, "強調文字 " + (i + 1) + " の倍率 " + k.ToString("0.##") + " は大きいため、隣の文字との大きさの差が目立ちます（間隔は倍率に合わせて広げています）");
+            }
+            if (sensitive.Count > 0) Once(result, warned, tp, li, "vertical", "縦書きV1は句読点・長音・括弧・英数字（" + new string(sensitive.ToArray()) + "）を回転・位置補正せず、そのまま1文字1マスで縦に並べます");
+            if (song.layout != 0) Once(result, warned, tp, li, "songlayout", "Typography Layoutを使う行では、曲の「配置（円弧・円など）」設定は使いません");
+            return typography.Prepare(entry, chars, spacing, tp.scale, tp.positionOffset, emphasis);
         }
 
         // Mid-life burst window: starts at `fraction` of the line (never before the entrance has finished) and is cut to end by the line end.

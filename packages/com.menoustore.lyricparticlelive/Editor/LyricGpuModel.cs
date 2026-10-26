@@ -20,6 +20,7 @@ namespace LyricParticleLive
         public LyricGpuGrouping grouping = LyricGpuGrouping.Single;
         public float rebuildAtFraction = -1;        // < 0 = off. Mid-life "scatter -> rebuild" burst position inside the line (GPU-only effect)
         public float rebuildSeconds = .8f;
+        public LyricTypographySettings typography;  // D3A: free 3D placement of lines. null = the legacy layout, byte for byte
 
         public void Validate()
         {
