@@ -34,6 +34,10 @@ Shader "LyricParticleLive/GPU Lyric (PoC)"
             static const float HALO_ALPHA = .25;   // LyricVisualParams.HaloAlpha
             static const float FAR_MASS = .35;     // LyricVisualParams.FarMass
             static const float NEAR_RADIUS = .07;  // LyricVisualParams.NearRadius (em)
+            static const float SPARK_CELL = .14;   // LyricVisualParams.SparkleCell (em)
+            static const float SPARK_DENSITY = .45; // LyricVisualParams.SparkleDensity
+            static const float MIST_FREQ = 3.2;    // LyricVisualParams.MistFreq
+            static const float DISS_FREQ = 9;      // LyricVisualParams.DissolveFreq
             #define NEAR_TAPS 20                   // LyricVisualParams.NearTaps
 
             struct appdata
@@ -51,9 +55,11 @@ Shader "LyricParticleLive/GPU Lyric (PoC)"
                 float4 color : TEXCOORD1;      // rgb = HDR colour, a = alpha incl. fade
                 float4 glyphPos : TEXCOORD2;      // xy = position inside the glyph rectangle (0..1, outside = halo padding), zw = 1 / ink size (1 / em)
                 float4 glow0 : TEXCOORD3;      // x = halo strength (glow envelope), y = halo width (em), z = core gain (HDR), w = white core
-                float4 glow1 : TEXCOORD4;      // x = fill opacity, y = outline width (em), z = style (0 normal, 1 glow, 2 outline, 3 both), w = 1 when the glow data exists
-                float4 outline : TEXCOORD5;    // rgb = outline colour
+                float4 glow1 : TEXCOORD4;      // x = fill opacity, y = outline width (em), z = style (0 normal, 1 glow, 2 outline, 3 both), w = 0 without glow data, else 1 + the quad padding (em)
+                float4 outline : TEXCOORD5;    // rgb = outline colour, w = per-glyph noise seed
                 float4 axes : TEXCOORD6;       // atlas uv per unit of the glyph rectangle: xy = along x, zw = along y
+                float4 dust0 : TEXCOORD7;      // D3B-2: x = sparkle amplitude (amount x glow window), y = sparkle size (em), z = twinkle speed, w = dissolve progress (0 alive .. 1 gone)
+                float4 dust1 : TEXCOORD8;      // x = dissolve amount, y = dissolve edge width, z = dust rise (em), w = mist
                 UNITY_VERTEX_OUTPUT_STEREO
             };
 
@@ -68,15 +74,15 @@ Shader "LyricParticleLive/GPU Lyric (PoC)"
                 return tex2Dlod(_GlyphData, float4((slot + .5) * _GlyphData_TexelSize.x, (id + .5) * _GlyphData_TexelSize.y, 0, 0));
             }
 
-            // LyricGlowEval.Envelope: glow strength (x), core gain (y) at the pose time. Deterministic in (glyph, _SongTime).
-            float2 GlowEnvelope(float time, float age, float intro, float gStart, float gEnd, float gEnter, float gScatterTime, float4 g0, float4 g3, float4 g4, float alphaBase)
+            // LyricGlowEval.Envelope: glow strength (x), core gain (y), glow window (z, drives the sparkles) at the pose time. Deterministic in (glyph, _SongTime).
+            float3 GlowEnvelope(float time, float age, float intro, float gStart, float gEnd, float gEnter, float gScatterTime, float4 g0, float4 g3, float4 g4, float alphaBase)
             {
                 float fin = saturate((time - (gStart + g3.x)) / max(g3.y, 1e-4));
                 float fout = 1 - saturate((time - (gEnd + g3.z)) / max(g3.w, 1e-4));
                 float fa = saturate((age - gEnter) / max(g4.y, 1e-4));
                 float flash = g4.x * intro * (1 - fa) * (1 - fa);
                 float live = _SongTime < gEnd + gScatterTime ? 1 : 0;
-                return float2((g0.x * fin * fout + flash) * g0.z * live * alphaBase, g0.y + flash);
+                return float3((g0.x * fin * fout + flash) * g0.z * live * alphaBase, g0.y + flash, fin * fout * live * alphaBase);
             }
 
             // LyricGpuEval.Direction
@@ -130,6 +136,20 @@ Shader "LyricParticleLive/GPU Lyric (PoC)"
                 float3 pathRotation = t8.xyz; float lineIndex = t8.w;
                 float3 trackOffset = t9.xyz; float trackScale = t9.w;
                 bool assembleOnEnter = (flags & 1) != 0, scatterWithExit = (flags & 2) != 0;
+                // ---- glow (D3B-1) / sparkle, dissolve, mist (D3B-2): only when the data texture carries texels 12..17 / 18..19 ----
+                float4 g0 = float4(0, 1, 1, 0), g1 = float4(0, 1, 0, 0), g2 = float4(1, 1, 1, 0), g3 = float4(0, 0, 0, 0), g4 = float4(0, .4, 1, 1), g5 = float4(0, 0, 0, 0);
+                float4 d0 = float4(0, .02, 1, .25), d1 = float4(0, .18, .3, 0);
+                bool wide = _GlyphData_TexelSize.z > 12.5;
+                bool dusty = _GlyphData_TexelSize.z > 18.5;
+                if (wide)
+                {
+                    g0 = VisData(id, 12); g1 = VisData(id, 13); g2 = VisData(id, 14); g3 = VisData(id, 15); g4 = VisData(id, 16); g5 = VisData(id, 17);
+                }
+                if (dusty)
+                {
+                    d0 = VisData(id, 18); d1 = VisData(id, 19);
+                }
+                bool dissolving = dusty && d1.x > 0;   // the fragment melts the glyph in place; no exit fade / tile scatter
 
                 // ---- LyricGpuEval.Evaluate (== LyricTimelineBuilder.Evaluate, supported subset) ----
                 float time = min(_SongTime, gEnd + gScatterTime);
@@ -169,9 +189,10 @@ Shader "LyricParticleLive/GPU Lyric (PoC)"
                 float phase = max(0, age) * max(.1, frequency) * 6.283185307179586 + character * 1.7;
                 p += float3(sin(phase), sin(phase * 1.31), sin(phase * .79)) * jitter * intro;
                 float opacity = age < 0 ? 0 : intro;
+                float dissolveT = dissolving ? saturate((time - gEnd) / gScatterTime) : 0;
                 if (exitId != 0)
                 {
-                    if (!scatterWithExit) opacity *= 1 - scatterExit;
+                    if (!scatterWithExit && !dissolving) opacity *= 1 - scatterExit;
                     if (exitId == 2) scale *= 1 - scatterExit;
                     else if (exitId == 3) p.y += scatterExit * .7;
                     else if (exitId == 4) p.y -= scatterExit * scatterExit * .8;
@@ -181,28 +202,23 @@ Shader "LyricParticleLive/GPU Lyric (PoC)"
                     else if (exitId == 8) p.x -= scatterExit * .8;
                     else if (exitId == 9) p += exitDirection * scatterExit;
                 }
-                float scatter = max(assembleOnEnter ? 1 - ease : 0, (exitId == 0 || scatterWithExit) ? scatterExit : 0);
+                if (dissolving && _SongTime >= gEnd + gScatterTime) opacity = 0;
+                float scatter = max(assembleOnEnter ? 1 - ease : 0, ((exitId == 0 || scatterWithExit) && !dissolving) ? scatterExit : 0);
                 // GPU-only mid-life "scatter -> rebuild" burst: pieces fly out and come back, the glyph stays visible.
                 float burst = t11.y > 0 ? sin(3.141592653589793 * saturate((time - t11.x) / t11.y)) : 0;
 
-                // ---- glow (D3B-1): only when the data texture carries texels 12..17 ----
-                float4 g0 = float4(0, 1, 1, 0), g1 = float4(0, 1, 0, 0), g2 = float4(1, 1, 1, 0), g3 = float4(0, 0, 0, 0), g4 = float4(0, .4, 1, 1), g5 = float4(0, 0, 0, 0);
-                bool wide = _GlyphData_TexelSize.z > 12.5;
-                if (wide)
-                {
-                    g0 = VisData(id, 12); g1 = VisData(id, 13); g2 = VisData(id, 14); g3 = VisData(id, 15); g4 = VisData(id, 16); g5 = VisData(id, 17);
-                }
-                float2 glow = float2(0, 1);   // x = halo strength, y = core gain
+                float3 glow = float3(0, 1, 0);   // x = halo strength, y = core gain, z = glow window
                 if (wide) glow = GlowEnvelope(time, age, intro, gStart, gEnd, enter, gScatterTime, g0, g3, g4, t10.a);
 
                 // ---- fade (fragment alpha of CharacterScatter: coverage * colour.a * opacity * (1 - scatter)) ----
                 float alpha = opacity * (1 - saturate(scatter)) * t10.a;
-                if (_SongTime < 0 || !(alpha > .0001 || glow.x > .0001))
+                float sparkleAmp = dusty ? d0.x * glow.z : 0;
+                if (_SongTime < 0 || !(alpha > .0001 || glow.x > .0001 || sparkleAmp > .0001))
                 {
                     // not visible: move every vertex outside the clip volume so no fragment work is done
                     o.pos = float4(2, 2, 2, 1);
                     o.uv = v.uv; o.color = float4(0, 0, 0, 0);
-                    o.glyphPos = float4(0, 0, 1, 1); o.glow0 = float4(0, 0, 1, 0); o.glow1 = float4(1, 0, 0, 0); o.outline = float4(0, 0, 0, 0); o.axes = float4(0, 0, 0, 0);
+                    o.glyphPos = float4(0, 0, 1, 1); o.glow0 = float4(0, 0, 1, 0); o.glow1 = float4(1, 0, 0, 0); o.outline = float4(0, 0, 0, 0); o.axes = float4(0, 0, 0, 0); o.dust0 = float4(0, 0, 0, 0); o.dust1 = float4(0, 0, 0, 0);
                     return o;
                 }
 
@@ -224,9 +240,11 @@ Shader "LyricParticleLive/GPU Lyric (PoC)"
                 // g4.zw = ink size (em). The raw mesh vertex (before the tile scatter) gives the position inside the glyph rectangle.
                 o.glyphPos = float4(v.vertex.xy / max(g4.zw, 1e-4) + .5, 1 / max(g4.zw, 1e-4));
                 o.glow0 = float4(glow.x, g0.w, glow.y, g1.x);
-                o.glow1 = float4(g1.y, g1.z, g1.w, wide ? 1 : 0);
-                o.outline = float4(g2.xyz, 0);
+                o.glow1 = float4(g1.y, g1.z, g1.w, wide ? 1 + g2.w : 0);   // w = 1 + quad padding (em)
+                o.outline = float4(g2.xyz, frac(id * .618034) * 100);
                 o.axes = float4(g5.xy, g5.zw);
+                o.dust0 = float4(sparkleAmp, d0.y, d0.z, dissolveT);
+                o.dust1 = float4(d1.x, d1.y, d1.z, d1.w);
                 return o;
             }
 
@@ -271,6 +289,48 @@ Shader "LyricParticleLive/GPU Lyric (PoC)"
             // LyricGlowEval.HaloShape
             float HaloShape(float blur) { float t = saturate(blur / .5); return t * t * (3 - 2 * t); }
 
+            // ---- D3B-2: sparkle / dissolve / mist. All procedural, per pixel, time = _SongTime; LyricGlowEval has the CPU twins. ----
+
+            // LyricGlowEval.Hash22 (sine-free hash, same arithmetic)
+            float2 Hash22(float2 p)
+            {
+                float3 p3 = frac(float3(p.x, p.y, p.x) * float3(.1031, .1030, .0973));
+                p3 += dot(p3, p3.yzx + 33.33);
+                return frac((p3.xx + p3.yz) * p3.zy);
+            }
+
+            // LyricGlowEval.ValueNoise
+            float ValueNoise(float2 p)
+            {
+                float2 ip = floor(p), fp = frac(p);
+                fp = fp * fp * (3 - 2 * fp);
+                float a = Hash22(ip).x, b = Hash22(ip + float2(1, 0)).x, c = Hash22(ip + float2(0, 1)).x, d = Hash22(ip + float2(1, 1)).x;
+                return lerp(lerp(a, b, fp.x), lerp(c, d, fp.x), fp.y);
+            }
+
+            // LyricGlowEval.Sparkle: one cell lookup, a star (soft dot + thin cross) with its own twinkle phase.
+            float Sparkle(float2 pe, float time, float seed, float amount, float size, float speed, float rise)
+            {
+                float2 g = float2(pe.x / SPARK_CELL + seed, (pe.y - rise) / SPARK_CELL + seed * .731);
+                float2 cellId = floor(g);
+                float2 h01 = Hash22(cellId), h23 = Hash22(cellId + float2(17.3, 5.1));
+                if (!(h23.x < amount * SPARK_DENSITY)) return 0;
+                float2 dp = (g - cellId - (.2 + .6 * h01)) * SPARK_CELL;
+                float tw = saturate(.5 + .5 * sin(time * speed * 6.283185307179586 + h23.y * 6.283185307179586));
+                tw = tw * tw * tw;
+                float d = length(dp), m = min(abs(dp.x), abs(dp.y));
+                float dt = saturate(1 - d / size); dt *= dt;
+                float arm = saturate(1 - m / (size * .15)) * saturate(1 - d / (size * 3));
+                return saturate(dt + .7 * arm) * tw;
+            }
+
+            // LyricGlowEval.SparkleRegion: the compact bump of FarCloud with the sparkle reach, opened so the whole glyph rectangle is covered
+            float SparkleRegion(v2f i, float reach)
+            {
+                float c = FarCloud(i, reach), t = saturate(c / .35);
+                return t * t * (3 - 2 * t);
+            }
+
             float4 frag(v2f i) : SV_Target
             {
                 UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(i);
@@ -284,6 +344,17 @@ Shader "LyricParticleLive/GPU Lyric (PoC)"
 
                 // ---- LyricGlowEval.Compose ----
                 float cover = GlyphA(i, float2(0, 0), 0);
+                float2 pe = (i.glyphPos.xy - .5) / i.glyphPos.zw;       // em from the glyph centre
+                float seed = i.outline.w;
+                float dT = i.dust0.w, rim = 0;
+                if (i.dust1.x > 0 && dT > 0)
+                {
+                    // dissolve: the glyph melts through a noise threshold; the rim of the melting edge glows (LyricGlowEval.DissolveAlive / DissolveRim)
+                    float noise = saturate((ValueNoise(pe * DISS_FREQ + seed) - .2) / .6);
+                    float alive = saturate((noise - (dT * (1 + i.dust1.y) - i.dust1.y)) / i.dust1.y);
+                    rim = alive * (1 - alive) * 4;
+                    cover *= alive;
+                }
                 float haloWidth = i.glow0.y;
                 bool halo = i.glow0.x > 0 && haloWidth > 0;
                 bool outlined = i.glow1.z > 1.5 && i.glow1.y > 0;
@@ -292,6 +363,8 @@ Shader "LyricParticleLive/GPU Lyric (PoC)"
                 {
                     blur = NearBlur(i, min(haloWidth, NEAR_RADIUS));
                     cloud = FarCloud(i, haloWidth) * FAR_MASS;
+                    // mist: slow value noise makes the wide halo patchy instead of a round plate (LyricGlowEval.MistFactor)
+                    if (i.dust1.w > 0) cloud *= 1 + (saturate(ValueNoise(float2(pe.x * MIST_FREQ + _SongTime * .07 + seed, pe.y * MIST_FREQ - _SongTime * .05 + seed * .37)) * 2) - 1) * i.dust1.w;
                 }
                 if (outlined)
                 {
@@ -311,8 +384,24 @@ Shader "LyricParticleLive/GPU Lyric (PoC)"
                 if (outlined) body = lerp(body, i.outline.rgb * gain, band);
                 float fillA = fillCover * i.color.a;
                 float haloA = halo ? min((1 - (1 - HaloShape(blur)) * (1 - cloud)) * i.glow0.x, 2) * (1 - fillCover) : 0;
-                clip(max(fillA, haloA) - .003);
-                return float4(body * fillA + i.color.rgb * haloA, saturate(fillA + haloA * HALO_ALPHA));
+                float3 light = body * fillA + i.color.rgb * haloA;
+                float lightA = fillA + haloA * HALO_ALPHA;
+                // dissolve rim: the melting edge glows in the glyph colour
+                float rimA = rim * i.dust1.x * cover * i.color.a;
+                light += i.color.rgb * gain * rimA; lightA += rimA * HALO_ALPHA;
+                // sparkles (over and around the glyph) and the dust of the dissolve (rising, strongest mid-melt), tinted towards white
+                float sp = 0;
+                if (i.dust0.x > 0)
+                    sp += Sparkle(pe, _SongTime, seed, i.dust0.x, i.dust0.y, i.dust0.z, 0) * SparkleRegion(i, i.glow1.w - 1) * 1.5;
+                if (i.dust1.x > 0 && dT > 0)
+                    sp += Sparkle(pe, _SongTime, seed + 3.7, .8, i.dust0.y, 1.7, i.dust1.z * dT) * SparkleRegion(i, i.glow1.w - 1) * 4 * dT * (1 - dT) * i.dust1.x * i.color.a * 1.5;
+                if (sp > 0)
+                {
+                    sp *= 1 - fillCover * .5;   // keep the glyph readable: half as strong right on top of the body
+                    light += lerp(i.color.rgb, float3(1, 1, 1), .65) * sp; lightA += sp * HALO_ALPHA;
+                }
+                clip(max(max(fillA, haloA), max(rimA, sp)) - .003);
+                return float4(light, saturate(lightA));
             }
             ENDCG
         }

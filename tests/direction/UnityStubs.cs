@@ -61,6 +61,7 @@ namespace UnityEngine
         public static float Pow(float a, float b) { return (float)System.Math.Pow(a, b); }
         public static float Sqrt(float v) { return (float)System.Math.Sqrt(v); }
         public static float Clamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+        public static float Floor(float v) { return (float)System.Math.Floor(v); }   // D3B-2
         public static int FloorToInt(float v) { return (int)System.Math.Floor(v); }
         public static int CeilToInt(float v) { return (int)System.Math.Ceiling(v); }
         public static float Lerp(float a, float b, float t) { return a + (b - a) * Clamp01(t); }

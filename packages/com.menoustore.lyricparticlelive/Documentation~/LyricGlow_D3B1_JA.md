@@ -29,3 +29,22 @@ GPUリリックの文字へ「文字ごとの色・発光（Soft Halo + White Co
 - Unityでのコンパイル、実描画の見た目、VRChat（カメラ・ミラー・Quest）、GPU負荷は未検証です。
 - 輪郭は、SDFではない既存Atlasから8+8タップで求める近似（文字内側の帯）です。細い線幅（既定 ≦0.06em）向けで、極太の輪郭には向きません。
 - Haloは3リング(6/10/14タップ)のぼかしです。Halo Widthを大きくすると粒状感が出る可能性があります。
+
+## D3B-2 補助表現（Sparkle / Dissolve / Mist）
+文字そのものが主役で、粒・霧散・霞は少量の質感として足します。すべて同じShader・同じQuadの中で描くため、Renderer / Material / Particle System / Runtime C# は増えません（スタイルに関係なく指定可能）。
+
+| 項目 | 意味 |
+|---|---|
+| sparkle (0〜1) | 文字の上・周囲に出る小さな星（点＋細い十字）。0=なし。文字単位の `sparkleMultiplier` で強調語だけ増やせる |
+| sparkleSize / sparkleSpeed / sparkleReach | 星の大きさ(em) / 瞬く速さ(回/秒) / 文字矩形の外へ出てよい範囲(em。Quadの余白になる) |
+| dissolve (0〜1) | 消える時、タイル散乱＋フェードの代わりに、ノイズの閾値で文字がその場で溶ける。溶け縁が光り、上へ漂う粒が出る（0=従来の退場） |
+| dissolveEdge / dissolveDrift | 溶ける帯の幅 / 粒が上昇する量(em) |
+| mist (0〜1) | 外側の広いHaloをゆっくり動くノイズで濃淡にし、丸い板に見えないようにする |
+
+- 時間は `_SongTime` だけで決まります（戻しても同じ絵）。発光の時間窓（glowDelay/In/End/Out）に追従し、消失完了で必ず0になります。
+- データテクスチャは、これらを使う文字を含むRenderer（グループ）のみ 18→20 幅。使わない出力はD3B-1.1と同一です。texel 14.w は Quad余白（em）になりました（D3B-1の発光グループのみ）。
+- デモ: `Meno Tools/Lyric Particle Live/Glow/デモを生成（Sparkle / Dissolve / Mist 6場面）`（Glowデモは変更なし）。
+- 未検証: Unityでのコンパイルと実描画（粒の量・大きさ・溶け方・Mistの濃淡）、VRChat、GPU負荷。星の乱数はCPU参照と同じ算術ですが、GPUでの完全一致は保証しません。
+
+### 将来の余地（AI Director / フォント）
+雰囲気ごとの推奨フォントは今回は実装していません。設定は `LyricLineVisual` / `LyricTypographySettings` に分離されているため、将来「儚い / 神秘的 / 冷たい / 祈り / 力強い」→ フォント候補＋Glow・Sparkle・Dissolve の初期値、という対応表を別ファイルで足せます。

@@ -38,6 +38,28 @@ namespace LyricParticleLive
             });
         }
 
+        [MenuItem(Root + "デモを生成（Sparkle / Dissolve / Mist 6場面）", false, 190)]
+        static void GenerateDustDemo()
+        {
+            Run(delegate
+            {
+                var installed = Font.GetOSInstalledFontNames();
+                string font = FontCandidates.FirstOrDefault(f => installed.Contains(f));
+                if (font == null) throw new InvalidOperationException("表示できるOSフォントが見つかりません（" + string.Join(" / ", FontCandidates) + "）。");
+                EnsureFolder(BaseFolder);
+                string folder = AssetDatabase.GenerateUniqueAssetPath(BaseFolder + "/DustDemo");
+                AssetDatabase.CreateFolder(BaseFolder, Path.GetFileName(folder));
+                LyricPerformance performance; LyricSong song; LyricTypographySettings typography;
+                var settings = LyricDustDemoData.Create(font, out performance, out song, out typography);
+                AssetDatabase.CreateAsset(song, folder + "/DustDemo_EN.asset");
+                AssetDatabase.CreateAsset(performance, folder + "/DustDemo.asset");
+                AssetDatabase.CreateAsset(typography, folder + "/DustDemo_Typography.asset");
+                AssetDatabase.CreateAsset(settings, folder + "/DustDemo_Visual.asset");
+                AssetDatabase.SaveAssets();
+                Export(settings, folder);
+            });
+        }
+
         [MenuItem(Root + "設定アセットを新規作成（選択中のLyricPerformanceの全行）", false, 191)]
         static void CreateSettings()
         {

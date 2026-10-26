@@ -34,7 +34,8 @@ namespace LyricParticleLive
         public int[] indices;
         public float[] texels;              // glyphs * TexelsPerGlyph * 4 floats (RGBA per texel)
         public bool HasVisual { get { foreach (var g in glyphs) if (g.visual != null) return true; return false; } }
-        public int TexelsPerGlyph { get { return HasVisual ? LyricGpuFormat.TexelsPerGlyphVisual : LyricGpuFormat.TexelsPerGlyph; } }   // data texture width
+        public bool HasDust { get { foreach (var g in glyphs) if (g.visual != null && g.visual.UsesDust) return true; return false; } }
+        public int TexelsPerGlyph { get { return HasDust ? LyricGpuFormat.TexelsPerGlyphDust : HasVisual ? LyricGpuFormat.TexelsPerGlyphVisual : LyricGpuFormat.TexelsPerGlyph; } }   // data texture width
         public Vector3 boundsMin, boundsMax;
         public int VertexCount { get { return vertices == null ? 0 : vertices.Length; } }
         public int TriangleCount { get { return indices == null ? 0 : indices.Length / 3; } }
@@ -315,7 +316,12 @@ namespace LyricParticleLive
         {
             int stride = group.TexelsPerGlyph * 4;
             group.texels = new float[group.glyphs.Count * stride];
-            foreach (var g in group.glyphs) { WriteTexels(g, group.texels, g.idInGroup * stride); if (stride > LyricGpuFormat.TexelsPerGlyph * 4) WriteVisualTexels(g, group.texels, g.idInGroup * stride + LyricGpuFormat.TexelsPerGlyph * 4); }
+            foreach (var g in group.glyphs)
+            {
+                WriteTexels(g, group.texels, g.idInGroup * stride);
+                if (stride > LyricGpuFormat.TexelsPerGlyph * 4) WriteVisualTexels(g, group.texels, g.idInGroup * stride + LyricGpuFormat.TexelsPerGlyph * 4);
+                if (stride > LyricGpuFormat.TexelsPerGlyphVisual * 4) WriteDustTexels(g, group.texels, g.idInGroup * stride + LyricGpuFormat.TexelsPerGlyphVisual * 4);
+            }
         }
 
         public static void WriteTexels(LyricGpuGlyph g, float[] d, int o)
@@ -348,11 +354,19 @@ namespace LyricParticleLive
             {
                 v.glow, v.core, v.halo, v.haloWidth,
                 v.coreWhite, v.fillOpacity, v.outlineWidth, v.style,
-                v.outlineColor.r, v.outlineColor.g, v.outlineColor.b, 0,
+                v.outlineColor.r, v.outlineColor.g, v.outlineColor.b, g.pad,
                 v.glowDelay, v.glowIn, v.glowEnd, v.glowOut,
                 v.flash, v.flashSeconds, g.meshW, g.meshH,
                 m.uvBottomRight.x - m.uvBottomLeft.x, m.uvBottomRight.y - m.uvBottomLeft.y, m.uvTopLeft.x - m.uvBottomLeft.x, m.uvTopLeft.y - m.uvBottomLeft.y
             };
+            Array.Copy(t, 0, d, o, t.Length);
+        }
+
+        // Texels 18..19 (D3B-2). Neutral zeros without a visual.
+        public static void WriteDustTexels(LyricGpuGlyph g, float[] d, int o)
+        {
+            var v = g.visual ?? new LyricGpuVisual();
+            float[] t = { v.sparkle, v.sparkleSize, v.sparkleSpeed, v.sparkleReach, v.dissolve, v.dissolveEdge, v.dissolveDrift, v.mist };
             Array.Copy(t, 0, d, o, t.Length);
         }
 

@@ -13,6 +13,12 @@ namespace LyricParticleLive
     // Units: haloWidth / outlineWidth are in "em" = mesh units (1 = the glyph's font size, 64px of the atlas), so a glyph scaled by an emphasis or a giant
     // layout gets a proportionally larger halo. Times are seconds on the output axis (relative to the glyph's own start / end).
 
+    // D3B-2 adds three small helpers around the lit glyph, all drawn by the same shader inside the glyph's own (padded) quad - no Particle System, Renderer or script:
+    //  sparkle  - tiny twinkling stars around / over the glyph (a hashed cell grid evaluated per pixel, time = _SongTime)
+    //  dissolve - on exit the glyph melts away through a noise threshold with a glowing rim, shedding drifting sparkle dust instead of the tile scatter
+    //  mist     - the wide soft part of the halo is modulated by slow value noise, so it reads as haze and not as a round plate
+    // They do not depend on the style (Normal / Glow / Outline), and a glyph without them is written and drawn exactly as in D3B-1.1.
+
     public enum LyricGlyphStyle { Normal = 0, Glow, Outline, OutlineGlow }
 
     // Per-character override on top of its line. Every field that is "multiplier = 1 / has* = false" leaves the line's value alone.
@@ -22,11 +28,11 @@ namespace LyricParticleLive
         public int index;                              // character index in the line text (the same index D3A emphasis uses)
         public bool hasColor;
         public Color color = Color.white;              // RGBA, each 0..1 (replaces the line colour; alpha replaces the line alpha)
-        public float glowMultiplier = 1, haloWidthMultiplier = 1, opacityMultiplier = 1, flashMultiplier = 1;
+        public float glowMultiplier = 1, haloWidthMultiplier = 1, opacityMultiplier = 1, flashMultiplier = 1, sparkleMultiplier = 1;
         public bool hasStyle;
         public LyricGlyphStyle style = LyricGlyphStyle.Glow;
         public LyricCharVisual Copy() { return (LyricCharVisual)MemberwiseClone(); }
-        public bool IsDefault { get { return !hasColor && !hasStyle && glowMultiplier == 1 && haloWidthMultiplier == 1 && opacityMultiplier == 1 && flashMultiplier == 1; } }
+        public bool IsDefault { get { return !hasColor && !hasStyle && glowMultiplier == 1 && haloWidthMultiplier == 1 && opacityMultiplier == 1 && flashMultiplier == 1 && sparkleMultiplier == 1; } }
     }
 
     // Visual of ONE lyric line, keyed (like the typography layout) by the track's index in LyricPerformance.tracks and the line index in that track's song.
@@ -54,6 +60,14 @@ namespace LyricParticleLive
         public float glowOut;                          // s fade-out; 0 = until the glyph is gone
         public float flash;                            // extra glow at the moment the glyph has appeared, settling to the static glow
         public float flashSeconds = .4f;               // settle time of the flash
+        public float sparkle;                          // D3B-2: 0..1 amount of twinkling sparkles around / over the glyph (0 = none)
+        public float sparkleSize = .02f;               // em, radius of one sparkle
+        public float sparkleSpeed = 1.2f;              // twinkles per second
+        public float sparkleReach = .25f;              // em beyond the glyph rectangle where sparkles may appear (quad padding)
+        public float dissolve;                         // D3B-2: 0..1 melt-away on exit instead of the tile scatter (0 = legacy exit), also scales the dust and the rim
+        public float dissolveEdge = .18f;              // width of the noise band the glyph melts through
+        public float dissolveDrift = .3f;              // em the dust rises while the glyph melts
+        public float mist;                             // D3B-2: 0..1 patchiness of the wide halo (0 = smooth cloud)
         public List<LyricCharVisual> chars = new List<LyricCharVisual>();
 
         public LyricLineVisual Copy()
@@ -67,7 +81,7 @@ namespace LyricParticleLive
         {
             get
             {
-                return style == LyricGlyphStyle.Normal && !hasColor && opacity == 1 && glow == 0 && flash == 0 && coreWhite == 0 && core == 1 && fillOpacity == 1
+                return style == LyricGlyphStyle.Normal && !hasColor && opacity == 1 && glow == 0 && flash == 0 && coreWhite == 0 && core == 1 && fillOpacity == 1 && sparkle == 0 && dissolve == 0 && mist == 0
                     && (chars == null || chars.All(e => e == null || e.IsDefault));
             }
         }
@@ -80,11 +94,16 @@ namespace LyricParticleLive
         public float glow, core = 1, halo = 1, haloWidth, coreWhite, fillOpacity = 1, outlineWidth;
         public Color outlineColor = Color.white;           // rgb with the glyph's brightness applied
         public float glowDelay, glowIn, glowEnd, glowOut, flash, flashSeconds = .4f;
+        public float sparkle, sparkleSize = .02f, sparkleSpeed = 1.2f, sparkleReach = .25f, dissolve, dissolveEdge = .18f, dissolveDrift = .3f, mist;   // D3B-2
 
         public bool NeedsHalo { get { return haloWidth > 0 && halo > 0 && (glow > 0 || flash > 0); } }
         public bool NeedsOutline { get { return style >= (int)LyricGlyphStyle.Outline && outlineWidth > 0; } }
         // The quad must reach as far out as the halo so the glow never gets cut by the quad edge (taps never reach further than haloWidth).
-        public float Pad { get { return NeedsHalo ? haloWidth : 0; } }
+        public bool HasSparkle { get { return sparkle > 0 && sparkleSize > 0; } }
+        public bool HasDissolve { get { return dissolve > 0; } }
+        public bool UsesDust { get { return HasSparkle || HasDissolve || mist > 0; } }      // needs texels 18..19 (data texture 20 wide)
+        // Sparkles and the dissolve dust live in the padding too (sparkleReach); the halo needs haloWidth. Whichever is larger.
+        public float Pad { get { return Mathf.Max(NeedsHalo ? haloWidth : 0, HasSparkle || HasDissolve ? sparkleReach : 0); } }
     }
 
     public static class LyricVisualParams
@@ -93,6 +112,9 @@ namespace LyricParticleLive
         public const float MaxGlow = 4, MaxCore = 8, MaxHalo = 4, MaxHaloWidth = 1, MaxOutlineWidth = .06f, MaxFlash = 8, MaxTime = 60, MinFlashSeconds = .02f;
         public const float FarMass = .35f, NearRadius = .07f;   // halo = near field (sampled, <= NearRadius em) screened with a far cloud (analytic, FarMass at its peak); the shader uses the same values
         public const int NearTaps = 20;
+        // D3B-2 (shader twins: SPARK_CELL, SPARK_DENSITY, MIST_FREQ, DISS_FREQ)
+        public const float SparkleCell = .14f, SparkleDensity = .45f, MistFreq = 3.2f, DissolveFreq = 9f;
+        public const float MaxSparkleSize = .06f, MaxSparkleSpeed = 8, MaxReach = 1, MaxDrift = 2;
         public const float HaloAlpha = .25f;               // how much of the halo occludes what is behind it (0 = purely additive); GpuLyric.shader uses the same value
         public static readonly string[] StyleNames = { "Normal", "Glow", "Outline", "Outline + Glow" };
 
@@ -123,6 +145,14 @@ namespace LyricParticleLive
             Range(l.glowOut, 0, MaxTime, "発光フェードアウト", label, errors);
             Range(l.flash, 0, MaxFlash, "Flash", label, errors);
             Range(l.flashSeconds, MinFlashSeconds, 10, "Flash時間", label, errors);
+            Range(l.sparkle, 0, 1, "Sparkle", label, errors);
+            Range(l.sparkleSize, .003f, MaxSparkleSize, "Sparkleの大きさ", label, errors);
+            Range(l.sparkleSpeed, 0, MaxSparkleSpeed, "Sparkleの速さ", label, errors);
+            Range(l.sparkleReach, 0, MaxReach, "Sparkleの範囲", label, errors);
+            Range(l.dissolve, 0, 1, "Dissolve", label, errors);
+            Range(l.dissolveEdge, .02f, .5f, "Dissolveの縁幅", label, errors);
+            Range(l.dissolveDrift, 0, MaxDrift, "Dissolveの上昇量", label, errors);
+            Range(l.mist, 0, 1, "Mist", label, errors);
             if (l.chars == null) { errors.Add(label + "文字設定のリストがありません。"); return; }
             if (l.chars.Count > MaxChars) errors.Add(label + "文字単位の設定が多すぎます（最大 " + MaxChars + "）。");
             var seen = new HashSet<int>();
@@ -137,6 +167,7 @@ namespace LyricParticleLive
                 Range(c.haloWidthMultiplier, 0, 4, "文字のHalo Width倍率", label, errors);
                 Range(c.opacityMultiplier, 0, 1, "文字の不透明度倍率", label, errors);
                 Range(c.flashMultiplier, 0, 8, "文字のFlash倍率", label, errors);
+                Range(c.sparkleMultiplier, 0, 8, "文字のSparkle倍率", label, errors);
             }
         }
 
@@ -163,6 +194,8 @@ namespace LyricParticleLive
                 outlineWidth = outlines ? line.outlineWidth : 0,
                 outlineColor = new Color(oc.r * brightness, oc.g * brightness, oc.b * brightness, 1),
                 flash = glows ? line.flash * (ch == null ? 1 : ch.flashMultiplier) : 0, flashSeconds = line.flashSeconds,
+                sparkle = Mathf.Min(1, line.sparkle * (ch == null ? 1 : ch.sparkleMultiplier)), sparkleSize = line.sparkleSize, sparkleSpeed = line.sparkleSpeed, sparkleReach = line.sparkleReach,
+                dissolve = line.dissolve, dissolveEdge = line.dissolveEdge, dissolveDrift = line.dissolveDrift, mist = line.mist,
                 glowDelay = line.glowDelay,
                 glowIn = line.glowIn > 0 ? line.glowIn : Mathf.Max(enter, .02f)          // 0 = follow the glyph's own entrance
             };
@@ -178,7 +211,7 @@ namespace LyricParticleLive
     }
 
     // CPU reference of the glow part of GpuLyric.shader (vertex envelope + fragment composition). Same-named functions exist in the shader.
-    public struct LyricGlowState { public float glow, coreGain, flash; }
+    public struct LyricGlowState { public float glow, coreGain, flash, env; }   // env = glow window (fade-in x fade-out x alive x colour alpha), drives the sparkles
 
     public static class LyricGlowEval
     {
@@ -203,13 +236,93 @@ namespace LyricParticleLive
             s.glow = (v.glow * env + flash) * v.halo * live * g.color.a;
             s.coreGain = v.core + flash;
             s.flash = flash;
+            s.env = env * live * g.color.a;
             return s;
         }
 
         // Is the glyph drawn at all? (legacy rule, plus a glow that outlives the fade of the glyph body)
         public static bool Hidden(LyricGpuGlyph g, LyricGpuPose pose, float songTime)
         {
-            return !(LyricGpuEval.Alpha(g, pose) > .0001f || Envelope(g, songTime).glow > .0001f);
+            return !(BodyAlpha(g, pose, songTime) > .0001f || Envelope(g, songTime).glow > .0001f || SparkleAmp(g, songTime) > .0001f);
+        }
+
+        // ---- D3B-2: sparkle / dissolve / mist (CPU twins of the shader functions of the same names) ----
+
+        // Body alpha: the legacy rule, except a dissolving glyph does not fade (the fragment melts it) until the exit is over.
+        public static float BodyAlpha(LyricGpuGlyph g, LyricGpuPose pose, float songTime)
+        {
+            if (g.visual == null || !g.visual.HasDissolve) return LyricGpuEval.Alpha(g, pose);
+            return songTime >= g.end + g.scatterTime || pose.opacity <= 0 ? 0 : pose.opacity * g.color.a;   // gone when the exit is over (compared on the raw time: no rounding of the progress)
+        }
+
+        // Exit progress of a dissolving glyph (0 while it is alive, 1 when gone). 0 for glyphs without dissolve.
+        public static float DissolveT(LyricGpuGlyph g, float songTime)
+        {
+            if (g.visual == null || !g.visual.HasDissolve) return 0;
+            return Saturate((Mathf.Min(songTime, g.end + g.scatterTime) - g.end) / g.scatterTime);
+        }
+
+        public static float SparkleAmp(LyricGpuGlyph g, float songTime)
+        {
+            return g.visual != null && g.visual.HasSparkle ? g.visual.sparkle * Envelope(g, songTime).env : 0;
+        }
+
+        static float Frac(float x) { return x - Mathf.Floor(x); }
+        public static void Hash22(float px, float py, out float hx, out float hy)   // Dave Hoskins' sine-free hash, the same arithmetic as the shader
+        {
+            float x = Frac(px * .1031f), y = Frac(py * .1030f), z = Frac(px * .0973f);
+            float d = x * (y + 33.33f) + y * (z + 33.33f) + z * (x + 33.33f);
+            x += d; y += d; z += d;
+            hx = Frac((x + y) * z); hy = Frac((x + z) * y);
+        }
+
+        public static float ValueNoise(float px, float py)
+        {
+            float ix = Mathf.Floor(px), iy = Mathf.Floor(py), fx = px - ix, fy = py - iy;
+            fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy);
+            float a, b, c, d, u;
+            Hash22(ix, iy, out a, out u); Hash22(ix + 1, iy, out b, out u); Hash22(ix, iy + 1, out c, out u); Hash22(ix + 1, iy + 1, out d, out u);
+            return (a + (b - a) * fx) + ((c + (d - c) * fx) - (a + (b - a) * fx)) * fy;
+        }
+
+        // One pixel of the sparkle field. (px, py) = offset from the glyph centre in em; the field is a grid of SparkleCell cells holding at most one star each
+        // (kept in the middle 60% of its cell, so one cell lookup is enough), a fraction `amount` x SparkleDensity of the cells are populated, each twinkles
+        // on its own phase. riseEm shifts the whole field upwards (dust). Returns 0..1 before any amplitude. Deterministic in (position, time, seed).
+        public static float Sparkle(float px, float py, float time, float seed, float amount, float size, float speed, float riseEm)
+        {
+            float cell = LyricVisualParams.SparkleCell;
+            float gx = px / cell + seed, gy = (py - riseEm) / cell + seed * .731f;
+            float cx = Mathf.Floor(gx), cy = Mathf.Floor(gy);
+            float h0, h1, h2, h3; Hash22(cx, cy, out h0, out h1); Hash22(cx + 17.3f, cy + 5.1f, out h2, out h3);
+            if (!(h2 < amount * LyricVisualParams.SparkleDensity)) return 0;
+            float dx = (gx - cx - (.2f + .6f * h0)) * cell, dy = (gy - cy - (.2f + .6f * h1)) * cell;
+            float tw = Saturate(.5f + .5f * Mathf.Sin(time * speed * 6.283185307179586f + h3 * 6.283185307179586f)); tw = tw * tw * tw;
+            float d = Mathf.Sqrt(dx * dx + dy * dy), m = Mathf.Min(Mathf.Abs(dx), Mathf.Abs(dy));
+            float dot = Saturate(1 - d / size); dot *= dot;
+            float arm = Saturate(1 - m / (size * .15f)) * Saturate(1 - d / (size * 3));
+            return Saturate(dot + .7f * arm) * tw;
+        }
+
+        // Where sparkles may appear: the compact elliptical bump of FarCloud with the sparkle reach, opened up so the whole glyph rectangle is covered.
+        public static float SparkleRegion(float ex, float ey, float inkW, float inkH, float reach)
+        {
+            float c = FarCloud(ex, ey, inkW, inkH, reach), t = Saturate(c / .35f);
+            return t * t * (3 - 2 * t);
+        }
+
+        // Melt-away mask: 1 alive, 0 gone. noise in 0..1, dT = DissolveT, edge = band width. dT = 0 -> 1 everywhere, dT = 1 -> 0 everywhere.
+        public static float DissolveAlive(float noise, float dT, float edge)
+        {
+            float n = Saturate((noise - .2f) / .6f);
+            return Saturate((n - (dT * (1 + edge) - edge)) / edge);
+        }
+        public static float DissolveRim(float alive) { return alive * (1 - alive) * 4; }
+
+        // Mist: modulation of the far cloud by slow value noise (mean ~1 at mist = 1, patchy), identity at mist = 0.
+        public static float MistFactor(float ex, float ey, float time, float seed, float mist)
+        {
+            float n = ValueNoise(ex * LyricVisualParams.MistFreq + time * .07f + seed, ey * LyricVisualParams.MistFreq - time * .05f + seed * .37f);
+            return 1 + (Saturate(n * 2) - 1) * mist;
         }
 
         public static float HaloShape(float blur) { float t = Saturate(blur / .5f); return t * t * (3 - 2 * t); }
