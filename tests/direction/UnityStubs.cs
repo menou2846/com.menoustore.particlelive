@@ -14,8 +14,14 @@ namespace UnityEngine
     {
         public string name; public HideFlags hideFlags; public bool destroyed;
         public static implicit operator bool(Object o) { return !ReferenceEquals(o, null) && !o.destroyed; }
-        public static bool operator ==(Object a, Object b) { return ReferenceEquals(a, b); }
-        public static bool operator !=(Object a, Object b) { return !ReferenceEquals(a, b); }
+        // Unity semantics: a destroyed object ("fake null") equals null and other destroyed objects; Equals() stays a plain reference compare, as in Unity's object.Equals.
+        public static bool operator ==(Object a, Object b)
+        {
+            bool an = ReferenceEquals(a, null) || a.destroyed, bn = ReferenceEquals(b, null) || b.destroyed;
+            if (an || bn) return an && bn;
+            return ReferenceEquals(a, b);
+        }
+        public static bool operator !=(Object a, Object b) { return !(a == b); }
         public override bool Equals(object o) { return ReferenceEquals(this, o); }
         public override int GetHashCode() { return base.GetHashCode(); }
         public static T Instantiate<T>(T source) where T : Object { return (T)DeepCopy(source); }

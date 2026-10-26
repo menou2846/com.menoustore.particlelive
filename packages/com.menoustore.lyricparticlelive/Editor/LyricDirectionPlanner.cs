@@ -303,6 +303,14 @@ namespace LyricParticleLive
 
         // ---------- safety nets ----------
 
+        // UnityEngine.Object fields (music / previewProfile / font) are compared with Unity's own == so that null and a destroyed ("fake null")
+        // reference are the same, and two real references are the same only when they point to the same object. Everything else uses Equals.
+        internal static bool SameValue(object a, object b)
+        {
+            if (a is UnityEngine.Object || b is UnityEngine.Object) return (a as UnityEngine.Object) == (b as UnityEngine.Object);
+            return Equals(a, b);
+        }
+
         static List<string> ChangedStyleFields(CharacterStyle a, CharacterStyle b)
         {
             return StyleInfo.Where(f => !f.GetValue(a).Equals(f.GetValue(b))).Select(f => f.Name).ToList();
@@ -319,7 +327,7 @@ namespace LyricParticleLive
             foreach (var f in typeof(LyricSong).GetFields(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly))
             {
                 if (f.Name == "lines" || common.Contains(f.Name)) continue;
-                if (!Equals(f.GetValue(song), f.GetValue(clone))) plan.Errors.Add("整合性エラー: 指定されていない共通項目「" + f.Name + "」が変わります。適用を中止しました。");
+                if (!SameValue(f.GetValue(song), f.GetValue(clone))) plan.Errors.Add("整合性エラー: 指定されていない共通項目「" + f.Name + "」が変わります。適用を中止しました。");
             }
             if (song.lines.Count != clone.lines.Count) { plan.Errors.Add("整合性エラー: 行数が変わります。"); return; }
             for (int li = 0; li < song.lines.Count; li++)
