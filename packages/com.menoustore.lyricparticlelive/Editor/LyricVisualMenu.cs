@@ -73,7 +73,7 @@ namespace LyricParticleLive
                 {
                     var track = performance.tracks[t];
                     if (track == null || !track.enabled || !track.song) continue;
-                    for (int l = 0; l < track.song.lines.Count; l++) settings.lines.Add(new LyricLineVisual { trackIndex = t, lineIndex = l });   // all defaults = the legacy drawing
+                    for (int l = 0; l < track.song.lines.Count; l++) settings.lines.Add(LyricVisualSettings.NewLine(t, l));   // all defaults = the legacy drawing
                 }
                 EnsureFolder(BaseFolder);
                 string path = AssetDatabase.GenerateUniqueAssetPath(BaseFolder + "/" + settings.name + ".asset");

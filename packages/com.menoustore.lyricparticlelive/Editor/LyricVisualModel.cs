@@ -68,6 +68,7 @@ namespace LyricParticleLive
         public float dissolveEdge = .18f;              // width of the noise band the glyph melts through
         public float dissolveDrift = .3f;              // em the dust rises while the glyph melts
         public float mist;                             // D3B-2: 0..1 patchiness of the wide halo (0 = smooth cloud)
+        public float farCloud = LyricVisualParams.FarCloudLegacy;   // D3B-2.1: strength of the wide analytic cloud, 0..1. -1 = legacy value (0.35); new lines made by the editor start at 0
         public List<LyricCharVisual> chars = new List<LyricCharVisual>();
 
         public LyricLineVisual Copy()
@@ -95,6 +96,7 @@ namespace LyricParticleLive
         public Color outlineColor = Color.white;           // rgb with the glyph's brightness applied
         public float glowDelay, glowIn, glowEnd, glowOut, flash, flashSeconds = .4f;
         public float sparkle, sparkleSize = .02f, sparkleSpeed = 1.2f, sparkleReach = .25f, dissolve, dissolveEdge = .18f, dissolveDrift = .3f, mist;   // D3B-2
+        public float farCloud = LyricVisualParams.FarMass; public bool farLegacy = true;   // D3B-2.1: resolved far cloud strength (farLegacy = the line left it at the legacy value)
 
         public bool NeedsHalo { get { return haloWidth > 0 && halo > 0 && (glow > 0 || flash > 0); } }
         public bool NeedsOutline { get { return style >= (int)LyricGlyphStyle.Outline && outlineWidth > 0; } }
@@ -112,6 +114,10 @@ namespace LyricParticleLive
         public const float MaxGlow = 4, MaxCore = 8, MaxHalo = 4, MaxHaloWidth = 1, MaxOutlineWidth = .06f, MaxFlash = 8, MaxTime = 60, MinFlashSeconds = .02f;
         public const float FarMass = .35f, NearRadius = .07f;   // halo = near field (sampled, <= NearRadius em) screened with a far cloud (analytic, FarMass at its peak); the shader uses the same values
         public const int NearTaps = 20;
+        // D3B-2.1 (Bloom-first). Far cloud: a saved line keeps the legacy strength (farCloud = FarCloudLegacy -> FarMass); lines made by the menus / demos start at NewFarCloud (off),
+        // because the wide part of the light is left to the world's Bloom. HDR: gains up to HdrKnee pass through, above it a soft shoulder (cap HdrCap) tames the white-out.
+        public const float FarCloudLegacy = -1, NewFarCloud = 0, WhiteHdr = .6f, FlashCore = .6f, HdrKnee = 4, HdrCap = 6, SparkleGain = 1.2f, SparkleTint = .55f, SparkleFarWeight = .35f, ProximityRadius = .05f;
+        public const float OutlineSparkleReach = .15f;      // an Outline-only line keeps its sparkles close to the strokes (giant background words)
         // D3B-2 (shader twins: SPARK_CELL, SPARK_DENSITY, MIST_FREQ, DISS_FREQ)
         public const float SparkleCell = .14f, SparkleDensity = .45f, MistFreq = 3.2f, DissolveFreq = 9f;
         public const float MaxSparkleSize = .06f, MaxSparkleSpeed = 8, MaxReach = 1, MaxDrift = 2;
@@ -153,6 +159,7 @@ namespace LyricParticleLive
             Range(l.dissolveEdge, .02f, .5f, "Dissolveの縁幅", label, errors);
             Range(l.dissolveDrift, 0, MaxDrift, "Dissolveの上昇量", label, errors);
             Range(l.mist, 0, 1, "Mist", label, errors);
+            if (l.farCloud != LyricVisualParams.FarCloudLegacy) Range(l.farCloud, 0, 1, "Far Cloud（-1=従来値）", label, errors);
             if (l.chars == null) { errors.Add(label + "文字設定のリストがありません。"); return; }
             if (l.chars.Count > MaxChars) errors.Add(label + "文字単位の設定が多すぎます（最大 " + MaxChars + "）。");
             var seen = new HashSet<int>();
@@ -196,9 +203,11 @@ namespace LyricParticleLive
                 flash = glows ? line.flash * (ch == null ? 1 : ch.flashMultiplier) : 0, flashSeconds = line.flashSeconds,
                 sparkle = Mathf.Min(1, line.sparkle * (ch == null ? 1 : ch.sparkleMultiplier)), sparkleSize = line.sparkleSize, sparkleSpeed = line.sparkleSpeed, sparkleReach = line.sparkleReach,
                 dissolve = line.dissolve, dissolveEdge = line.dissolveEdge, dissolveDrift = line.dissolveDrift, mist = line.mist,
+                farLegacy = line.farCloud == LyricVisualParams.FarCloudLegacy, farCloud = line.farCloud == LyricVisualParams.FarCloudLegacy ? LyricVisualParams.FarMass : line.farCloud,
                 glowDelay = line.glowDelay,
                 glowIn = line.glowIn > 0 ? line.glowIn : Mathf.Max(enter, .02f)          // 0 = follow the glyph's own entrance
             };
+            if (!glows && outlines) v.sparkleReach = Mathf.Min(v.sparkleReach, LyricVisualParams.OutlineSparkleReach);
             // The glow must be over when the glyph is gone (the shader freezes the pose at end + scatterTime). Fade-out 0 = until it is gone.
             float end = Mathf.Min(line.glowEnd, scatterTime);
             clampedEnd = end != line.glowEnd;
@@ -233,10 +242,11 @@ namespace LyricParticleLive
             float fa = Saturate((age - enter) / Mathf.Max(v.flashSeconds, 1e-4f));
             float flash = v.flash * intro * (1 - fa) * (1 - fa);
             float live = songTime < g.end + g.scatterTime ? 1 : 0;
-            s.glow = (v.glow * env + flash) * v.halo * live * g.color.a;
-            s.coreGain = v.core + flash;
+            float follow = DissolveFollow(g, songTime);   // D3B-2.1: the halo and sparkles shrink with the melting body
+            s.glow = (v.glow * env + flash) * v.halo * live * g.color.a * follow;
+            s.coreGain = v.core + flash * LyricVisualParams.FlashCore;
             s.flash = flash;
-            s.env = env * live * g.color.a;
+            s.env = env * live * g.color.a * follow;
             return s;
         }
 
@@ -262,9 +272,38 @@ namespace LyricParticleLive
             return Saturate((Mathf.Min(songTime, g.end + g.scatterTime) - g.end) / g.scatterTime);
         }
 
+        // D3B-2.1: halo / sparkle follow the body while it melts: (1 - progress)^1.5, exactly 0 when the glyph is gone, 1 without dissolve.
+        public static float DissolveFollow(LyricGpuGlyph g, float songTime) { return g.visual != null && g.visual.HasDissolve && songTime >= g.end + g.scatterTime ? 0 : (float)Math.Pow(1 - DissolveT(g, songTime), 1.5); }
+
+        // Soft shoulder for HDR gains (D3B-2.1): identical up to HdrKnee, then asymptotically HdrCap. Intentional strong emission stays possible, the white-out does not.
+        public static float HdrGain(float g)
+        {
+            if (g <= LyricVisualParams.HdrKnee) return g;
+            float room = LyricVisualParams.HdrCap - LyricVisualParams.HdrKnee;
+            return LyricVisualParams.HdrKnee + room * (1 - (float)Math.Exp(-(g - LyricVisualParams.HdrKnee) / room));
+        }
+        // The white core carries only part of the extra energy so a coloured glyph keeps its hue under Bloom (the colour channels take the full gain).
+        public static float WhiteLevel(float gain) { return 1 + (gain - 1) * LyricVisualParams.WhiteHdr; }
+
+        // Sparkle weight (D3B-2.1): the stars gather near the strokes. region = SparkleRegion, proximity = 0..1 (glyph coverage within ProximityRadius).
+        public static float SparkleWeight(float region, float proximity) { return region * (LyricVisualParams.SparkleFarWeight + (1 - LyricVisualParams.SparkleFarWeight) * Saturate(proximity)); }
+
+        // Texel 14.w: quad padding (em, 0..1) and the far cloud code in one float. code = floor(w): 0 = legacy strength (also what D3B-2 data holds, w = padding),
+        // else 1 + round(farCloud * 100); padding = frac(w) / 0.99.
+        public static float PackPadFar(float pad, LyricGpuVisual v)
+        {
+            int code = v == null || v.farLegacy ? 0 : 1 + (int)Math.Round(Saturate(v.farCloud) * 100);
+            return code + Mathf.Clamp01(pad) * .99f;
+        }
+        public static void UnpackPadFar(float w, out float pad, out float far)
+        {
+            float code = Mathf.Floor(w + .005f);   // the offset keeps the code stable when the GPU interpolates the value a hair low
+            pad = Mathf.Max(0, (w - code) / .99f); far = code < 1 ? LyricVisualParams.FarMass : (code - 1) / 100f;
+        }
+
         public static float SparkleAmp(LyricGpuGlyph g, float songTime)
         {
-            return g.visual != null && g.visual.HasSparkle ? g.visual.sparkle * Envelope(g, songTime).env : 0;
+            return g.visual != null && g.visual.HasSparkle ? g.visual.sparkle * Envelope(g, songTime).env : 0;   // env already follows a dissolving body
         }
 
         static float Frac(float x) { return x - Mathf.Floor(x); }
@@ -355,7 +394,8 @@ namespace LyricParticleLive
             return (1 - t) * (1 - t);
         }
 
-        public static float HaloMix(float near, float cloud) { return 1 - (1 - HaloShape(near)) * (1 - cloud * LyricVisualParams.FarMass); }
+        public static float HaloMix(float near, float cloud) { return HaloMix(near, cloud, LyricVisualParams.FarMass); }
+        public static float HaloMix(float near, float cloud, float farMass) { return 1 - (1 - HaloShape(near)) * (1 - cloud * farMass); }
 
         // Fragment side: premultiplied output (rgb already multiplied by its coverage, a = occlusion) of one pixel.
         // cover = glyph coverage (0 outside the glyph rect), near = NearBlur of the coverage, cloud = FarCloud, band = inner outline band (0 without outline).
@@ -364,11 +404,12 @@ namespace LyricParticleLive
             float alpha = glyphColor.a;
             bool outlined = v.NeedsOutline;
             float fillCover = outlined ? cover * Mathf.Lerp(v.fillOpacity, 1, band) : cover * v.fillOpacity;
-            var body = new Vector3(glyphColor.r, glyphColor.g, glyphColor.b) * s.coreGain;
-            body = Vector3.Lerp(body, new Vector3(s.coreGain, s.coreGain, s.coreGain), v.coreWhite);
-            if (outlined) body = Vector3.Lerp(body, new Vector3(v.outlineColor.r, v.outlineColor.g, v.outlineColor.b) * s.coreGain, band);
+            float gain = HdrGain(s.coreGain), white = WhiteLevel(gain);
+            var body = new Vector3(glyphColor.r, glyphColor.g, glyphColor.b) * gain;
+            body = Vector3.Lerp(body, new Vector3(white, white, white), v.coreWhite);
+            if (outlined) body = Vector3.Lerp(body, new Vector3(v.outlineColor.r, v.outlineColor.g, v.outlineColor.b) * gain, band);
             float fillA = fillCover * alpha;
-            float haloA = v.NeedsHalo ? Mathf.Min(HaloMix(near, cloud) * s.glow, 2) * (1 - fillCover) : 0;
+            float haloA = v.NeedsHalo ? Mathf.Min(HaloMix(near, cloud, v.farCloud) * s.glow, 2) * (1 - fillCover) : 0;
             var rgb = body * fillA + new Vector3(glyphColor.r, glyphColor.g, glyphColor.b) * haloA;
             return new Color(rgb.x, rgb.y, rgb.z, Saturate(fillA + haloA * LyricVisualParams.HaloAlpha));
         }

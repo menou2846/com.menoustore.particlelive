@@ -2,7 +2,7 @@ using UnityEngine;
 
 namespace LyricParticleLive
 {
-    // Dedicated demo for the D3B-2 helpers (sparkle / dissolve / mist). Same idea as the Glow demo: judged WITHOUT any Bloom, the lit glyph is the star and the
+    // Dedicated demo for the D3B-2 helpers (sparkle / dissolve / mist). Bloom-first (D3B-2.1: HDR core, far cloud off, weak mist): judge it with the world's Bloom ON, the lit glyph is the star and the
     // helpers only add texture. Six scenes one after another: 1 glow only (the reference), 2 a little sparkle, 3 one emphasised word sparkling more,
     // 4 misty halo, 5 melting away with dust, 6 a diagonal line and a giant background word with sparkle + dissolve.
     // Built in memory; EPHEMERA data is never read or changed. The Glow demo (D3B-1) is not touched.
@@ -37,15 +37,15 @@ namespace LyricParticleLive
 
             var s = ScriptableObject.CreateInstance<LyricVisualSettings>();
             s.name = "DustDemo_Visual"; s.performance = performance; s.typography = typography;
-            s.lines.Add(new LyricLineVisual { trackIndex = 0, lineIndex = 0, style = LyricGlyphStyle.Glow, glow = 1f, haloWidth = .3f, coreWhite = .7f, core = 1.2f });
-            s.lines.Add(new LyricLineVisual { trackIndex = 0, lineIndex = 1, style = LyricGlyphStyle.Glow, glow = 1f, haloWidth = .3f, coreWhite = .7f, core = 1.2f, sparkle = .35f });
-            var wish = new LyricLineVisual { trackIndex = 0, lineIndex = 2, style = LyricGlyphStyle.Glow, glow = .9f, haloWidth = .3f, coreWhite = .6f, hasColor = true, color = new Color(.8f, .82f, 1f), sparkle = .2f };
+            s.lines.Add(new LyricLineVisual { trackIndex = 0, lineIndex = 0, style = LyricGlyphStyle.Glow, glow = 1f, haloWidth = .2f, coreWhite = .6f, core = 1.8f, farCloud = 0 });
+            s.lines.Add(new LyricLineVisual { trackIndex = 0, lineIndex = 1, style = LyricGlyphStyle.Glow, glow = 1f, haloWidth = .2f, coreWhite = .6f, core = 1.8f, farCloud = 0, sparkle = .35f });
+            var wish = new LyricLineVisual { trackIndex = 0, lineIndex = 2, style = LyricGlyphStyle.Glow, glow = .9f, haloWidth = .2f, coreWhite = .5f, core = 1.5f, hasColor = true, color = new Color(.8f, .82f, 1f), sparkle = .2f, farCloud = 0 };
             for (int i = 12; i <= 15; i++) wish.chars.Add(new LyricCharVisual { index = i, glowMultiplier = 2, sparkleMultiplier = 3.5f });   // "star"
             s.lines.Add(wish);
-            s.lines.Add(new LyricLineVisual { trackIndex = 0, lineIndex = 3, style = LyricGlyphStyle.Glow, glow = 1.3f, haloWidth = .45f, coreWhite = .6f, mist = .9f, sparkle = .15f });
-            s.lines.Add(new LyricLineVisual { trackIndex = 0, lineIndex = 4, style = LyricGlyphStyle.Glow, glow = 1f, haloWidth = .3f, coreWhite = .7f, core = 1.2f, dissolve = 1f, dissolveEdge = .2f, dissolveDrift = .35f, sparkle = .15f });
-            s.lines.Add(new LyricLineVisual { trackIndex = 0, lineIndex = 5, style = LyricGlyphStyle.Glow, glow = 1.1f, haloWidth = .3f, coreWhite = .6f, hasColor = true, color = new Color(.85f, .8f, 1f), sparkle = .3f, dissolve = .8f });
-            s.lines.Add(new LyricLineVisual { trackIndex = 0, lineIndex = 6, style = LyricGlyphStyle.Outline, hasColor = true, color = new Color(.7f, .75f, 1f), opacity = .4f, fillOpacity = 0, outlineWidth = .012f, sparkle = .25f, sparkleReach = .5f, dissolve = 1f, mist = .6f });
+            s.lines.Add(new LyricLineVisual { trackIndex = 0, lineIndex = 3, style = LyricGlyphStyle.Glow, glow = 1.2f, haloWidth = .3f, coreWhite = .6f, core = 1.8f, farCloud = .12f, mist = .25f, sparkle = .15f });
+            s.lines.Add(new LyricLineVisual { trackIndex = 0, lineIndex = 4, style = LyricGlyphStyle.Glow, glow = 1f, haloWidth = .2f, coreWhite = .6f, core = 1.8f, farCloud = 0, dissolve = 1f, dissolveEdge = .2f, dissolveDrift = .35f, sparkle = .15f });
+            s.lines.Add(new LyricLineVisual { trackIndex = 0, lineIndex = 5, style = LyricGlyphStyle.Glow, glow = 1.1f, haloWidth = .2f, coreWhite = .5f, core = 1.6f, farCloud = 0, hasColor = true, color = new Color(.85f, .8f, 1f), sparkle = .3f, dissolve = .8f });
+            s.lines.Add(new LyricLineVisual { trackIndex = 0, lineIndex = 6, style = LyricGlyphStyle.Outline, hasColor = true, color = new Color(.7f, .75f, 1f), opacity = .4f, fillOpacity = 0, outlineWidth = .012f, sparkle = .25f, sparkleReach = .12f, dissolve = 1f, farCloud = 0 });
             return s;
         }
 

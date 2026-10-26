@@ -221,7 +221,7 @@ static class VisualTests
         var gf = One(f);
         float peak = LyricGlowEval.Envelope(gf, gf.start + gf.enter).flash;
         T.Ok(Near(peak, 3) && LyricGlowEval.Envelope(gf, gf.start + gf.enter + .4f).flash < peak && LyricGlowEval.Envelope(gf, gf.start + gf.enter + 1f).flash == 0, "visual glow: flash peaks as the glyph appears and settles");
-        T.Ok(Near(LyricGlowEval.Envelope(gf, gf.start + gf.enter).coreGain, 1 + 3) && Near(LyricGlowEval.Envelope(gf, gf.start + gf.enter + 1f).coreGain, 1), "visual glow: flash also lifts the HDR core and settles to Core Intensity");
+        T.Ok(Near(LyricGlowEval.Envelope(gf, gf.start + gf.enter).coreGain, 1 + 3 * LyricVisualParams.FlashCore) && Near(LyricGlowEval.Envelope(gf, gf.start + gf.enter + 1f).coreGain, 1), "visual glow: flash also lifts the HDR core and settles to Core Intensity");
         T.Ok(Near(LyricGlowEval.Envelope(gf, gf.start + gf.enter + 1f).glow, .5f * gf.color.a, 1e-3f), "visual glow: after the flash the static glow remains");
         // glowing while disappearing: the halo outlives the body
         var x = Glow(0, 1.5f); x.glowEnd = .6f; x.glowOut = 1.2f;
@@ -268,7 +268,8 @@ static class VisualTests
         T.Ok(Near(inside.r, insideNoHalo.r) && Near(inside.a, insideNoHalo.a), "visual compose: halo is not added on top of the glyph body");
         // white core, HDR core, fill opacity
         var wc = LyricGlowEval.Compose(new LyricGpuVisual { coreWhite = 1 }, color, new LyricGlowState { coreGain = 2 }, 1, 0, 0, 0);
-        T.Ok(Near(wc.r, 2) && Near(wc.g, 2) && Near(wc.b, 2) && wc.a == 1, "visual compose: white core mixes the body to white at the core intensity (HDR > 1 allowed)");
+        float wl = LyricGlowEval.WhiteLevel(LyricGlowEval.HdrGain(2));
+        T.Ok(Near(wc.r, wl) && Near(wc.g, wl) && Near(wc.b, wl) && wl > 1 && wl < 2 && wc.a == 1, "visual compose: white core mixes the body to white; it takes only part of the extra HDR energy (HDR > 1 allowed)");
         var fo = LyricGlowEval.Compose(new LyricGpuVisual { fillOpacity = .4f }, color, new LyricGlowState { coreGain = 1 }, 1, 0, 0, 0);
         T.Ok(Near(fo.a, .4f), "visual compose: fill opacity");
         // outline: band is opaque in the outline colour, body keeps Fill Opacity (0 = outline only)
@@ -379,11 +380,11 @@ static class VisualTests
         T.Ok(s.Contains("Blend One OneMinusSrcAlpha") && !s.Contains("Blend SrcAlpha OneMinusSrcAlpha") && s.Contains("float4(i.color.rgb * a, a)"), "visual shader: premultiplied blend, the legacy path writes rgb x alpha once");
         T.Ok(s.Contains("HALO_ALPHA = " + LyricVisualParams.HaloAlpha.ToString(".##", System.Globalization.CultureInfo.InvariantCulture)), "visual shader: HALO_ALPHA equals LyricVisualParams.HaloAlpha");
         T.Ok(s.Contains("float HaloShape(float blur)") && s.Contains("saturate(blur / .5)") && s.Contains("t * t * (3 - 2 * t)"), "visual shader: HaloShape = LyricGlowEval.HaloShape");
-        T.Ok(s.Contains("float3 GlowEnvelope(") && s.Contains("(1 - fa) * (1 - fa)") && s.Contains("_SongTime < gEnd + gScatterTime") && s.Contains("g0.z * live * alphaBase") && s.Contains("g0.y + flash"), "visual shader: envelope terms of LyricGlowEval.Envelope");
+        T.Ok(s.Contains("float3 GlowEnvelope(") && s.Contains("(1 - fa) * (1 - fa)") && s.Contains("_SongTime < gEnd + gScatterTime") && s.Contains("g0.z * live * alphaBase") && s.Contains("g0.y + flash * FLASH_CORE"), "visual shader: envelope terms of LyricGlowEval.Envelope");
         T.Ok(s.Contains("glow.x > .0001") && s.Contains("alpha > .0001 ||"), "visual shader: a glyph is hidden only when body and glow are both gone");
-        T.Ok(s.Contains("min(haloWidth, NEAR_RADIUS)") && s.Contains("FarCloud(i, haloWidth) * FAR_MASS") && s.Contains("(1 - fillCover)") && s.Contains("min((1 - (1 - HaloShape(blur)) * (1 - cloud)) * i.glow0.x, 2)") && s.Contains("float lightA = fillA + haloA * HALO_ALPHA") && s.Contains("saturate(lightA)"), "visual shader: near field + far cloud reach exactly the padding, halo outside the body, capped, premultiplied");
+        T.Ok(s.Contains("min(haloWidth, NEAR_RADIUS)") && s.Contains("FarCloud(i, haloWidth) * farMass") && s.Contains("(1 - fillCover)") && s.Contains("min((1 - (1 - HaloShape(blur)) * (1 - cloud)) * i.glow0.x, 2)") && s.Contains("float lightA = fillA + haloA * HALO_ALPHA") && s.Contains("saturate(lightA)"), "visual shader: near field + far cloud reach exactly the padding, halo outside the body, capped, premultiplied");
         T.Ok(s.Contains("step(0, q.x) * step(q.x, 1) * step(0, q.y) * step(q.y, 1)") && s.Contains("saturate(q)"), "visual shader: taps are masked and clamped to the glyph rectangle (no neighbouring glyph of the atlas)");
-        T.Ok(s.Contains("lerp(i.glow1.x, 1, band)") && s.Contains("lerp(i.color.rgb * gain, gain.xxx, i.glow0.w)"), "visual shader: fill opacity / outline band / white core as in LyricGlowEval.Compose");
+        T.Ok(s.Contains("lerp(i.glow1.x, 1, band)") && s.Contains("lerp(i.color.rgb * gain, whiteLevel.xxx, i.glow0.w)"), "visual shader: fill opacity / outline band / white core as in LyricGlowEval.Compose");
         T.Ok(!s.Contains("GrabPass") && !s.Contains("#pragma geometry") && s.Count(c => c == '{') == s.Count(c => c == '}') && s.Count(c => c == '(') == s.Count(c => c == ')'), "visual shader: no grab pass / geometry, balanced braces");
         T.Ok(!System.Text.RegularExpressions.Regex.IsMatch(s, @"\b(float|float2|float3|float4|int|bool)\s+(line|distance|point|triangle|local|half|sample|texture)\b"), "visual shader: no reserved names as variables");
         T.Ok(s.Split(new[] { "Pass" }, StringSplitOptions.None).Length - 1 >= 1 && Between(s, "SubShader", "ENDCG").Count(c => c == '\n') > 0 && s.Split(new[] { "\n        Pass" }, StringSplitOptions.None).Length == 2, "visual shader: still one pass");
@@ -521,7 +522,8 @@ static class VisualTests
         T.Ok(Near(t[ob], .5f), "dust data: plain character keeps the line's sparkle");
         T.Ok(t[oo] == 0 && t[oo + 4] == 0 && t[oo + 7] == 0, "dust data: glyphs without D3B-2 get zeros inside a dust texture");
         // texel 14.w carries the quad padding the shader's sparkle region ends at
-        T.Ok(Near(t[a.idInGroup * stride + 48 + 8 + 3], a.pad) && Near(a.pad, .5f), "dust data: texel 14.w = quad padding (largest of halo width and sparkle reach)");
+        float up, uf; LyricGlowEval.UnpackPadFar(t[a.idInGroup * stride + 48 + 8 + 3], out up, out uf);
+        T.Ok(Near(up, a.pad, 1e-4f) && Near(a.pad, .5f) && Near(uf, LyricVisualParams.FarMass), "dust data: texel 14.w = quad padding (largest of halo width and sparkle reach) + legacy far cloud code");
         // widths: only the groups that need them
         var onlyGlow = Build(perf, Settings(Glow(0, 1)));
         T.Ok(onlyGlow.groups[0].TexelsPerGlyph == 18 && !onlyGlow.groups[0].HasDust, "dust data: a D3B-1 style group stays 18 wide");
@@ -648,9 +650,9 @@ static class VisualTests
         T.Ok(line(0).All(g => !g.visual.UsesDust) && line(1).All(g => g.visual.HasSparkle && g.visual.sparkle < .5f), "dust demo: scene 1 glow only, scene 2 a little sparkle");
         var wish = line(2).OrderBy(g => g.character).ToList();
         T.Ok(wish.Where(g => g.character >= 12).All(g => g.visual.sparkle > wish[0].visual.sparkle * 3) && wish.Where(g => g.character >= 12).All(g => g.visual.glow > wish[0].visual.glow * 1.5f), "dust demo: scene 3 the emphasised word sparkles and glows more");
-        T.Ok(line(3).All(g => g.visual.mist > .5f && g.visual.NeedsHalo), "dust demo: scene 4 misty halo");
+        T.Ok(line(3).All(g => g.visual.mist > 0 && g.visual.mist <= .3f && g.visual.NeedsHalo && g.visual.farCloud <= .15f), "dust demo: scene 4 misty halo");
         T.Ok(line(4).All(g => g.visual.HasDissolve && g.scatterTime >= 1.5f), "dust demo: scene 5 dissolve with a long exit");
-        T.Ok(line(5).All(g => g.visual.HasSparkle && g.visual.HasDissolve) && line(6).All(g => g.visual.NeedsOutline && g.pad >= .5f && g.scale.y > line(0)[0].scale.y * 2), "dust demo: scene 6 diagonal line and giant background word");
+        T.Ok(line(5).All(g => g.visual.HasSparkle && g.visual.HasDissolve) && line(6).All(g => g.visual.NeedsOutline && g.pad > 0 && g.pad <= LyricVisualParams.OutlineSparkleReach + 1e-6f && g.scale.y > line(0)[0].scale.y * 2), "dust demo: scene 6 diagonal line and giant background word");
         T.Ok(Dump(r) == Dump(LyricGpuLayout.Build(LyricPerformanceExportPlan.Create(perf), new Fake(), new LyricGpuBuildOptions { visual = settings, typography = typo })), "dust demo: deterministic");
     }
 
@@ -670,6 +672,83 @@ static class VisualTests
         int interpolators = System.Text.RegularExpressions.Regex.Matches(s.Substring(s.IndexOf("struct v2f"), s.IndexOf("UNITY_VERTEX_OUTPUT_STEREO") - s.IndexOf("struct v2f")), "TEXCOORD\\d").Count;
         T.Ok(interpolators <= 10 && interpolators >= 9, "dust shader: " + interpolators + " texcoord interpolators (shader model 3.0 allows 10)");
         T.Ok(!System.Text.RegularExpressions.Regex.IsMatch(s, @"\b(float|float2|float3|float4|int|bool)\s+(near|far|line|distance|point|triangle|local|half|sample|texture)\b") && s.Count(c => c == '{') == s.Count(c => c == '}'), "dust shader: no reserved names, balanced braces");
+    }
+
+    // ---- D3B-2.1 Bloom-first polish ----
+    static void BloomPolishTests()
+    {
+        // HDR shoulder: identity up to the knee, monotonic, continuous, below the cap, never a flat clamp
+        bool ident = true, mono = true; float prev = -1;
+        for (float g = 0; g <= 16; g += .05f) { float h = LyricGlowEval.HdrGain(g); if (g <= LyricVisualParams.HdrKnee && Math.Abs(h - g) > 1e-6f) ident = false; if (h < prev - 1e-6f || h > LyricVisualParams.HdrCap) mono = false; prev = h; }
+        T.Ok(ident && mono, "hdr: gains up to the knee pass through, above it a monotonic shoulder below the cap");
+        T.Ok(Math.Abs(LyricGlowEval.HdrGain(4.001f) - LyricGlowEval.HdrGain(3.999f)) < .01f && LyricGlowEval.HdrGain(12) > LyricGlowEval.HdrGain(8) && LyricGlowEval.HdrGain(8) > LyricGlowEval.HdrGain(5), "hdr: continuous at the knee, strong values stay distinguishable (no hard clamp)");
+        T.Ok(Near(LyricGlowEval.WhiteLevel(1), 1) && LyricGlowEval.WhiteLevel(3) < 3 && LyricGlowEval.WhiteLevel(3) > 1, "hdr: white core level is 1 at unit gain and takes only part of extra energy");
+        // a coloured glyph keeps its hue at high gain with coreWhite (the colour channels carry the full gain)
+        var v = new LyricGpuVisual { coreWhite = .4f }; var c = new Color(.3f, .5f, 1, 1);
+        var low = LyricGlowEval.Compose(v, c, new LyricGlowState { coreGain = 1 }, 1, 0, 0, 0);
+        var hi = LyricGlowEval.Compose(v, c, new LyricGlowState { coreGain = 3 }, 1, 0, 0, 0);
+        T.Ok(Near(low.r, .4f * 1 + .6f * .3f) && hi.b > hi.r * 1.2f && hi.b > 1, "hdr: unit gain unchanged by the polish; at gain 3 the glyph is HDR but still blue, not white");
+        // far cloud: legacy by default, explicit values override, packed with the padding
+        var legacyLine = new LyricLineVisual { trackIndex = 0, lineIndex = 0, style = LyricGlyphStyle.Glow, glow = 1, haloWidth = .3f };
+        var perf = Perf(NewSong("Hi"));
+        var gl = Build(perf, Settings(legacyLine)).glyphs[0];
+        T.Ok(gl.visual.farLegacy && Near(gl.visual.farCloud, LyricVisualParams.FarMass) && legacyLine.farCloud == LyricVisualParams.FarCloudLegacy, "far cloud: an existing / default line keeps the legacy strength");
+        var fresh = LyricVisualSettings.NewLine(0, 2);
+        T.Ok(fresh.farCloud == LyricVisualParams.NewFarCloud && LyricVisualParams.NewFarCloud == 0 && fresh.IsDefault, "far cloud: a line created by the editor starts with the cloud off (and is still a no-op line)");
+        var off = new LyricLineVisual { trackIndex = 0, lineIndex = 0, style = LyricGlyphStyle.Glow, glow = 1, haloWidth = .3f, farCloud = 0 };
+        var go = Build(perf, Settings(off)).glyphs[0];
+        T.Ok(!go.visual.farLegacy && go.visual.farCloud == 0, "far cloud: explicit 0 turns it off");
+        var withCloud = LyricGlowEval.Compose(go.visual, c, new LyricGlowState { glow = 1, coreGain = 1 }, 0, 0, 1, 0);
+        var legacyCloud = LyricGlowEval.Compose(gl.visual, c, new LyricGlowState { glow = 1, coreGain = 1 }, 0, 0, 1, 0);
+        T.Ok(withCloud.a == 0 && legacyCloud.a > 0, "far cloud: off = no light away from the strokes; legacy keeps the cloud");
+        // packing: round trip, legacy code, tolerance against a slightly low interpolated value, D3B-2 data (w = padding) reads as legacy
+        bool round = true;
+        foreach (float pad in new[] { 0f, .12f, .25f, .5f, .99f })
+            foreach (var f in new[] { -1f, 0f, .12f, .35f, 1f })
+            {
+                var vv = new LyricGpuVisual { farLegacy = f < 0, farCloud = f < 0 ? LyricVisualParams.FarMass : f };
+                float w = LyricGlowEval.PackPadFar(pad, vv), up, uf; LyricGlowEval.UnpackPadFar(w, out up, out uf);
+                float w2 = w - 1e-4f; float up2, uf2; LyricGlowEval.UnpackPadFar(w2, out up2, out uf2);
+                if (Math.Abs(up - pad) > 1e-4f || Math.Abs(uf - vv.farCloud) > 1e-4f || Math.Abs(uf2 - vv.farCloud) > 1e-4f) round = false;
+            }
+        T.Ok(round, "far cloud: padding + far code round-trip (also when the GPU interpolates the value a hair low)");
+        float oldPad, oldFar; LyricGlowEval.UnpackPadFar(.5f * .99f, out oldPad, out oldFar);
+        T.Ok(Near(oldPad, .5f, 1e-4f) && Near(oldFar, LyricVisualParams.FarMass), "far cloud: D3B-2 baked data (word = padding only) still reads as the legacy cloud");
+        var bad = new LyricLineVisual { trackIndex = 0, lineIndex = 0, farCloud = 2 }; var bad2 = new LyricLineVisual { trackIndex = 0, lineIndex = 0, farCloud = -.5f }; var bad3 = new LyricLineVisual { trackIndex = 0, lineIndex = 0, farCloud = float.NaN };
+        T.Ok(Rejects(bad) && Rejects(bad2) && Rejects(bad3) && Settings(new LyricLineVisual { trackIndex = 0, lineIndex = 0, farCloud = -1 }).Validate().Count == 0 && Settings(new LyricLineVisual { trackIndex = 0, lineIndex = 0, farCloud = 1 }).Validate().Count == 0, "far cloud: -1 (legacy) and 0..1 accepted, everything else rejected");
+        // dissolve: halo and sparkles follow the melting body and are exactly 0 at the end
+        var d = new LyricLineVisual { trackIndex = 0, lineIndex = 0, style = LyricGlyphStyle.Glow, glow = 1, haloWidth = .2f, sparkle = .5f, dissolve = 1 };
+        var gd = One(d, 1.6f); var gn = One(new LyricLineVisual { trackIndex = 0, lineIndex = 0, style = LyricGlyphStyle.Glow, glow = 1, haloWidth = .2f, sparkle = .5f }, 1.6f);
+        float t0 = gd.end - .5f, tm = gd.end + .8f, te = gd.end + 1.6f;
+        T.Ok(LyricGlowEval.DissolveFollow(gd, t0) == 1 && LyricGlowEval.DissolveFollow(gd, te) == 0 && LyricGlowEval.DissolveFollow(gn, tm) == 1, "dissolve sync: factor 1 while alive and without dissolve, 0 when gone");
+        bool monoF = true; float pf = 2; for (float tt = gd.end; tt <= te; tt += .02f) { float f = LyricGlowEval.DissolveFollow(gd, tt); if (f > pf + 1e-6f) monoF = false; pf = f; }
+        T.Ok(monoF, "dissolve sync: monotonic fall during the melt");
+        var ev = LyricGlowEval.Envelope(gd, tm); var en = LyricGlowEval.Envelope(gn, gn.end + .8f);
+        T.Ok(Near(ev.glow, en.glow * LyricGlowEval.DissolveFollow(gd, tm), 1e-3f) && ev.glow < en.glow * .5f + 1e-3f || ev.glow < en.glow, "dissolve sync: the halo is weaker than a plain exit once the body is half gone");
+        T.Ok(LyricGlowEval.Envelope(gd, te - .001f).glow < LyricGlowEval.Envelope(gd, tm).glow * .05f && LyricGlowEval.Envelope(gd, te).glow == 0 && LyricGlowEval.SparkleAmp(gd, te) == 0 && LyricGlowEval.SparkleAmp(gd, te + 9) == 0, "dissolve sync: halo and sparkle are gone with the body (no bubble left)");
+        T.Ok(LyricGlowEval.Envelope(gd, gd.start + 1.5f).glow == LyricGlowEval.Envelope(gn, gn.start + 1.5f).glow, "dissolve sync: no change while the glyph is alive; plain exits (no dissolve) are untouched");
+        float a1 = LyricGlowEval.Envelope(gd, tm).glow; LyricGlowEval.Envelope(gd, te); T.Ok(a1 == LyricGlowEval.Envelope(gd, tm).glow, "dissolve sync: deterministic in the song time");
+        // sparkle: gather near the strokes, outline-only lines keep them close
+        T.Ok(Near(LyricGlowEval.SparkleWeight(.8f, 1), .8f) && Near(LyricGlowEval.SparkleWeight(.8f, 0), .8f * LyricVisualParams.SparkleFarWeight) && LyricGlowEval.SparkleWeight(0, 1) == 0, "sparkle weight: full next to the strokes, reduced far away, 0 outside the region");
+        var giant = new LyricLineVisual { trackIndex = 0, lineIndex = 0, style = LyricGlyphStyle.Outline, outlineWidth = .012f, sparkle = .3f, sparkleReach = .8f };
+        var gg = Build(perf, Settings(giant)).glyphs[0];
+        T.Ok(gg.visual.sparkleReach <= LyricVisualParams.OutlineSparkleReach + 1e-6f && gg.pad <= LyricVisualParams.OutlineSparkleReach + 1e-6f, "sparkle: an Outline-only line keeps its sparkles within a short reach (giant background words)");
+        giant.style = LyricGlyphStyle.OutlineGlow; giant.glow = 1; giant.haloWidth = .1f;
+        T.Ok(Build(perf, Settings(giant)).glyphs[0].visual.sparkleReach == .8f, "sparkle: glow styles keep the requested reach");
+        // compat: legacy 12 / 18 / 20 widths, default entries
+        T.Ok(Dump(Build(perf, null)) == Dump(Build(perf, Settings(new LyricLineVisual { trackIndex = 0, lineIndex = 0 }))) && Build(perf, null).groups[0].TexelsPerGlyph == 12, "polish compat: default entries still byte-identical to the legacy output (12 wide)");
+        T.Ok(Build(perf, Settings(legacyLine)).groups[0].TexelsPerGlyph == 18 && Build(perf, Settings(d)).groups[0].TexelsPerGlyph == 20, "polish compat: 18 wide for glow, 20 wide for sparkle / dissolve / mist");
+        // shader text: constants and structure
+        string path = "../../packages/com.menoustore.lyricparticlelive/Shaders/GpuLyric.shader";
+        if (!File.Exists(path)) { T.Ok(false, "polish shader: file exists"); return; }
+        string sh = File.ReadAllText(path); var inv = System.Globalization.CultureInfo.InvariantCulture;
+        T.Ok(sh.Contains("HDR_KNEE = " + LyricVisualParams.HdrKnee.ToString("0", inv)) && sh.Contains("HDR_CAP = " + LyricVisualParams.HdrCap.ToString("0", inv)) && sh.Contains("WHITE_HDR = " + LyricVisualParams.WhiteHdr.ToString(".##", inv)) && sh.Contains("FLASH_CORE = " + LyricVisualParams.FlashCore.ToString(".##", inv))
+            && sh.Contains("SPARKLE_GAIN = " + LyricVisualParams.SparkleGain.ToString("0.0", inv)) && sh.Contains("SPARK_TINT = " + LyricVisualParams.SparkleTint.ToString(".##", inv)) && sh.Contains("SPARK_FAR = " + LyricVisualParams.SparkleFarWeight.ToString(".##", inv)) && sh.Contains("PROX_RADIUS = " + LyricVisualParams.ProximityRadius.ToString(".##", inv)) && sh.Contains("FAR_MASS = " + LyricVisualParams.FarMass.ToString(".##", inv)), "polish shader: constants equal LyricVisualParams");
+        T.Ok(sh.Contains("HDR_KNEE + room * (1 - exp(-(g - HDR_KNEE) / room))") && sh.Contains("1 + (gain - 1) * WHITE_HDR") && sh.Contains("g0.y + flash * FLASH_CORE"), "polish shader: HDR shoulder / white level / flash core = the CPU twins");
+        T.Ok(sh.Contains("pow(1 - dissolveT, 1.5)") && sh.Contains("glow.x *= follow") && sh.Contains("d0.x * glow.z * follow"), "polish shader: halo and sparkle follow the melting body");
+        T.Ok(sh.Contains("float pk = i.glow1.w - 1 + .005") && sh.Contains("farCode < 1 ? FAR_MASS : (farCode - 1) / 100") && sh.Contains("(pk - .005 - farCode) / .99"), "polish shader: far cloud code / padding decode = LyricGlowEval.UnpackPadFar");
+        T.Ok(sh.Contains("region * (SPARK_FAR + (1 - SPARK_FAR) * prox)") && sh.Contains("SPARKLE_GAIN") && sh.Contains("SPARK_TINT"), "polish shader: sparkle weight / gain / tint");
+        T.Ok(Math.Abs(LyricVisualParams.WhiteHdr) > 0 && sh.Count(ch => ch == '{') == sh.Count(ch => ch == '}'), "polish shader: balanced braces");
     }
 
     public static void Run()
@@ -692,5 +771,6 @@ static class VisualTests
         DustValidationTests();
         DustDemoTests();
         DustShaderTextTests();
+        BloomPolishTests();
     }
 }

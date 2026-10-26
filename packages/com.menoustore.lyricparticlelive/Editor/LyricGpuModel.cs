@@ -58,7 +58,8 @@ namespace LyricParticleLive
         // Texels 12..17 exist only when the data texture is TexelsPerGlyphVisual wide (D3B-1). Glyphs without a visual get the neutral defaults.
         // 12: glow, core, halo, haloWidth (em)
         // 13: coreWhite, fillOpacity, outlineWidth (em), style (0 normal, 1 glow, 2 outline, 3 outline + glow)
-        // 14: outlineColor.rgb (brightness applied), quad padding (em; the shader's sparkle region ends exactly at the quad)
+        // 14: outlineColor.rgb (brightness applied), padding + far cloud in one float: floor = far cloud code (0 = legacy 0.35, else 1 + round(far * 100)),
+        //     frac / 0.99 = quad padding in em (the shader's sparkle region ends exactly at the quad). LyricGlowEval.PackPadFar. D3B-2 data (w = padding) decodes as legacy.
         // 15: glowDelay, glowIn, glowEnd, glowOut         (seconds relative to the glyph's start / end, all resolved: no "auto" left)
         // 16: flash, flashSeconds, inkWidth, inkHeight     (ink = the glyph rectangle of the atlas, mesh units; the quad is larger by the halo padding)
         // 17: uvAxisX.xy (bottomRight - bottomLeft), uvAxisY.xy (topLeft - bottomLeft)   (atlas uv per unit of the glyph rectangle, to step around inside it)

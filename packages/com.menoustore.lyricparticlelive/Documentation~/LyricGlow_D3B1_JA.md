@@ -48,3 +48,14 @@ GPUリリックの文字へ「文字ごとの色・発光（Soft Halo + White Co
 
 ### 将来の余地（AI Director / フォント）
 雰囲気ごとの推奨フォントは今回は実装していません。設定は `LyricLineVisual` / `LyricTypographySettings` に分離されているため、将来「儚い / 神秘的 / 冷たい / 祈り / 力強い」→ フォント候補＋Glow・Sparkle・Dissolve の初期値、という対応表を別ファイルで足せます。
+
+## D3B-2.1 Bloom-first の整理
+パーティクルライブは主に **Bloomが有効なPCワールド**（基準: Threshold 1 / Intensity 1 / Soft Knee 0.5 / Diffusion 7）で行う前提です。広い光はBloomに任せ、Shaderは「HDRで光る文字本体＋控えめなNear Glow＋Sparkle」を担当します。
+
+- **HDR発光**: `core`（1より大きいとBloomが拾う）と `flash` が主役。`coreWhite` は白い芯だが、白に持っていくHDRエネルギーは一部（色チャンネルが全量を受け持つため、色付き文字が白飛びしにくい）。`flash` が芯に加わる量は0.6倍。HDR値は4まで素通し、それ以上は上限6へ向かう滑らかな肩（一律Clampではない）。
+- **Far Cloud**: 行ごとの `farCloud`（0〜1）で強さを指定。-1＝従来値(0.35)で、**既存の保存済み設定・既存の焼き込みデータは従来どおり**。メニュー・Dustデモから新規に作る行は 0（OFF）から始まります（`LyricVisualSettings.NewLine`）。手動で上げれば従来の雲も使えます。
+- **Mist**: 既定は0（OFF）。Dustデモでは弱め（0.25）。大きなフォグは後続のParticle Fusion側で扱います。
+- **Dissolve同期**: 溶けている間、HaloとSparkleは本体の残量に合わせて (1−進行)^1.5 で減衰し、退場完了で0（Haloだけが泡のように残らない）。溶け縁の短いHDR発光は維持。Dissolve無効時の退場は従来どおり。
+- **Sparkle**: 見た目は維持しつつ、星の強さを少し下げ（白飛び防止）、文字の近くに集まりやすくしました。Outlineのみの行（巨大背景文字）では `sparkleReach` を0.15emに制限します。
+- データ: 12 / 18 / 20 texelの幅は不変。texel 14.w に「Quad余白＋Far Cloud」を1つのfloatで格納（floor=Far Cloudコード、小数部/0.99=余白）。D3B-2の焼き込みデータは従来のFar Cloudとして読めます。
+- 未検証: Unity実描画。Bloom ON/OFFでの見た目、Sparkleの強さ、HDR値の最適な範囲はUnityで確認してください。

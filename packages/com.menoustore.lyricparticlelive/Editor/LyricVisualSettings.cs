@@ -19,6 +19,13 @@ namespace LyricParticleLive
             return null;
         }
 
+        // A fresh line made by the editor (menus): Bloom-first defaults - no far cloud, everything else neutral. A line deserialised from an older asset keeps
+        // its own values (the far cloud then stays at the legacy strength), so existing settings render as before.
+        public static LyricLineVisual NewLine(int trackIndex, int lineIndex)
+        {
+            return new LyricLineVisual { trackIndex = trackIndex, lineIndex = lineIndex, farCloud = LyricVisualParams.NewFarCloud };
+        }
+
         // Ranges and duplicates only (no performance needed). Existence of tracks / lines / characters is checked against the real data by the layout.
         public List<string> Validate()
         {

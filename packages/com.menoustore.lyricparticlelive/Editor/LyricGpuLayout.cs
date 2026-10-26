@@ -354,7 +354,7 @@ namespace LyricParticleLive
             {
                 v.glow, v.core, v.halo, v.haloWidth,
                 v.coreWhite, v.fillOpacity, v.outlineWidth, v.style,
-                v.outlineColor.r, v.outlineColor.g, v.outlineColor.b, g.pad,
+                v.outlineColor.r, v.outlineColor.g, v.outlineColor.b, LyricGlowEval.PackPadFar(g.pad, g.visual),
                 v.glowDelay, v.glowIn, v.glowEnd, v.glowOut,
                 v.flash, v.flashSeconds, g.meshW, g.meshH,
                 m.uvBottomRight.x - m.uvBottomLeft.x, m.uvBottomRight.y - m.uvBottomLeft.y, m.uvTopLeft.x - m.uvBottomLeft.x, m.uvTopLeft.y - m.uvBottomLeft.y
