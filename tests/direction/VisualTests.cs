@@ -887,6 +887,84 @@ static class VisualTests
         T.Ok(r.glyphs.Where(x => x.line >= 1 && x.line <= 4).All(x => x.visual.core >= 2 && Math.Max(x.visual.arriveBoost, Math.Max(x.visual.burstBoost, x.visual.exitBoost)) >= 4), "strong hdr: the HDR demo lines start at core >= 2 with boosts of 4 or more");
     }
 
+    // ---- D3B-3.2 HDR Aura / Rim (the shader block was verified in the local Unity; these are the CPU twin and source checks) ----
+    static void RimTests()
+    {
+        var v = new LyricGpuVisual { style = 1, glow = 1, haloWidth = .2f, core = 1 };
+        // energy
+        T.Ok(LyricGlowEval.RimIn(v, new LyricGlowState { glow = 1, coreGain = 1 }, 0) == 0, "rim: a plain glyph (core 1, no state energy) has no rim");
+        T.Ok(Near(LyricGlowEval.RimIn(v, new LyricGlowState { glow = 1, coreGain = 1, emit = 2 }, 0), 2 * LyricVisualParams.RimState), "rim: emitted state energy x RimState");
+        float g3 = LyricGlowEval.HdrGain(3);
+        T.Ok(Near(LyricGlowEval.RimIn(v, new LyricGlowState { glow = 1, coreGain = 3 }, 0), (g3 - 1) * LyricVisualParams.RimStatic) && Near(LyricGlowEval.RimIn(v, new LyricGlowState { glow = .5f, coreGain = 3 }, 0), (g3 - 1) * LyricVisualParams.RimStatic * .5f), "rim: the static part is (HDR core gain - 1) x RimStatic x glow strength (per-character core differences)");
+        T.Ok(LyricGlowEval.RimIn(v, new LyricGlowState { glow = 0, coreGain = 5 }, 0) == 0 && LyricGlowEval.RimIn(new LyricGpuVisual { glow = 1, haloWidth = 0, core = 5 }, new LyricGlowState { glow = 1, coreGain = 5 }, 0) == 0, "rim: no static rim without a halo (glow off / halo width 0)");
+        // dissolve fade: exactly 0 early, monotonic
+        var dv = new LyricGpuVisual { style = 1, glow = 1, haloWidth = .2f, dissolve = 1 };
+        var st = new LyricGlowState { glow = 1, coreGain = 1, emit = 2 };
+        float full = LyricGlowEval.RimIn(dv, st, 0); bool monoD = true; float prev = 9;
+        for (float d = 0; d <= 1.0001f; d += .02f) { float r = LyricGlowEval.RimIn(dv, st, d); if (r > prev + 1e-6f || r < 0) monoD = false; prev = r; }
+        T.Ok(Near(full, 2 * LyricVisualParams.RimState) && monoD && LyricGlowEval.RimIn(dv, st, 1f / LyricVisualParams.DissolveRimFade + .001f) == 0 && LyricGlowEval.RimIn(dv, st, 1) == 0 && LyricGlowEval.RimIn(v, st, .8f) == 2 * LyricVisualParams.RimState, "rim: a melting glyph loses the rim early ((1 - 2.2 dT)^2, zero from dT 0.455); without dissolve the progress is ignored");
+        // light
+        var c = new Color(.4f, .6f, 1, 1);
+        T.Ok(LyricGlowEval.RimLight(c, .005f, 1, 0).a == 0 && LyricGlowEval.RimLight(c, .005f, 1, 0).r == 0, "rim: below 0.01 nothing is drawn");
+        var soft = LyricGlowEval.RimLight(c, .5f, 1, 0);   // e = 0.5: aura only
+        T.Ok(soft.b > 0 && Near(soft.b, .5f * (1 + (1 - 1) * 0)) && soft.a > 0 && soft.a <= LyricVisualParams.HaloAlpha, "rim: weak energy gives the soft aura only (<= RimAura, visible without Bloom)");
+        var hot = LyricGlowEval.RimLight(c, 4, 1, 0);
+        T.Ok(hot.b > 1.5f && hot.r > c.r && hot.b > hot.r, "rim: strong energy adds a hot HDR edge above the aura, hue kept (RimWhite only tints)");
+        T.Ok(LyricGlowEval.RimLight(c, 4, 0, 0).a == 0 && LyricGlowEval.RimLight(c, 4, 0, 0).r == 0 && LyricGlowEval.RimLight(c, 4, 1, 1).r == 0 && LyricGlowEval.RimLight(c, 4, 1, 1).a == 0, "rim: nothing away from the strokes (no plate) and nothing over the strokes");
+        bool monoB = true, monoE = true; float pb = -1;
+        for (float b = 0; b <= 1.0001f; b += .05f) { float x = LyricGlowEval.RimLight(c, 3, b, 0).b; if (x < pb - 1e-6f) monoB = false; pb = x; }
+        float pe = -1; for (float e = 0; e <= 8; e += .25f) { float x = LyricGlowEval.RimLight(c, e, 1, 0).b; if (x < pe - 1e-6f) monoE = false; pe = x; }
+        T.Ok(monoB && monoE, "rim: brighter with more blur (closer to the strokes) and with more energy");
+        // composition: the old overload is unchanged, the rim adds on top, never into the holes of a melting glyph
+        var vis = new LyricGpuVisual { style = 1, glow = 1, haloWidth = .2f, dissolve = 1 };
+        var state = new LyricGlowState { glow = 1, coreGain = 1, emit = 3 };
+        var oldC = LyricGlowEval.Compose(vis, c, state, 0, 0, 0, 0); var newNo = LyricGlowEval.Compose(vis, c, state, 0, 0, 0, 0, 0, 0, 0);
+        T.Ok(oldC.r == newNo.r && oldC.a == newNo.a && oldC.b == newNo.b, "rim compose: without rim blur the result equals the D3B-3.1 composition");
+        var withRim = LyricGlowEval.Compose(vis, c, state, 0, 0, 0, 0, 0, .8f, 0);
+        T.Ok(withRim.b > oldC.b + .5f && withRim.a > oldC.a, "rim compose: the rim adds light next to the strokes");
+        var hole = LyricGlowEval.Compose(vis, c, state, 0, 0, 0, 0, 1, .8f, 0);   // dissolved out (cover 0) but the raw coverage is 1: a hole inside the glyph
+        T.Ok(hole.b <= oldC.b + 1e-6f && hole.a <= oldC.a + 1e-6f, "rim compose: the rim never fills the holes of a melting glyph (raw coverage excludes it)");
+        var late = LyricGlowEval.Compose(vis, c, state, 0, 0, 0, 0, 0, .8f, .6f);
+        T.Ok(late.b <= oldC.b + 1e-6f, "rim compose: late in the melt the rim is gone (no ghost outline)");
+        // per-character differences: Soft / Bright / Shine (HDR demo cores 2 / 3.5 / 6) differ clearly in the rim
+        var lv = new LyricGpuVisual { style = 1, glow = 1, haloWidth = .15f };
+        var vals = new[] { 2f, 3.5f, 6f }.Select(core => LyricGlowEval.RimLight(c, LyricGlowEval.RimIn(lv, new LyricGlowState { glow = 1, coreGain = core }, 0), 1, 0).b).ToArray();
+        T.Ok(vals[0] > 0 && vals[1] > vals[0] * 1.25f && vals[2] > vals[1] * 1.25f && vals[2] > vals[0] * 2, "rim: Soft / Bright / Shine give clearly different rim brightness (" + string.Join(" / ", vals.Select(x => x.ToString("0.00")).ToArray()) + ")");
+        // gathering / burst / scatter energy gives the rim a strong, short-lived value on the tiles as well (the rim is evaluated per pixel of every tile)
+        var g = One(Boost(0), 1.6f);
+        float peakArrive = 0, peakExit = 0;
+        for (float tt = g.start; tt <= g.start + g.enter; tt += .01f) peakArrive = Math.Max(peakArrive, LyricGlowEval.RimIn(g.visual, LyricGlowEval.Envelope(g, tt), 0));
+        for (float tt = g.end; tt <= g.end + g.scatterTime; tt += .01f) peakExit = Math.Max(peakExit, LyricGlowEval.RimIn(g.visual, LyricGlowEval.Envelope(g, tt), 0));
+        T.Ok(peakArrive > 3 && peakExit > 3 && LyricGlowEval.RimIn(g.visual, LyricGlowEval.Envelope(g, g.end + g.scatterTime), 0) < .01f, "rim: gathering and scattering give a strong rim that is gone (below the threshold) when the glyph is gone");
+        // padding: the rim has room in the quad
+        var perf = Perf(NewSong("Hi"));
+        var arriveOnly = new LyricLineVisual { trackIndex = 0, lineIndex = 0, style = LyricGlyphStyle.Glow, glow = 1, haloWidth = .05f, arriveBoost = 3 };
+        var ga = Build(perf, Settings(arriveOnly)).glyphs[0];
+        var noHalo = new LyricLineVisual { trackIndex = 0, lineIndex = 0, style = LyricGlyphStyle.Normal, exitBoost = 3 };
+        var gh = Build(perf, Settings(noHalo)).glyphs[0];
+        var plainGlow = Build(perf, Settings(Glow(0, 1))).glyphs[0];
+        var litCore = Glow(0, 1); litCore.core = 2; litCore.haloWidth = .05f; var gc = Build(perf, Settings(litCore)).glyphs[0];
+        T.Ok(Near(ga.pad, LyricVisualParams.RimWidth) && Near(gh.pad, LyricVisualParams.RimWidth) && Near(gc.pad, LyricVisualParams.RimWidth) && plainGlow.visual.RimPossible == false, "rim padding: a glyph that can show the rim gets at least RimWidth of quad (a narrow halo or no halo no longer cuts it square)");
+        var wide = Glow(0, 1); wide.haloWidth = .4f; wide.core = 3; var gw = Build(perf, Settings(wide)).glyphs[0];
+        T.Ok(Near(gw.pad, .4f) && Build(perf, null).glyphs[0].pad == 0, "rim padding: wider halos keep their own padding; legacy glyphs get none");
+        // compatibility impact of the static rim on the existing demos (documented, intentional)
+        LyricPerformance p1; LyricSong s1; LyricTypographySettings t1;
+        var glowDemo = LyricVisualDemoData.Create("Yu Gothic", out p1, out s1, out t1);
+        var rg = LyricGpuLayout.Build(LyricPerformanceExportPlan.Create(p1), new Fake(), new LyricGpuBuildOptions { visual = glowDemo, typography = t1 });
+        int rimLines = rg.glyphs.Where(x => x.visual.RimPossible).Select(x => x.line).Distinct().Count();
+        T.Ok(rg.glyphs.Where(x => x.line == 0).All(x => !x.visual.RimPossible) && rg.glyphs.Where(x => x.line == 1).All(x => x.visual.RimPossible) && rimLines >= 2, "rim compat: in the D3B-1 Glow demo the lit lines with core > 1 or a flash now show a static rim; plain / outline lines do not (" + rimLines + " of 8 scenes)");
+        // shader source: constants and arithmetic of the verified block
+        string path = "../../packages/com.menoustore.lyricparticlelive/Shaders/GpuLyric.shader";
+        if (!File.Exists(path)) { T.Ok(false, "rim shader: file exists"); return; }
+        string sh = File.ReadAllText(path); var inv = System.Globalization.CultureInfo.InvariantCulture;
+        T.Ok(sh.Contains("RIM_W = " + LyricVisualParams.RimWidth.ToString(".##", inv)) && sh.Contains("RIM_STATE = " + LyricVisualParams.RimState.ToString("0.0", inv)) && sh.Contains("RIM_STATIC = " + LyricVisualParams.RimStatic.ToString("0.0", inv)) && sh.Contains("RIM_AURA = " + LyricVisualParams.RimAura.ToString("0.0", inv)) && sh.Contains("RIM_WHITE = " + LyricVisualParams.RimWhite.ToString(".##", inv)), "rim shader: constants equal LyricVisualParams");
+        T.Ok(sh.Contains("i.dust2.w * RIM_STATE + (halo ? max(0, gain - 1) * RIM_STATIC * saturate(i.glow0.x) : 0)") && sh.Contains("rimIn *= pow(saturate(1 - dT * " + LyricVisualParams.DissolveRimFade.ToString("0.0", inv) + "), 2)") && sh.Contains("if (rimIn > .01)"), "rim shader: energy, dissolve fade and threshold = LyricGlowEval.RimIn");
+        T.Ok(sh.Contains("NearBlur(i, RIM_W)") && sh.Contains("smoothstep(0, .65, rb)") && sh.Contains("min(e, RIM_AURA) * sh") && sh.Contains("max(0, e - RIM_AURA) * pow(sh, 3)") && sh.Contains("rimLight = sh * (1 - coverRaw)") && sh.Contains("lerp(i.color.rgb, float3(1, 1, 1), RIM_WHITE) * ((aura + hot) * (1 - coverRaw))") && sh.Contains("lightA += rimLight * saturate(rimIn) * HALO_ALPHA"), "rim shader: aura / hot edge / occlusion = LyricGlowEval.RimLight");
+        T.Ok(sh.Contains("float coverRaw = cover;") && sh.IndexOf("float coverRaw = cover;") < sh.IndexOf("cover *= alive") && sh.Contains("max(fillCover * saturate(i.dust2.w), rimLight * saturate(rimIn))"), "rim shader: the raw coverage is taken before the dissolve threshold; the clip keeps the rim");
+        int interpolators = System.Text.RegularExpressions.Regex.Matches(sh.Substring(sh.IndexOf("struct v2f"), sh.IndexOf("UNITY_VERTEX_OUTPUT_STEREO") - sh.IndexOf("struct v2f")), "TEXCOORD\\d").Count;
+        T.Ok(interpolators == 10 && !sh.Contains("FarCloud(i, RIM") && sh.Count(ch => ch == '{') == sh.Count(ch => ch == '}'), "rim shader: still 10 interpolators, no far cloud, balanced braces");
+    }
+
     public static void Run()
     {
         CompatibilityTests();
@@ -912,5 +990,6 @@ static class VisualTests
         HdrDemoTests();
         BoostShaderTextTests();
         StrongHdrTests();
+        RimTests();
     }
 }

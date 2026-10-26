@@ -50,6 +50,11 @@ Shader "LyricParticleLive/GPU Lyric (PoC)"
             static const float SPARK_DENSITY = .45; // LyricVisualParams.SparkleDensity
             static const float MIST_FREQ = 3.2;    // LyricVisualParams.MistFreq
             static const float DISS_FREQ = 9;      // LyricVisualParams.DissolveFreq
+            static const float RIM_W = .12;        // LyricVisualParams.RimWidth (em): D3B-3.2 narrow HDR rim hugging the strokes
+            static const float RIM_STATE = 3.0;    // LyricVisualParams.RimState: x the emitted state energy (arrive / burst / exit / flash)
+            static const float RIM_STATIC = 1.2;   // LyricVisualParams.RimStatic: x (core gain - 1) while the glyph glows (per-character differences)
+            static const float RIM_AURA = 1.0;     // LyricVisualParams.RimAura: brightness of the soft aura (display level)
+            static const float RIM_WHITE = .25;     // LyricVisualParams.RimWhite
             #define NEAR_TAPS 20                   // LyricVisualParams.NearTaps
 
             struct appdata
@@ -395,6 +400,7 @@ Shader "LyricParticleLive/GPU Lyric (PoC)"
                 float farMass = farCode < 1 ? FAR_MASS : (farCode - 1) / 100;
                 float2 pe = (i.glyphPos.xy - .5) / i.glyphPos.zw;       // em from the glyph centre
                 float seed = i.outline.w;
+                float coverRaw = cover;   // coverage before a dissolve threshold: the D3B-3.2 rim must not fill the holes of a melting glyph
                 float dT = i.dust0.w, rim = 0;
                 if (i.dust1.x > 0 && dT > 0)
                 {
@@ -438,6 +444,23 @@ Shader "LyricParticleLive/GPU Lyric (PoC)"
                 float3 emitRgb = lerp(i.color.rgb, float3(1, 1, 1), EMIT_WHITE) * (HdrGain(i.dust2.w) * fillCover);
                 float3 light = body * fillA + i.color.rgb * haloA + emitRgb;
                 float lightA = fillA + haloA * HALO_ALPHA + fillCover * saturate(i.dust2.w) * HALO_ALPHA;
+                // D3B-3.2 narrow HDR rim: a band of RIM_W (em) that hugs the strokes (the existing near-field blur, area-uniform taps, no far cloud). It carries the emitted state energy
+                // (gathering / burst / scatter / flash) and the static core gain above 1, so Bloom gets AREA to work with (a bare thin stroke saturates to white and blooms very little).
+                float rimIn = i.dust2.w * RIM_STATE + (halo ? max(0, gain - 1) * RIM_STATIC * saturate(i.glow0.x) : 0);
+                if (i.dust1.x > 0) rimIn *= pow(saturate(1 - dT * 2.2), 2);   // a melting glyph: the rim is gone early (no ghost outline of the melted body)
+                float rimLight = 0;
+                if (rimIn > .01)
+                {
+                    float rb = NearBlur(i, RIM_W);
+                    // a soft aura (<= RIM_AURA, a coloured gradient that is visible without Bloom) plus a hot edge (the HDR excess, sharper) that feeds the Bloom
+                    float sh = smoothstep(0, .65, rb);
+                    float e = HdrGain(rimIn);
+                    float aura = min(e, RIM_AURA) * sh;
+                    float hot = max(0, e - RIM_AURA) * pow(sh, 3);
+                    rimLight = sh * (1 - coverRaw);
+                    light += lerp(i.color.rgb, float3(1, 1, 1), RIM_WHITE) * ((aura + hot) * (1 - coverRaw));
+                    lightA += rimLight * saturate(rimIn) * HALO_ALPHA;
+                }
                 // dissolve rim: the melting edge glows in the glyph colour
                 float rimA = rim * i.dust1.x * cover * i.color.a;
                 light += i.color.rgb * gain * rimA; lightA += rimA * HALO_ALPHA;
@@ -462,7 +485,7 @@ Shader "LyricParticleLive/GPU Lyric (PoC)"
                     sp *= 1 - fillCover * .5;   // keep the glyph readable: half as strong right on top of the body
                     light += lerp(i.color.rgb, float3(1, 1, 1), SPARK_TINT) * sp; lightA += sp * HALO_ALPHA;
                 }
-                clip(max(max(max(fillA, haloA), max(rimA, sp)), fillCover * saturate(i.dust2.w)) - .003);
+                clip(max(max(max(fillA, haloA), max(rimA, sp)), max(fillCover * saturate(i.dust2.w), rimLight * saturate(rimIn))) - .003);
                 return float4(light, saturate(lightA));
             }
             ENDCG

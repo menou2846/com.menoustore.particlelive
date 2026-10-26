@@ -116,7 +116,9 @@ namespace LyricParticleLive
         public bool UsesBoost { get { return arriveBoost > 0 || burstBoost > 0 || exitBoost > 0 || stateDust > 0; } }   // needs texel 20 (data texture 21 wide)
         public bool UsesDust { get { return HasSparkle || HasDissolve || mist > 0 || UsesBoost; } }      // needs texels 18..19 (data texture 20 wide)
         // Sparkles and the dissolve dust live in the padding too (sparkleReach); the halo needs haloWidth. Whichever is larger.
-        public float Pad { get { return Mathf.Max(NeedsHalo ? haloWidth : 0, HasSparkle || HasDissolve || stateDust > 0 ? sparkleReach : 0); } }
+        // D3B-3.2: the HDR rim reaches RimWidth beyond the strokes, so a glyph that can show it (state boosts, flash, or a lit core above 1 with a halo) needs at least that much quad.
+        public bool RimPossible { get { return arriveBoost > 0 || burstBoost > 0 || exitBoost > 0 || flash > 0 || (NeedsHalo && core > 1); } }
+        public float Pad { get { return Mathf.Max(Mathf.Max(NeedsHalo ? haloWidth : 0, HasSparkle || HasDissolve || stateDust > 0 ? sparkleReach : 0), RimPossible ? LyricVisualParams.RimWidth : 0); } }
     }
 
     public static class LyricVisualParams
@@ -130,6 +132,9 @@ namespace LyricParticleLive
         public const float FarCloudLegacy = -1, NewFarCloud = 0, WhiteHdr = .6f, FlashCore = .9f, HdrKnee = 6, HdrCap = 10, SparkleGain = 2.6f, SparkleTint = .55f, SparkleFarWeight = .25f, ProximityRadius = .05f;
         // D3B-3.1 (strong HDR): the state energy is emitted ADDITIVELY (it no longer fades with the glyph's alpha), tinted EmitWhite towards white; state dust has a minimum size.
         public const float EmitWhite = .35f, EmitFadeStart = .55f, StateDustMinSize = .035f;
+        // D3B-3.2: a narrow HDR rim hugging the strokes (existing near-field blur, area-uniform taps, no far cloud). A soft aura (<= RimAura, visible without Bloom) plus a hot edge (the HDR excess, feeds Bloom).
+        // Energy = emitted state energy x RimState + (core gain - 1) x RimStatic while the glyph glows. The shader uses the same values; the rim is dropped early while a glyph dissolves (DissolveRimFade).
+        public const float RimWidth = .12f, RimState = 3f, RimStatic = 1.2f, RimAura = 1f, RimWhite = .25f, DissolveRimFade = 2.2f;
         public const float BurstCharge = .3f, MaxBoost = 8;      // seconds of pre-burst charge; D3B-3 boost range
         public const float OutlineSparkleReach = .15f;      // an Outline-only line keeps its sparkles close to the strokes (giant background words)
         // D3B-2 (shader twins: SPARK_CELL, SPARK_DENSITY, MIST_FREQ, DISS_FREQ)
@@ -454,6 +459,37 @@ namespace LyricParticleLive
         // cover = glyph coverage (0 outside the glyph rect), near = NearBlur of the coverage, cloud = FarCloud, band = inner outline band (0 without outline).
         public static Color Compose(LyricGpuVisual v, Color glyphColor, LyricGlowState s, float cover, float near, float cloud, float band)
         {
+            return Compose(v, glyphColor, s, cover, near, cloud, band, cover, 0, 0);
+        }
+
+        // D3B-3.2 narrow HDR rim (CPU twin of the shader block after `lightA`). Input energy: the emitted state energy x RimState plus (core gain - 1) x RimStatic while the glyph
+        // glows (halo on); a melting glyph loses it early ((1 - 2.2 dT)^2). Zero below 0.01.
+        public static float RimIn(LyricGpuVisual v, LyricGlowState s, float dissolveT)
+        {
+            float gain = HdrGain(s.coreGain);
+            bool halo = s.glow > 0 && v.haloWidth > 0;
+            float rimIn = s.emit * LyricVisualParams.RimState + (halo ? Mathf.Max(0, gain - 1) * LyricVisualParams.RimStatic * Saturate(s.glow) : 0);
+            if (v.HasDissolve) { float f = Saturate(1 - dissolveT * LyricVisualParams.DissolveRimFade); rimIn *= f * f; }
+            return rimIn;
+        }
+
+        // Rim light of one pixel: rgb to add to the light, a = the occlusion added. rimBlur = NearBlur of the RAW coverage (before any dissolve threshold) with radius RimWidth,
+        // coverRaw = that raw coverage at the pixel (the rim is drawn only outside the strokes, and never fills the holes of a melting glyph).
+        public static Color RimLight(Color glyphColor, float rimIn, float rimBlur, float coverRaw)
+        {
+            if (!(rimIn > .01f)) return new Color(0, 0, 0, 0);
+            float sh = Smooth01(rimBlur / .65f);
+            float e = HdrGain(rimIn);
+            float aura = Mathf.Min(e, LyricVisualParams.RimAura) * sh;
+            float hot = Mathf.Max(0, e - LyricVisualParams.RimAura) * Mathf.Pow(sh, 3);
+            float rimLight = sh * (1 - coverRaw);
+            float k = (aura + hot) * (1 - coverRaw);
+            float w = LyricVisualParams.RimWhite;
+            return new Color((glyphColor.r + (1 - glyphColor.r) * w) * k, (glyphColor.g + (1 - glyphColor.g) * w) * k, (glyphColor.b + (1 - glyphColor.b) * w) * k, rimLight * Saturate(rimIn) * LyricVisualParams.HaloAlpha);
+        }
+
+        public static Color Compose(LyricGpuVisual v, Color glyphColor, LyricGlowState s, float cover, float near, float cloud, float band, float coverRaw, float rimBlur, float dissolveT)
+        {
             float alpha = glyphColor.a;
             bool outlined = v.NeedsOutline;
             float fillCover = outlined ? cover * Mathf.Lerp(v.fillOpacity, 1, band) : cover * v.fillOpacity;
@@ -465,7 +501,9 @@ namespace LyricParticleLive
             float fillA = fillCover * alpha;
             float haloA = v.NeedsHalo ? Mathf.Min(HaloMix(near, cloud, v.farCloud) * s.glow, 2) * (1 - fillCover) : 0;
             var rgb = body * fillA + new Vector3(glyphColor.r, glyphColor.g, glyphColor.b) * haloA + emitRgb;
-            return new Color(rgb.x, rgb.y, rgb.z, Saturate(fillA + haloA * LyricVisualParams.HaloAlpha + fillCover * Saturate(s.emit) * LyricVisualParams.HaloAlpha));
+            float lightA = fillA + haloA * LyricVisualParams.HaloAlpha + fillCover * Saturate(s.emit) * LyricVisualParams.HaloAlpha;
+            var rim = RimLight(glyphColor, RimIn(v, s, dissolveT), rimBlur, coverRaw);
+            return new Color(rgb.x + rim.r, rgb.y + rim.g, rgb.z + rim.b, Saturate(lightA + rim.a));
         }
     }
 
