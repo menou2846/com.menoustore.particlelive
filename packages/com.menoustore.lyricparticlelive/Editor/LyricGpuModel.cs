@@ -21,6 +21,7 @@ namespace LyricParticleLive
         public float rebuildAtFraction = -1;        // < 0 = off. Mid-life "scatter -> rebuild" burst position inside the line (GPU-only effect)
         public float rebuildSeconds = .8f;
         public LyricTypographySettings typography;  // D3A: free 3D placement of lines. null = the legacy layout, byte for byte
+        public LyricVisualSettings visual;          // D3B-1: colour / glow / outline per line and character. null = the legacy drawing, byte for byte
 
         public void Validate()
         {
@@ -35,6 +36,7 @@ namespace LyricParticleLive
     {
         public const string ShaderName = "LyricParticleLive/GPU Lyric (PoC)";
         public const int TexelsPerGlyph = 12;
+        public const int TexelsPerGlyphVisual = 18;      // D3B-1: a group with at least one glow / outline glyph carries texels 12..17 as well (the shader reads the width)
         public const int MaxGlyphsPerGroup = 16384;      // data texture height
         public const int MaxVerticesPerGroup = 2000000;
         public const float Pixels = 64;                  // LyricFontAtlas requests glyphs at 64px; metrics are in these pixels
@@ -52,6 +54,13 @@ namespace LyricParticleLive
         //  9: trackOffset.xyz, trackScale                 (LyricTrack.positionOffset / scale: world = offset + scale * songLocal)
         // 10: color.rgb (brightness applied, HDR), color.a
         // 11: rebuildStart, rebuildSeconds, 0, 0          (GPU-only mid-life scatter/rebuild burst)
+        // Texels 12..17 exist only when the data texture is TexelsPerGlyphVisual wide (D3B-1). Glyphs without a visual get the neutral defaults.
+        // 12: glow, core, halo, haloWidth (em)
+        // 13: coreWhite, fillOpacity, outlineWidth (em), style (0 normal, 1 glow, 2 outline, 3 outline + glow)
+        // 14: outlineColor.rgb (brightness applied), 0
+        // 15: glowDelay, glowIn, glowEnd, glowOut         (seconds relative to the glyph's start / end, all resolved: no "auto" left)
+        // 16: flash, flashSeconds, inkWidth, inkHeight     (ink = the glyph rectangle of the atlas, mesh units; the quad is larger by the halo padding)
+        // 17: uvAxisX.xy (bottomRight - bottomLeft), uvAxisY.xy (topLeft - bottomLeft)   (atlas uv per unit of the glyph rectangle, to step around inside it)
         public const int FlagAssemble = 1, FlagScatterWithExit = 2;
 
         // Entrance / path ids the GPU evaluation implements. Everything else falls back (fade / linear) and is reported as a warning.
@@ -78,7 +87,11 @@ namespace LyricParticleLive
         public Color color;
         public float rebuildStart, rebuildSeconds;
         public int div;
-        public float meshW, meshH;                        // glyph quad size in mesh units (em/64px)
+        public float meshW, meshH;                        // glyph ink size in mesh units (em/64px)
+        public LyricGpuVisual visual;                     // D3B-1: null = legacy drawing, no extra texels
+        public float pad;                                 // D3B-1: quad padding on every side (mesh units) so the halo is not cut at the glyph rectangle
+        public float QuadW { get { return meshW + 2 * pad; } }
+        public float QuadH { get { return meshH + 2 * pad; } }
         public LyricGpuGlyphMetrics metrics;
         public bool HasRebuild { get { return rebuildSeconds > 0; } }
     }

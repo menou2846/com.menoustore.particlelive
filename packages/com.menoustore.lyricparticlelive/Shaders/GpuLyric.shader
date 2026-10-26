@@ -4,6 +4,9 @@ Shader "LyricParticleLive/GPU Lyric (PoC)"
     // Per-glyph values live in _GlyphData (RGBAFloat, width 12, one row per glyph, see LyricGpuFormat) and the vertex only carries
     // the glyph id. vert() follows LyricGpuEval (C#) function by function, which in turn mirrors LyricTimelineBuilder.Evaluate
     // (motion / entrance / exit) and CharacterScatter.shader (tile scatter). Plain vertex + fragment, no compute / geometry shader.
+    // Phase D3B-1 (glow): when the data texture is LyricGpuFormat.TexelsPerGlyphVisual (18) wide, texels 12..17 carry per-glyph colour / glow / outline
+    // values. The glow is drawn by this shader itself (a soft halo sampled from the glyph's own alpha, inside a quad that is padded by the halo width),
+    // so it does not depend on the world's Bloom; HDR values (core / flash > 1) still feed a Bloom when there is one. A 12 wide texture = the legacy drawing.
     Properties
     {
         _MainTex ("Glyph atlas", 2D) = "white" {}
@@ -13,7 +16,7 @@ Shader "LyricParticleLive/GPU Lyric (PoC)"
     SubShader
     {
         Tags { "Queue"="Transparent" "RenderType"="Transparent" "IgnoreProjector"="True" }
-        Cull Off ZWrite Off Blend SrcAlpha OneMinusSrcAlpha
+        Cull Off ZWrite Off Blend One OneMinusSrcAlpha   // premultiplied: rgb already x alpha (same result as SrcAlpha for the body), the halo may add light (rgb > a)
         Pass
         {
             CGPROGRAM
@@ -28,6 +31,8 @@ Shader "LyricParticleLive/GPU Lyric (PoC)"
             float4 _GlyphData_TexelSize;   // x = 1/width, y = 1/height (filled in by Unity)
             float _SongTime;
 
+            static const float HALO_ALPHA = .25;   // LyricVisualParams.HaloAlpha
+
             struct appdata
             {
                 float4 vertex : POSITION;      // mesh units around the glyph centre
@@ -41,12 +46,34 @@ Shader "LyricParticleLive/GPU Lyric (PoC)"
                 float4 pos : SV_POSITION;
                 float2 uv : TEXCOORD0;
                 float4 color : TEXCOORD1;      // rgb = HDR colour, a = alpha incl. fade
+                float4 glyphPos : TEXCOORD2;      // xy = position inside the glyph rectangle (0..1, outside = halo padding), zw = 1 / ink size (1 / em)
+                float4 glow0 : TEXCOORD3;      // x = halo strength (glow envelope), y = halo width (em), z = core gain (HDR), w = white core
+                float4 glow1 : TEXCOORD4;      // x = fill opacity, y = outline width (em), z = style (0 normal, 1 glow, 2 outline, 3 both), w = 1 when the glow data exists
+                float4 outline : TEXCOORD5;    // rgb = outline colour
+                float4 axes : TEXCOORD6;       // atlas uv per unit of the glyph rectangle: xy = along x, zw = along y
                 UNITY_VERTEX_OUTPUT_STEREO
             };
 
             float4 Texel(float id, float slot)
             {
                 return tex2Dlod(_GlyphData, float4((slot + .5) * _GlyphData_TexelSize.x, (id + .5) * _GlyphData_TexelSize.y, 0, 0));
+            }
+
+            // Texels 12..17 (D3B-1). Named differently from Texel() on purpose: the legacy slots 0..11 stay the only ones read through Texel().
+            float4 VisData(float id, float slot)
+            {
+                return tex2Dlod(_GlyphData, float4((slot + .5) * _GlyphData_TexelSize.x, (id + .5) * _GlyphData_TexelSize.y, 0, 0));
+            }
+
+            // LyricGlowEval.Envelope: glow strength (x), core gain (y) at the pose time. Deterministic in (glyph, _SongTime).
+            float2 GlowEnvelope(float time, float age, float intro, float gStart, float gEnd, float gEnter, float gScatterTime, float4 g0, float4 g3, float4 g4, float alphaBase)
+            {
+                float fin = saturate((time - (gStart + g3.x)) / max(g3.y, 1e-4));
+                float fout = 1 - saturate((time - (gEnd + g3.z)) / max(g3.w, 1e-4));
+                float fa = saturate((age - gEnter) / max(g4.y, 1e-4));
+                float flash = g4.x * intro * (1 - fa) * (1 - fa);
+                float live = _SongTime < gEnd + gScatterTime ? 1 : 0;
+                return float2((g0.x * fin * fout + flash) * g0.z * live * alphaBase, g0.y + flash);
             }
 
             // LyricGpuEval.Direction
@@ -155,13 +182,24 @@ Shader "LyricParticleLive/GPU Lyric (PoC)"
                 // GPU-only mid-life "scatter -> rebuild" burst: pieces fly out and come back, the glyph stays visible.
                 float burst = t11.y > 0 ? sin(3.141592653589793 * saturate((time - t11.x) / t11.y)) : 0;
 
+                // ---- glow (D3B-1): only when the data texture carries texels 12..17 ----
+                float4 g0 = float4(0, 1, 1, 0), g1 = float4(0, 1, 0, 0), g2 = float4(1, 1, 1, 0), g3 = float4(0, 0, 0, 0), g4 = float4(0, .4, 1, 1), g5 = float4(0, 0, 0, 0);
+                bool wide = _GlyphData_TexelSize.z > 12.5;
+                if (wide)
+                {
+                    g0 = VisData(id, 12); g1 = VisData(id, 13); g2 = VisData(id, 14); g3 = VisData(id, 15); g4 = VisData(id, 16); g5 = VisData(id, 17);
+                }
+                float2 glow = float2(0, 1);   // x = halo strength, y = core gain
+                if (wide) glow = GlowEnvelope(time, age, intro, gStart, gEnd, enter, gScatterTime, g0, g3, g4, t10.a);
+
                 // ---- fade (fragment alpha of CharacterScatter: coverage * colour.a * opacity * (1 - scatter)) ----
                 float alpha = opacity * (1 - saturate(scatter)) * t10.a;
-                if (_SongTime < 0 || !(alpha > .0001))
+                if (_SongTime < 0 || !(alpha > .0001 || glow.x > .0001))
                 {
                     // not visible: move every vertex outside the clip volume so no fragment work is done
                     o.pos = float4(2, 2, 2, 1);
                     o.uv = v.uv; o.color = float4(0, 0, 0, 0);
+                    o.glyphPos = float4(0, 0, 1, 1); o.glow0 = float4(0, 0, 1, 0); o.glow1 = float4(1, 0, 0, 0); o.outline = float4(0, 0, 0, 0); o.axes = float4(0, 0, 0, 0);
                     return o;
                 }
 
@@ -180,15 +218,82 @@ Shader "LyricParticleLive/GPU Lyric (PoC)"
                 o.pos = UnityObjectToClipPos(float4(q, 1));
                 o.uv = v.uv;
                 o.color = float4(t10.rgb, alpha);
+                // g4.zw = ink size (em). The raw mesh vertex (before the tile scatter) gives the position inside the glyph rectangle.
+                o.glyphPos = float4(v.vertex.xy / max(g4.zw, 1e-4) + .5, 1 / max(g4.zw, 1e-4));
+                o.glow0 = float4(glow.x, g0.w, glow.y, g1.x);
+                o.glow1 = float4(g1.y, g1.z, g1.w, wide ? 1 : 0);
+                o.outline = float4(g2.xyz, 0);
+                o.axes = float4(g5.xy, g5.zw);
                 return o;
             }
+
+            // One tap of the glyph coverage at `d` (em) around this pixel. Zero outside the glyph rectangle, and the uv is clamped to it,
+            // so neither the padding nor a neighbouring glyph of the atlas is ever sampled into the glow.
+            float GlyphA(v2f i, float2 d, float lod)
+            {
+                float2 q = i.glyphPos.xy + d * i.glyphPos.zw;
+                float2 qc = saturate(q);
+                float inside = step(0, q.x) * step(q.x, 1) * step(0, q.y) * step(q.y, 1);
+                float2 u = i.uv + i.axes.xy * (qc.x - i.glyphPos.x) + i.axes.zw * (qc.y - i.glyphPos.y);
+                return inside * tex2Dlod(_MainTex, float4(u, 0, lod)).a;
+            }
+
+            float Ring(v2f i, float r, int n, float rot, float lod)
+            {
+                float sum = 0;
+                for (int k = 0; k < n; k++)
+                {
+                    float a = rot + k * (6.283185307179586 / n);
+                    sum += GlyphA(i, float2(cos(a), sin(a)) * r, lod);
+                }
+                return sum / n;
+            }
+
+            // LyricGlowEval.HaloShape
+            float HaloShape(float blur) { float t = saturate(blur / .5); return t * t * (3 - 2 * t); }
 
             float4 frag(v2f i) : SV_Target
             {
                 UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(i);
-                float a = tex2D(_MainTex, i.uv).a * i.color.a;
-                clip(a - .003);
-                return float4(i.color.rgb, a);
+                if (i.glow1.w < .5)
+                {
+                    // legacy drawing (data texture without texels 12..17)
+                    float a = tex2D(_MainTex, i.uv).a * i.color.a;
+                    clip(a - .003);
+                    return float4(i.color.rgb * a, a);
+                }
+
+                // ---- LyricGlowEval.Compose ----
+                float cover = GlyphA(i, float2(0, 0), 0);
+                float haloWidth = i.glow0.y;
+                bool halo = i.glow0.x > 0 && haloWidth > 0;
+                bool outlined = i.glow1.z > 1.5 && i.glow1.y > 0;
+                float blur = 0, band = 0;
+                if (halo)
+                {
+                    // 3 rings reaching exactly haloWidth (the quad is padded by that much): centre, near, middle, far
+                    blur = .22 * cover + .30 * Ring(i, haloWidth * .28, 6, 0, 0) + .28 * Ring(i, haloWidth * .6, 10, .31, 1) + .20 * Ring(i, haloWidth, 14, .12, 1.5);
+                }
+                if (outlined)
+                {
+                    // inner band: where a point `outlineWidth` away (any direction) is outside the glyph. Drawn inside the edge, so the glyph never grows.
+                    float er = 1;
+                    for (int k = 0; k < 8; k++)
+                    {
+                        float a = k * .7853981633974483;
+                        er = min(er, GlyphA(i, float2(cos(a), sin(a)) * i.glow1.y, 0));
+                        er = min(er, GlyphA(i, float2(cos(a + .39269908), sin(a + .39269908)) * i.glow1.y * .5, 0));
+                    }
+                    band = cover * (1 - er);
+                }
+                float fillCover = outlined ? cover * lerp(i.glow1.x, 1, band) : cover * i.glow1.x;
+                float gain = i.glow0.z;
+                float3 body = lerp(i.color.rgb * gain, gain.xxx, i.glow0.w);
+                if (outlined) body = lerp(body, i.outline.rgb * gain, band);
+                float fillA = fillCover * i.color.a;
+                float haloA = halo ? min(HaloShape(blur) * i.glow0.x, 2) * (1 - fillCover) : 0;
+                clip(max(fillA, haloA) - .003);
+                return float4(body * fillA + i.color.rgb * haloA, saturate(fillA + haloA * HALO_ALPHA));
             }
             ENDCG
         }

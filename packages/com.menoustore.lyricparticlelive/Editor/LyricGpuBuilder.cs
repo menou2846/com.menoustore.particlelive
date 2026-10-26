@@ -102,7 +102,7 @@ namespace LyricParticleLive
                     mesh.bounds = bounds;
                     build.meshes.Add(mesh);
 
-                    var data = new Texture2D(LyricGpuFormat.TexelsPerGlyph, group.glyphs.Count, TextureFormat.RGBAFloat, false, true)
+                    var data = new Texture2D(group.TexelsPerGlyph, group.glyphs.Count, TextureFormat.RGBAFloat, false, true)
                     { name = group.name + "_GlyphData", filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
                     data.SetPixelData(group.texels, 0);
                     data.Apply(false, false);

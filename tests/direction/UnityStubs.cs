@@ -84,6 +84,7 @@ namespace UnityEngine
         public static Vector3 operator *(float f, Vector3 a) { return new Vector3(a.x * f, a.y * f, a.z * f); }
         public static Vector3 operator -(Vector3 a, Vector3 b) { return new Vector3(a.x - b.x, a.y - b.y, a.z - b.z); }
         public static Vector3 zero { get { return new Vector3(0, 0, 0); } }
+        public static Vector3 Lerp(Vector3 a, Vector3 b, float t) { t = Mathf.Clamp01(t); return new Vector3(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t); }   // D3B-1
         public float this[int i] { get { return i == 0 ? x : i == 1 ? y : z; } }
     }
     // Real quaternion algebra (Unity's Euler = Y * X * Z), deliberately independent of LyricGpuEval.RotateEuler's matrix form.
@@ -117,5 +118,6 @@ namespace UnityEngine
     public struct Color
     {
         public float r, g, b, a; public Color(float r, float g, float b, float a = 1) { this.r = r; this.g = g; this.b = b; this.a = a; }
+        public static Color white { get { return new Color(1, 1, 1, 1); } }   // D3B-1
     }
 }

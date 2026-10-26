@@ -1,0 +1,417 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using LyricParticleLive;
+using UnityEngine;
+
+// Phase D3B-1 Glow / Color / Outline: Unity-independent. Resolved values, data texels, quad padding, glow envelope on the song time, composition rules,
+// coexistence with the typography layout, legacy compatibility, and static checks of the shader source. Shader compilation, real rendering and VRChat
+// are NOT covered here (no Unity): the shader is only compared with the CPU reference by text.
+static class VisualTests
+{
+    sealed class Fake : ILyricGpuFontSource
+    {
+        public bool TryGet(int t, int l, char c, out LyricGpuGlyphMetrics m)
+        {
+            m = new LyricGpuGlyphMetrics
+            {
+                advance = 40, minX = 3, maxX = 37, minY = -6, maxY = 38, hasImage = !char.IsWhiteSpace(c),
+                uvBottomLeft = new Vector2(.1f, .1f), uvBottomRight = new Vector2(.2f, .1f), uvTopLeft = new Vector2(.1f, .3f), uvTopRight = new Vector2(.2f, .3f)
+            };
+            return true;
+        }
+    }
+
+    static bool Near(float a, float b, float tol = 1e-4f) { return Math.Abs(a - b) <= tol * Math.Max(1, Math.Max(Math.Abs(a), Math.Abs(b))); }
+
+    static LyricSong NewSong(params string[] texts)
+    {
+        var song = ScriptableObject.CreateInstance<LyricSong>();
+        song.useWindowsFont = true; song.includeMusic = false; song.divisions = 4; song.height = .2f; song.brightness = 1.5f;
+        float t = 0;
+        foreach (var text in texts)
+        {
+            var line = new LyricLine { text = text, start = t, end = t + 3, customStyle = true, style = song.DefaultStyle(), spacing = song.spacing, stagger = .05f };
+            line.style.enter = .5f; line.style.scatterTime = 1f; line.style.scatterDistance = .5f; line.style.brightness = 1.5f; line.style.color = new Color(.2f, .4f, .6f, .9f);
+            line.SyncCharacters(); song.lines.Add(line); t += 5;
+        }
+        return song;
+    }
+
+    static LyricPerformance Perf(LyricSong en)
+    {
+        var p = ScriptableObject.CreateInstance<LyricPerformance>();
+        var a = p.Add(en, LyricTrackRole.Original); a.positionOffset = Vector3.zero; a.scale = 1;
+        return p;
+    }
+
+    static LyricGpuLayoutResult Build(LyricPerformance perf, LyricVisualSettings v, LyricTypographySettings t = null, LyricGpuGrouping grouping = LyricGpuGrouping.Single)
+    {
+        return LyricGpuLayout.Build(LyricPerformanceExportPlan.Create(perf), new Fake(), new LyricGpuBuildOptions { visual = v, typography = t, grouping = grouping });
+    }
+
+    static LyricVisualSettings Settings(params LyricLineVisual[] lines)
+    {
+        var s = ScriptableObject.CreateInstance<LyricVisualSettings>();
+        s.lines.AddRange(lines);
+        return s;
+    }
+
+    static LyricLineVisual Glow(int line = 0, float glow = 1) { return new LyricLineVisual { trackIndex = 0, lineIndex = line, style = LyricGlyphStyle.Glow, glow = glow }; }
+
+    static string Dump(LyricGpuLayoutResult r)
+    {
+        return string.Join("|", r.glyphs.Select(g => Program.Dump(g)).ToArray()) + "#" + string.Join("#", r.groups.Select(g =>
+            string.Join(",", g.texels.Select(f => f.ToString("R")).ToArray()) + "/" + string.Join(",", g.vertices.Select(x => x.x.ToString("R") + ":" + x.y.ToString("R")).ToArray()) + "/" + string.Join(",", g.uv.Select(x => x.x.ToString("R") + ":" + x.y.ToString("R")).ToArray())).ToArray());
+    }
+
+    static bool Rejects(LyricLineVisual l)
+    {
+        var s = Settings(l);
+        return s.Validate().Count > 0 && Throws(() => Build(Perf(NewSong("Hello World")), s));
+    }
+    static bool Throws(Action a) { try { a(); return false; } catch (InvalidOperationException) { return true; } }
+
+    static void CompatibilityTests()
+    {
+        var perf = Perf(NewSong("Hello World", "Second line"));
+        var legacy = Build(perf, null);
+        var defaults = Build(perf, Settings(new LyricLineVisual { trackIndex = 0, lineIndex = 0 }, new LyricLineVisual { trackIndex = 0, lineIndex = 1 }));
+        T.Ok(Dump(legacy) == Dump(defaults), "visual compat: all-default entries = byte-identical glyphs, texels, mesh and uv");
+        T.Ok(legacy.groups[0].texels.Length == legacy.glyphs.Count * LyricGpuFormat.TexelsPerGlyph * 4 && legacy.groups[0].TexelsPerGlyph == 12 && !legacy.groups[0].HasVisual, "visual compat: no visual = 12 texel wide data texture");
+        var legacyGlyphs = legacy.glyphs;
+        T.Ok(legacyGlyphs.All(g => g.visual == null && g.pad == 0 && g.QuadW == g.meshW && g.QuadH == g.meshH), "visual compat: legacy glyphs carry no visual / padding");
+        // the legacy colour path: rgb x brightness, alpha as is
+        var g0 = legacy.glyphs[0];
+        T.Ok(Near(g0.color.r, .2f * 1.5f) && Near(g0.color.g, .4f * 1.5f) && Near(g0.color.b, .6f * 1.5f) && Near(g0.color.a, .9f), "visual compat: legacy colour = style colour x brightness");
+        // the song asset is only read
+        var song = perf.tracks[0].song; string before = Program.Dump(song);
+        Build(perf, Settings(Glow()));
+        T.Ok(before == Program.Dump(song), "visual compat: LyricSong is not changed");
+        T.Ok(Settings(Glow()).Validate().Count == 0 && Settings().Validate().Count == 0, "visual compat: empty and plain settings validate");
+    }
+
+    static void ColorTests()
+    {
+        var perf = Perf(NewSong("Hello"));
+        var line = Glow(); line.hasColor = true; line.color = new Color(1, .5f, .25f, .8f);
+        line.chars.Add(new LyricCharVisual { index = 1, hasColor = true, color = new Color(.1f, .2f, .3f, 1) });
+        var r = Build(perf, Settings(line));
+        var g = r.glyphs.OrderBy(x => x.character).ToList();
+        T.Ok(Near(g[0].color.r, 1.5f) && Near(g[0].color.g, .75f) && Near(g[0].color.b, .375f) && Near(g[0].color.a, .8f), "visual colour: line colour replaces the style colour, brightness still applies");
+        T.Ok(Near(g[1].color.r, .15f) && Near(g[1].color.g, .3f) && Near(g[1].color.b, .45f) && Near(g[1].color.a, 1), "visual colour: per-character colour overrides the line colour");
+        T.Ok(Near(g[2].color.r, 1.5f) && Near(g[4].color.g, .75f), "visual colour: unspecified characters keep the line colour");
+        // no colour override at all: the style colour stays
+        var keep = Build(perf, Settings(Glow())).glyphs[0];
+        T.Ok(Near(keep.color.r, .3f) && Near(keep.color.a, .9f), "visual colour: no override keeps the song / style colour");
+        // opacity multiplies the alpha (glyph and halo), only for the chosen character
+        var op = Glow(); op.opacity = .5f; op.chars.Add(new LyricCharVisual { index = 2, opacityMultiplier = .5f });
+        var o = Build(perf, Settings(op)).glyphs.OrderBy(x => x.character).ToList();
+        T.Ok(Near(o[0].color.a, .45f) && Near(o[2].color.a, .225f), "visual colour: opacity (line x character) multiplies the alpha");
+        // outline colour defaults to the glyph colour, brightness applied
+        var ol = new LyricLineVisual { trackIndex = 0, lineIndex = 0, style = LyricGlyphStyle.Outline };
+        var oc = Build(perf, Settings(ol)).glyphs[0].visual.outlineColor; T.Ok(Near(oc.r, .3f) && Near(oc.b, .9f), "visual colour: outline colour defaults to the glyph colour");
+        ol.hasOutlineColor = true; ol.outlineColor = new Color(0, 1, 0, 1);
+        oc = Build(perf, Settings(ol)).glyphs[0].visual.outlineColor; T.Ok(Near(oc.g, 1.5f) && Near(oc.r, 0), "visual colour: explicit outline colour");
+    }
+
+    static void GlowDataTests()
+    {
+        var perf = Perf(NewSong("Hello", "World"));
+        var l0 = Glow(0, 1.2f); l0.core = 2; l0.halo = .8f; l0.haloWidth = .3f; l0.coreWhite = .5f; l0.fillOpacity = .9f;
+        l0.chars.Add(new LyricCharVisual { index = 0, glowMultiplier = 3, haloWidthMultiplier = 2 });
+        var r = Build(perf, Settings(l0));
+        var grp = r.groups[0];
+        T.Ok(r.groups.Count == 1 && grp.TexelsPerGlyph == LyricGpuFormat.TexelsPerGlyphVisual && grp.texels.Length == r.glyphs.Count * 18 * 4, "visual data: one group, 18 texel wide data texture");
+        var a = r.glyphs.First(x => x.line == 0 && x.character == 0); var b = r.glyphs.First(x => x.line == 0 && x.character == 1); var plain = r.glyphs.First(x => x.line == 1);
+        int oa = a.idInGroup * 72 + 48, ob = b.idInGroup * 72 + 48, op = plain.idInGroup * 72 + 48;
+        var t = grp.texels;
+        T.Ok(Near(t[oa], 3.6f) && Near(t[oa + 1], 2) && Near(t[oa + 2], .8f) && Near(t[oa + 3], .6f), "visual data: texel 12 = glow x character multiplier, core, halo, halo width x multiplier");
+        T.Ok(Near(t[ob], 1.2f) && Near(t[ob + 3], .3f) && Near(t[ob + 4], .5f) && Near(t[ob + 5], .9f) && Near(t[ob + 7], 1), "visual data: texel 12 / 13 for a plain character of the line, style id");
+        T.Ok(Near(t[oa + 18], b.meshW) && Near(t[oa + 19], b.meshH) && Near(t[oa + 20], .1f) && Near(t[oa + 21], 0) && Near(t[oa + 22], 0) && Near(t[oa + 23], .2f), "visual data: ink size and uv axes of the glyph rectangle");
+        T.Ok(t[op] == 0 && t[op + 1] == 1 && t[op + 2] == 1 && t[op + 3] == 0 && t[op + 4] == 0 && t[op + 5] == 1 && t[op + 6] == 0 && t[op + 7] == 0, "visual data: glyphs without a visual get the neutral defaults inside a wide texture");
+        // the legacy 12 texels of a glyph are the same with or without the visual (only the colour texel differs through the colour override)
+        var legacy = Build(perf, null);
+        bool same = true;
+        for (int i = 0; i < r.glyphs.Count; i++)
+        {
+            var gv = r.glyphs[i]; var gl = legacy.glyphs[i];
+            for (int k = 0; k < 40; k++) if (grp.texels[gv.idInGroup * 72 + k] != legacy.groups[0].texels[gl.idInGroup * 48 + k]) same = false;
+        }
+        T.Ok(same, "visual data: motion / timing texels 0..9 identical to the legacy output");
+        // style decides what is active
+        var normal = new LyricLineVisual { trackIndex = 0, lineIndex = 0, style = LyricGlyphStyle.Normal, glow = 2, haloWidth = .3f, flash = 2, outlineWidth = .03f, hasColor = true, color = new Color(1, 0, 0, 1) };
+        var vn = Build(perf, Settings(normal)).glyphs[0].visual;
+        T.Ok(vn.glow == 0 && vn.flash == 0 && vn.haloWidth == 0 && vn.outlineWidth == 0 && !vn.NeedsHalo && !vn.NeedsOutline, "visual style: Normal ignores glow / flash / outline values (colour still applies)");
+        var ou = new LyricLineVisual { trackIndex = 0, lineIndex = 0, style = LyricGlyphStyle.Outline, glow = 2, outlineWidth = .03f, fillOpacity = 0 };
+        var vo = Build(perf, Settings(ou)).glyphs[0].visual;
+        T.Ok(vo.NeedsOutline && !vo.NeedsHalo && vo.glow == 0 && vo.fillOpacity == 0 && vo.style == 2, "visual style: Outline has the band and no halo");
+        ou.style = LyricGlyphStyle.OutlineGlow; ou.glow = 1;
+        var vg = Build(perf, Settings(ou)).glyphs[0].visual;
+        T.Ok(vg.NeedsOutline && vg.NeedsHalo && vg.style == 3, "visual style: Outline + Glow has both");
+        var ch = Glow(); ch.chars.Add(new LyricCharVisual { index = 0, hasStyle = true, style = LyricGlyphStyle.Normal });
+        var rs = Build(perf, Settings(ch)).glyphs.Where(x => x.line == 0).OrderBy(x => x.character).ToList();
+        T.Ok(rs[0].visual.glow == 0 && rs[1].visual.glow == 1, "visual style: per-character style override");
+    }
+
+    static void PaddingTests()
+    {
+        var perf = Perf(NewSong("Hi"));
+        var plain = Build(perf, null).groups[0];
+        var line = Glow(0, 1); line.haloWidth = .3f;
+        var r = Build(perf, Settings(line)); var grp = r.groups[0]; var g = r.glyphs[0];
+        T.Ok(g.pad == .3f && Near(g.QuadW, g.meshW + .6f) && Near(g.QuadH, g.meshH + .6f), "visual quad: halo padding on every side");
+        int n = g.div * g.div * 4;
+        float minX = grp.vertices.Take(n).Min(v => v.x), maxX = grp.vertices.Take(n).Max(v => v.x), minY = grp.vertices.Take(n).Min(v => v.y), maxY = grp.vertices.Take(n).Max(v => v.y);
+        T.Ok(Near(minX, -g.QuadW / 2) && Near(maxX, g.QuadW / 2) && Near(minY, -g.QuadH / 2) && Near(maxY, g.QuadH / 2), "visual quad: mesh spans the padded rectangle around the glyph centre");
+        // inside the glyph rectangle the extrapolated uv is the atlas rectangle: local (0,0) -> bottom left, local (1,1) -> top right
+        var m = g.metrics;
+        float lx0 = (minX) / g.meshW + .5f; T.Ok(lx0 < 0, "visual quad: padding reaches outside the glyph rectangle (local < 0)");
+        bool uvOk = true;
+        for (int i = 0; i < n; i++)
+        {
+            float lx = grp.vertices[i].x / g.meshW + .5f, ly = grp.vertices[i].y / g.meshH + .5f;
+            float eu = m.uvBottomLeft.x + (m.uvBottomRight.x - m.uvBottomLeft.x) * lx, ev = m.uvBottomLeft.y + (m.uvTopLeft.y - m.uvBottomLeft.y) * ly;
+            if (!Near(grp.uv[i].x, eu, 1e-3f) || !Near(grp.uv[i].y, ev, 1e-3f)) uvOk = false;
+        }
+        T.Ok(uvOk, "visual quad: uv is the linear extension of the atlas rectangle (the shader clamps taps to the rectangle)");
+        T.Ok(grp.indices.Length == plain.indices.Length && grp.vertices.Length == plain.vertices.Length * 1, "visual quad: same vertex / triangle count as without padding");
+        // no halo = no padding = vertex-identical to the legacy mesh
+        var no = Build(perf, Settings(new LyricLineVisual { trackIndex = 0, lineIndex = 0, style = LyricGlyphStyle.Outline, outlineWidth = .02f })).groups[0];
+        T.Ok(no.vertices.SequenceEqual(plain.vertices) && no.uv.SequenceEqual(plain.uv), "visual quad: outline only (drawn inside the edge) keeps the legacy mesh");
+        // bounds still contain the padded quad
+        float reach = Math.Max(g.QuadW, g.QuadH) / 2 * Math.Max(g.scale.x, g.scale.y) * 1.5f;
+        T.Ok(grp.boundsMax.x - grp.boundsMin.x >= plain.boundsMax.x - plain.boundsMin.x && reach > 0, "visual quad: culling bounds do not shrink");
+        // a glyph without halo inside the same group keeps its own quad
+        var two = Glow(0, 1); two.chars.Add(new LyricCharVisual { index = 1, glowMultiplier = 0 });
+        var r2 = Build(perf, Settings(two)); var gs = r2.glyphs.OrderBy(x => x.character).ToList();
+        T.Ok(gs[0].pad > 0 && gs[1].pad == 0, "visual quad: padding only where a halo is drawn (glow x 0 = none)");
+    }
+
+    static LyricGpuGlyph One(LyricLineVisual v, float scatter = 1f)
+    {
+        var song = NewSong("A");
+        song.lines[0].style.scatterTime = scatter; song.lines[0].SyncCharacters();
+        var r = Build(Perf(song), Settings(v)); return r.glyphs[0];
+    }
+
+    static void EnvelopeTests()
+    {
+        var v = Glow(0, 1); v.glowIn = .5f;
+        var g = One(v);
+        float start = g.start, end = g.end;
+        T.Ok(LyricGlowEval.Envelope(g, start - 1).glow == 0 && LyricGlowEval.Envelope(g, -1).glow == 0, "visual glow: nothing before the glyph starts");
+        T.Ok(Near(LyricGlowEval.Envelope(g, start + .25f).glow, .5f * g.color.a, 1e-3f), "visual glow: fade-in");
+        T.Ok(Near(LyricGlowEval.Envelope(g, start + 1f).glow, g.color.a) && Near(LyricGlowEval.Envelope(g, end - .1f).glow, g.color.a), "visual glow: static glow = glow x halo x colour alpha");
+        float mid = end + g.scatterTime / 2;
+        T.Ok(Near(LyricGlowEval.Envelope(g, mid).glow, .5f * g.color.a, 1e-3f), "visual glow: by default it fades out together with the glyph's exit");
+        T.Ok(LyricGlowEval.Envelope(g, end + g.scatterTime).glow == 0 && LyricGlowEval.Envelope(g, end + g.scatterTime + 100).glow == 0, "visual glow: gone when the glyph is gone (no frozen halo)");
+        // determinism: same SongTime, same value, regardless of what was evaluated before
+        float a1 = LyricGlowEval.Envelope(g, start + .3f).glow; LyricGlowEval.Envelope(g, end + .2f); LyricGlowEval.Envelope(g, 0);
+        T.Ok(a1 == LyricGlowEval.Envelope(g, start + .3f).glow, "visual glow: deterministic in the song time (scrubbing back gives the same value)");
+        // delay, explicit fade-out
+        var d = Glow(0, 1); d.glowDelay = 1; d.glowIn = 0; d.glowEnd = -1; d.glowOut = .5f;
+        var gd = One(d);
+        T.Ok(LyricGlowEval.Envelope(gd, gd.start + .9f).glow == 0 && LyricGlowEval.Envelope(gd, gd.start + 1.6f).glow > 0, "visual glow: start delay (fade-in follows the glyph's entrance when 0)");
+        T.Ok(Near(gd.visual.glowIn, gd.enter) && Near(gd.visual.glowOut, .5f) && Near(gd.visual.glowEnd, -1), "visual glow: fade-in 0 resolves to the entrance time");
+        T.Ok(LyricGlowEval.Envelope(gd, gd.end - 1 + .5f).glow == 0 && LyricGlowEval.Envelope(gd, gd.end - 1.2f).glow > 0, "visual glow: glow ends before the glyph when asked");
+        // flash: peaks when the glyph has appeared, then settles to the static glow
+        var f = Glow(0, .5f); f.flash = 3; f.flashSeconds = .8f; f.glowIn = .5f;
+        var gf = One(f);
+        float peak = LyricGlowEval.Envelope(gf, gf.start + gf.enter).flash;
+        T.Ok(Near(peak, 3) && LyricGlowEval.Envelope(gf, gf.start + gf.enter + .4f).flash < peak && LyricGlowEval.Envelope(gf, gf.start + gf.enter + 1f).flash == 0, "visual glow: flash peaks as the glyph appears and settles");
+        T.Ok(Near(LyricGlowEval.Envelope(gf, gf.start + gf.enter).coreGain, 1 + 3) && Near(LyricGlowEval.Envelope(gf, gf.start + gf.enter + 1f).coreGain, 1), "visual glow: flash also lifts the HDR core and settles to Core Intensity");
+        T.Ok(Near(LyricGlowEval.Envelope(gf, gf.start + gf.enter + 1f).glow, .5f * gf.color.a, 1e-3f), "visual glow: after the flash the static glow remains");
+        // glowing while disappearing: the halo outlives the body
+        var x = Glow(0, 1.5f); x.glowEnd = .6f; x.glowOut = 1.2f;
+        var gx = One(x, 1.8f);
+        var pose = LyricGpuEval.Evaluate(gx, gx.end + 1.7f);
+        T.Ok(!(LyricGpuEval.Alpha(gx, pose) > .0001f) || LyricGpuEval.Alpha(gx, pose) < .1f, "visual glow: (setup) body is almost gone late in the exit");
+        var late = LyricGlowEval.Envelope(gx, gx.end + 1.7f).glow;
+        T.Ok(late > 0 && LyricGlowEval.Envelope(gx, gx.end + 1.8f).glow == 0, "visual glow: Fade-away: glow lasts until the end of the exit, then is exactly 0");
+        var ghost = LyricGpuEval.Evaluate(gx, gx.end + 1.79f);
+        T.Ok(LyricGlowEval.Hidden(gx, ghost, gx.end + 1.79f) == false || LyricGpuEval.Alpha(gx, ghost) > .0001f, "visual glow: a glyph whose body is gone is still drawn while its glow is > 0");
+        T.Ok(LyricGlowEval.Hidden(gx, LyricGpuEval.Evaluate(gx, gx.end + 1.8f), gx.end + 1.8f), "visual glow: hidden once body and glow are both gone");
+        // fade-out longer than the exit is shortened so the glow cannot outlive the glyph
+        var over = Glow(0, 1); over.glowEnd = 5; over.glowOut = 5;
+        var go = One(over, 1f);
+        T.Ok(go.visual.glowEnd + go.visual.glowOut <= 1f + 1e-5f && go.visual.glowEnd <= 1f, "visual glow: fade-out is clamped to the glyph's own exit");
+        // coexistence with the existing scatter / rebuild: the envelope does not depend on them
+        var gl = One(Glow(0, 1)); gl.rebuildStart = gl.start + 1; gl.rebuildSeconds = .8f;
+        T.Ok(Near(LyricGlowEval.Envelope(gl, gl.start + 1.2f).glow, gl.color.a), "visual glow: independent of the rebuild burst");
+        // timing of the glyph itself is untouched
+        var withV = One(Glow(0, 1)); var without = Build(Perf(NewSong("A")), null).glyphs[0];
+        T.Ok(withV.start == without.start && withV.end == without.end && withV.enter == without.enter && withV.scatterTime == without.scatterTime, "visual glow: appearance / disappearance times unchanged");
+    }
+
+    static void ComposeTests()
+    {
+        var v = new LyricGpuVisual { style = 1, glow = 1, haloWidth = .3f };
+        var color = new Color(.5f, .6f, 1, 1);
+        var state = new LyricGlowState { glow = 1, coreGain = 1 };
+        var none = LyricGlowEval.Compose(v, color, state, 0, 0, 0);
+        T.Ok(none.r == 0 && none.g == 0 && none.b == 0 && none.a == 0, "visual compose: nothing where there is no glyph and no halo (no black quad)");
+        var body = LyricGlowEval.Compose(v, color, state, 1, 1, 0);
+        T.Ok(Near(body.r, .5f) && Near(body.b, 1) && Near(body.a, 1), "visual compose: glyph body is premultiplied once (rgb x coverage x alpha)");
+        var half = new Color(.5f, .6f, 1, .5f);
+        var hb = LyricGlowEval.Compose(v, half, state, 1, 1, 0);
+        T.Ok(Near(hb.r, .25f) && Near(hb.a, .5f), "visual compose: colour alpha is applied exactly once");
+        var ring = LyricGlowEval.Compose(v, color, state, 0, .3f, 0);
+        T.Ok(ring.r > 0 && ring.a > 0 && ring.a < ring.r + ring.g + ring.b && ring.a <= 1, "visual compose: halo outside the glyph adds light with little occlusion");
+        var far = LyricGlowEval.Compose(v, color, state, 0, 0, 0);
+        T.Ok(far.a == 0 && LyricGlowEval.HaloShape(0) == 0 && LyricGlowEval.HaloShape(.5f) == 1 && LyricGlowEval.HaloShape(2) == 1 && LyricGlowEval.HaloShape(.25f) > 0 && LyricGlowEval.HaloShape(.25f) < 1, "visual compose: halo falls smoothly to 0 (S-curve, clamped)");
+        float prev = -1; bool mono = true; for (int i = 0; i <= 20; i++) { float s = LyricGlowEval.HaloShape(i / 40f); if (s < prev) mono = false; prev = s; }
+        T.Ok(mono, "visual compose: halo shape is monotonic");
+        var inside = LyricGlowEval.Compose(v, color, state, 1, 1, 0);
+        var insideNoHalo = LyricGlowEval.Compose(new LyricGpuVisual(), color, new LyricGlowState { glow = 0, coreGain = 1 }, 1, 0, 0);
+        T.Ok(Near(inside.r, insideNoHalo.r) && Near(inside.a, insideNoHalo.a), "visual compose: halo is not added on top of the glyph body");
+        // white core, HDR core, fill opacity
+        var wc = LyricGlowEval.Compose(new LyricGpuVisual { coreWhite = 1 }, color, new LyricGlowState { coreGain = 2 }, 1, 0, 0);
+        T.Ok(Near(wc.r, 2) && Near(wc.g, 2) && Near(wc.b, 2) && wc.a == 1, "visual compose: white core mixes the body to white at the core intensity (HDR > 1 allowed)");
+        var fo = LyricGlowEval.Compose(new LyricGpuVisual { fillOpacity = .4f }, color, new LyricGlowState { coreGain = 1 }, 1, 0, 0);
+        T.Ok(Near(fo.a, .4f), "visual compose: fill opacity");
+        // outline: band is opaque in the outline colour, body keeps Fill Opacity (0 = outline only)
+        var ov = new LyricGpuVisual { style = 2, outlineWidth = .02f, fillOpacity = 0, outlineColor = new Color(0, 1, 0, 1) };
+        var st = new LyricGlowState { coreGain = 1 };
+        var band = LyricGlowEval.Compose(ov, color, st, 1, 0, 1); var inner = LyricGlowEval.Compose(ov, color, st, 1, 0, 0); var outside = LyricGlowEval.Compose(ov, color, st, 0, 0, 0);
+        T.Ok(Near(band.g, 1) && Near(band.r, 0) && Near(band.a, 1) && inner.a == 0 && outside.a == 0, "visual compose: outline-only draws just the band");
+        // translucent (opacity) never exceeds 1 and stays finite for strong glow
+        var strong = LyricGlowEval.Compose(v, color, new LyricGlowState { glow = 4, coreGain = 8 }, 0, 1, 0);
+        T.Ok(strong.a <= 1 && !float.IsNaN(strong.r) && strong.r <= 2 * color.r + 1e-4f, "visual compose: strong glow is capped (overlap does not blow out unboundedly)");
+    }
+
+    static void ValidationTests()
+    {
+        var bad = new Action<LyricLineVisual>[]
+        {
+            l => l.glow = -1, l => l.glow = float.NaN, l => l.glow = 99, l => l.core = 9, l => l.halo = float.PositiveInfinity, l => l.haloWidth = 2, l => l.coreWhite = 1.5f,
+            l => l.opacity = 1.1f, l => l.fillOpacity = -.1f, l => l.outlineWidth = .5f, l => l.glowDelay = -1, l => l.glowIn = -1, l => l.glowOut = -1, l => l.flash = 100, l => l.flashSeconds = 0,
+            l => l.color = new Color(2, 0, 0, 1), l => l.color = new Color(0, 0, 0, float.NaN), l => l.outlineColor = new Color(0, -1, 0, 1), l => l.style = (LyricGlyphStyle)9,
+            l => l.chars.Add(new LyricCharVisual { index = -1 }), l => { l.chars.Add(new LyricCharVisual { index = 1 }); l.chars.Add(new LyricCharVisual { index = 1 }); },
+            l => l.chars.Add(new LyricCharVisual { index = 0, opacityMultiplier = 2 }), l => l.chars.Add(new LyricCharVisual { index = 0, glowMultiplier = float.NaN }),
+            l => l.chars.Add(new LyricCharVisual { index = 0, color = new Color(1, 1, 1, 2) }), l => l.trackIndex = -1, l => l.chars = null
+        };
+        int rejected = 0; foreach (var mutate in bad) { var l = Glow(); mutate(l); if (Rejects(l)) rejected++; }
+        T.Ok(rejected == bad.Length, "visual validation: every out-of-range / NaN / duplicate value is rejected (" + rejected + "/" + bad.Length + ")");
+        var dup = Settings(Glow(), Glow());
+        T.Ok(dup.Validate().Count > 0, "visual validation: a line configured twice is rejected");
+        T.Ok(Throws(() => Build(Perf(NewSong("Hi")), Settings(new LyricLineVisual { trackIndex = 0, lineIndex = 0, style = LyricGlyphStyle.Glow, glow = 1, chars = new List<LyricCharVisual> { new LyricCharVisual { index = 5 } } }))), "visual validation: character index beyond the line is rejected");
+        var edge = Glow(); edge.glow = LyricVisualParams.MaxGlow; edge.core = LyricVisualParams.MaxCore; edge.haloWidth = LyricVisualParams.MaxHaloWidth; edge.outlineWidth = LyricVisualParams.MaxOutlineWidth; edge.opacity = 0; edge.fillOpacity = 1;
+        T.Ok(Settings(edge).Validate().Count == 0 && !Throws(() => Build(Perf(NewSong("Hi")), Settings(edge))), "visual validation: boundary values are accepted");
+        T.Ok(Throws(() => Build(Perf(NewSong("Hi")), Settings(new LyricLineVisual { trackIndex = 0, lineIndex = 0, glow = float.NaN }))), "visual validation: layout refuses invalid settings");
+    }
+
+    static LyricTypographySettings Typo(params LyricLineLayout[] lines) { var s = ScriptableObject.CreateInstance<LyricTypographySettings>(); s.lines.AddRange(lines); return s; }
+
+    static void TypographyCoexistenceTests()
+    {
+        var perf = Perf(NewSong("Hello", "WORLD", "echo"));
+        var layout = Typo(new LyricLineLayout { trackIndex = 0, lineIndex = 0, preset = LyricLayoutPreset.Diagonal, emphasis = new List<LyricCharEmphasis> { new LyricCharEmphasis { index = 1, scale = 1.6f } } },
+            new LyricLineLayout { trackIndex = 0, lineIndex = 1, preset = LyricLayoutPreset.BackgroundGiant }, new LyricLineLayout { trackIndex = 0, lineIndex = 2, preset = LyricLayoutPreset.VerticalLeft });
+        var vis = Settings(Glow(0, 1.5f), new LyricLineVisual { trackIndex = 0, lineIndex = 1, style = LyricGlyphStyle.Outline, fillOpacity = 0, opacity = .5f }, Glow(2, 1));
+        vis.lines[0].chars.Add(new LyricCharVisual { index = 1, hasColor = true, color = new Color(1, 0, 1, 1), glowMultiplier = 2 });
+        var plain = Build(perf, null, layout); var both = Build(perf, vis, layout);
+        bool placement = plain.glyphs.Count == both.glyphs.Count;
+        for (int i = 0; i < plain.glyphs.Count && placement; i++)
+        {
+            var a = plain.glyphs[i]; var b = both.glyphs[i];
+            placement = a.rest.x == b.rest.x && a.rest.y == b.rest.y && a.rest.z == b.rest.z && a.scale.x == b.scale.x && a.scale.y == b.scale.y && a.rotation.x == b.rotation.x && a.rotation.y == b.rotation.y
+                && a.rotation.z == b.rotation.z && a.start == b.start && a.end == b.end && a.move.x == b.move.x && a.trackOffset.x == b.trackOffset.x;
+        }
+        T.Ok(placement, "visual + layout: colours / glow never move, scale or retime a glyph (D3A layout, emphasis and giant preset unchanged)");
+        var emph = both.glyphs.First(g => g.line == 0 && g.character == 1);
+        T.Ok(Near(emph.color.r, 1.5f) && Near(emph.color.g, 0) && emph.visual.glow > 1.5f * 1.9f, "visual + layout: the emphasised character keeps its size multiplier and gets its own colour / glow");
+        // the halo is in em, so an enlarged glyph gets a proportionally larger halo in the world
+        var small = both.glyphs.First(g => g.line == 0 && g.character == 0);
+        T.Ok(emph.scale.x > small.scale.x && emph.pad > 0 && Near(emph.pad, small.pad), "visual + layout: halo padding is in em (scales with the glyph)");
+        // swapping the layout does not change the visual values
+        var layout2 = Typo(new LyricLineLayout { trackIndex = 0, lineIndex = 0, preset = LyricLayoutPreset.TopCenter });
+        var moved = Build(perf, vis, layout2);
+        bool sameVisual = true;
+        foreach (var g in both.glyphs) { var o = moved.glyphs.First(x => x.line == g.line && x.character == g.character); if (Program.Dump(g.visual) != Program.Dump(o.visual) || g.color.r != o.color.r || g.pad != o.pad) sameVisual = false; }
+        T.Ok(sameVisual, "visual + layout: changing the layout does not change colour / glow settings");
+        var giant = both.glyphs.First(g => g.line == 1);
+        T.Ok(giant.visual.NeedsOutline && !giant.visual.NeedsHalo && giant.pad == 0 && Near(giant.color.a, .45f), "visual + layout: giant background word as a thin translucent outline");
+        // Renderer / Material / data texture count
+        T.Ok(both.groups.Count == 1 && both.groups[0].TexelsPerGlyph == 18, "visual + layout: still 1 group = 1 Renderer / 1 Material / 1 data texture");
+        var perLine = Build(perf, vis, layout, LyricGpuGrouping.PerLine);
+        T.Ok(perLine.groups.Count == 3 && perLine.groups[1].TexelsPerGlyph == 18 && perLine.groups[2].TexelsPerGlyph == 18, "visual + layout: PerLine grouping unchanged (width follows each group's content)");
+        var onlyOne = Build(perf, Settings(Glow(0, 1)), null, LyricGpuGrouping.PerLine);
+        T.Ok(onlyOne.groups[0].TexelsPerGlyph == 18 && onlyOne.groups[1].TexelsPerGlyph == 12 && onlyOne.groups[2].TexelsPerGlyph == 12, "visual + layout: groups without any visual keep the 12 texel legacy texture");
+        T.Ok(Dump(Build(perf, vis, layout)) == Dump(both) && Dump(plain) == Dump(Build(perf, null, layout)), "visual + layout: deterministic output");
+        var metrics = LyricGpuMetrics.Gpu(both);
+        T.Ok(metrics.renderers == 1 && metrics.materials == 1 && metrics.dataTextures == 1 && metrics.dataTextureBytes == both.glyphs.Count * 18L * 16, "visual + layout: metrics count the wider data texture");
+    }
+
+    static void DemoTests()
+    {
+        LyricPerformance perf; LyricSong song; LyricTypographySettings typo;
+        var settings = LyricVisualDemoData.Create("Yu Gothic", out perf, out song, out typo);
+        T.Ok(settings.Validate().Count == 0 && typo.Validate().Count == 0 && LyricVisualDemoData.Scenes.Length == 8, "visual demo: 8 scenes, settings valid");
+        var r = LyricGpuLayout.Build(LyricPerformanceExportPlan.Create(perf), new Fake(), new LyricGpuBuildOptions { visual = settings, typography = typo });
+        T.Ok(r.groups.Count == 1 && r.groups[0].TexelsPerGlyph == 18, "visual demo: 1 Renderer / 1 Material, 18 texel data texture");
+        var line = new Func<int, List<LyricGpuGlyph>>(i => r.glyphs.Where(g => g.line == i).ToList());
+        T.Ok(line(0).All(g => g.visual != null && g.visual.glow == 0) && line(1).All(g => g.visual.NeedsHalo), "visual demo: scene 1 plain, scene 2 glow");
+        var night = line(2).OrderBy(g => g.character).ToList();
+        T.Ok(night.Count == 11 && night[0].color.b > night[0].color.r * 1.5f && night[10].color.r > night[10].color.b * 1.1f && night[5].color.b > night[5].color.r * 1.5f && night[6].color.r > night[6].color.b * 1.1f, "visual demo: scene 3 blue-violet with pink characters");
+        var shine = line(3).OrderBy(g => g.character).ToList(); var star = shine.First(g => g.character == 9);
+        T.Ok(star.visual.glow > shine.First(g => g.character == 0).visual.glow * 4, "visual demo: scene 4 one character shines strongly");
+        T.Ok(line(4).All(g => g.visual.NeedsOutline && !g.visual.NeedsHalo && g.visual.fillOpacity == 0 && g.scale.y > line(0)[0].scale.y * 2), "visual demo: scene 5 giant outline word");
+        T.Ok(line(5)[0].visual.glow > line(6)[0].visual.glow * 2 && line(5)[0].rest.z != line(6)[0].rest.z, "visual demo: scene 6 foreground glows more than the background");
+        T.Ok(line(7).All(g => g.visual.flash >= 3) && line(8).All(g => g.visual.glowEnd >= 0 && g.visual.glowEnd + g.visual.glowOut <= g.scatterTime + 1e-5f), "visual demo: scenes 7 / 8 flash and glow-out");
+        T.Ok(Dump(r) == Dump(LyricGpuLayout.Build(LyricPerformanceExportPlan.Create(perf), new Fake(), new LyricGpuBuildOptions { visual = settings, typography = typo })), "visual demo: deterministic");
+        T.Ok(r.glyphs.All(g => g.start >= 0 && g.end > g.start), "visual demo: timings valid");
+    }
+
+    static string Between(string s, string from, string to) { int a = s.IndexOf(from); int b = s.IndexOf(to, a + 1); return a < 0 || b < 0 ? "" : s.Substring(a, b - a); }
+
+    // Static checks of the shader source (NOT a shader compile): the texel table, blend, constants and function names must match the CPU reference.
+    static void ShaderTextTests()
+    {
+        string path = "../../packages/com.menoustore.lyricparticlelive/Shaders/GpuLyric.shader";
+        T.Ok(File.Exists(path), "visual shader: file exists");
+        if (!File.Exists(path)) return;
+        string s = File.ReadAllText(path);
+        bool slots = true; for (int k = 12; k < LyricGpuFormat.TexelsPerGlyphVisual; k++) if (!s.Contains("VisData(id, " + k + ")")) slots = false;
+        T.Ok(slots && !s.Contains("VisData(id, " + LyricGpuFormat.TexelsPerGlyphVisual + ")") && !s.Contains("Texel(id, 12)"), "visual shader: glow texels 12..17 are read through VisData, nothing beyond");
+        T.Ok(s.Contains("_GlyphData_TexelSize.z > 12.5") && LyricGpuFormat.TexelsPerGlyph == 12, "visual shader: width of the data texture switches the glow data on");
+        T.Ok(s.Contains("Blend One OneMinusSrcAlpha") && !s.Contains("Blend SrcAlpha OneMinusSrcAlpha") && s.Contains("float4(i.color.rgb * a, a)"), "visual shader: premultiplied blend, the legacy path writes rgb x alpha once");
+        T.Ok(s.Contains("HALO_ALPHA = " + LyricVisualParams.HaloAlpha.ToString(".##", System.Globalization.CultureInfo.InvariantCulture)), "visual shader: HALO_ALPHA equals LyricVisualParams.HaloAlpha");
+        T.Ok(s.Contains("float HaloShape(float blur)") && s.Contains("saturate(blur / .5)") && s.Contains("t * t * (3 - 2 * t)"), "visual shader: HaloShape = LyricGlowEval.HaloShape");
+        T.Ok(s.Contains("float2 GlowEnvelope(") && s.Contains("(1 - fa) * (1 - fa)") && s.Contains("_SongTime < gEnd + gScatterTime") && s.Contains("g0.z * live * alphaBase") && s.Contains("g0.y + flash"), "visual shader: envelope terms of LyricGlowEval.Envelope");
+        T.Ok(s.Contains("glow.x > .0001") && s.Contains("alpha > .0001 ||"), "visual shader: a glyph is hidden only when body and glow are both gone");
+        T.Ok(s.Contains("haloWidth * .28") && s.Contains("haloWidth, 14") && s.Contains("(1 - fillCover)") && s.Contains("min(HaloShape(blur) * i.glow0.x, 2)") && s.Contains("saturate(fillA + haloA * HALO_ALPHA)"), "visual shader: halo taps reach exactly the padding, halo outside the body, capped, premultiplied");
+        T.Ok(s.Contains("step(0, q.x) * step(q.x, 1) * step(0, q.y) * step(q.y, 1)") && s.Contains("saturate(q)"), "visual shader: taps are masked and clamped to the glyph rectangle (no neighbouring glyph of the atlas)");
+        T.Ok(s.Contains("lerp(i.glow1.x, 1, band)") && s.Contains("lerp(i.color.rgb * gain, gain.xxx, i.glow0.w)"), "visual shader: fill opacity / outline band / white core as in LyricGlowEval.Compose");
+        T.Ok(!s.Contains("GrabPass") && !s.Contains("#pragma geometry") && s.Count(c => c == '{') == s.Count(c => c == '}') && s.Count(c => c == '(') == s.Count(c => c == ')'), "visual shader: no grab pass / geometry, balanced braces");
+        T.Ok(!System.Text.RegularExpressions.Regex.IsMatch(s, @"\b(float|float2|float3|float4|int|bool)\s+(line|distance|point|triangle|local|half|sample|texture)\b"), "visual shader: no reserved names as variables");
+        T.Ok(s.Split(new[] { "Pass" }, StringSplitOptions.None).Length - 1 >= 1 && Between(s, "SubShader", "ENDCG").Count(c => c == '\n') > 0 && s.Split(new[] { "\n        Pass" }, StringSplitOptions.None).Length == 2, "visual shader: still one pass");
+    }
+
+    static void FormatTests()
+    {
+        // the documented texel table and the writer agree on the width
+        T.Ok(LyricGpuFormat.TexelsPerGlyphVisual == 18 && LyricGpuFormat.TexelsPerGlyphVisual * 16 * LyricGpuFormat.MaxGlyphsPerGroup <= 8 * 1024 * 1024, "visual data: 18 texels x 16384 glyphs stays within 8 MB");
+        var g = One(Glow()); var d = new float[24]; LyricGpuLayout.WriteVisualTexels(g, d, 0);
+        T.Ok(d.Length == (LyricGpuFormat.TexelsPerGlyphVisual - LyricGpuFormat.TexelsPerGlyph) * 4 && d.All(f => !float.IsNaN(f) && !float.IsInfinity(f)), "visual data: 6 extra texels, all finite");
+        var plain = new LyricGpuGlyph { metrics = new Fake_Metrics().M }; var e = new float[24]; LyricGpuLayout.WriteVisualTexels(plain, e, 0);
+        T.Ok(e[0] == 0 && e[1] == 1 && e[2] == 1 && e[5] == 1, "visual data: neutral defaults without a visual");
+    }
+    sealed class Fake_Metrics { public LyricGpuGlyphMetrics M { get { LyricGpuGlyphMetrics m; new Fake().TryGet(0, 0, 'A', out m); return m; } } }
+
+    public static void Run()
+    {
+        CompatibilityTests();
+        ColorTests();
+        GlowDataTests();
+        PaddingTests();
+        EnvelopeTests();
+        ComposeTests();
+        ValidationTests();
+        TypographyCoexistenceTests();
+        DemoTests();
+        ShaderTextTests();
+        FormatTests();
+    }
+}

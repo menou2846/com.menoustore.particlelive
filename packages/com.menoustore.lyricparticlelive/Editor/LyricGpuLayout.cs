@@ -33,6 +33,8 @@ namespace LyricParticleLive
         public Vector3[] seeds;             // tile scatter direction (same System.Random scheme as the legacy MakeMesh)
         public int[] indices;
         public float[] texels;              // glyphs * TexelsPerGlyph * 4 floats (RGBA per texel)
+        public bool HasVisual { get { foreach (var g in glyphs) if (g.visual != null) return true; return false; } }
+        public int TexelsPerGlyph { get { return HasVisual ? LyricGpuFormat.TexelsPerGlyphVisual : LyricGpuFormat.TexelsPerGlyph; } }   // data texture width
         public Vector3 boundsMin, boundsMax;
         public int VertexCount { get { return vertices == null ? 0 : vertices.Length; } }
         public int TriangleCount { get { return indices == null ? 0 : indices.Length / 3; } }
@@ -58,6 +60,7 @@ namespace LyricParticleLive
             var result = new LyricGpuLayoutResult { duration = plan.duration, trackCount = plan.tracks.Count };
             var warned = new HashSet<string>();
             var typography = LyricTypographyContext.Create(plan, options.typography);   // null = no free layout: the legacy path below runs untouched
+            var visual = LyricVisualContext.Create(options.visual);                      // null = no colour / glow / outline: the legacy drawing
 
             for (int pt = 0; pt < plan.tracks.Count; pt++)
             {
@@ -65,7 +68,7 @@ namespace LyricParticleLive
                 var song = tp.track.song;
                 song.Validate();
                 for (int li = 0; li < song.lines.Count; li++)
-                    LayoutLine(result, warned, pt, tp, song, li, fonts, options, typography);
+                    LayoutLine(result, warned, pt, tp, song, li, fonts, options, typography, visual);
             }
             if (result.glyphs.Count == 0) throw new InvalidOperationException("表示できる文字がありません。");
             Group(result, plan, options);
@@ -102,7 +105,7 @@ namespace LyricParticleLive
         }
 
         static void LayoutLine(LyricGpuLayoutResult result, HashSet<string> warned, int pt, LyricExportTrackPlan tp, LyricSong song, int li,
-            ILyricGpuFontSource fonts, LyricGpuBuildOptions options, LyricTypographyContext typography)
+            ILyricGpuFontSource fonts, LyricGpuBuildOptions options, LyricTypographyContext typography, LyricVisualContext visual)
         {
             var line = CloneLine(song.lines[li]);
             line.SyncCharacters();
@@ -123,6 +126,8 @@ namespace LyricParticleLive
             float x = -width / 2;
             int staggerOrder = line.customStyle ? line.staggerOrder : song.staggerOrder;
             float gap = Mathf.Min(stagger, Mathf.Max(0, line.end - line.start - song.LineStyle(line).enter) / Mathf.Max(1, count - 1));
+            var vis = visual == null ? null : visual.Entry(tp.trackIndex, li);
+            if (vis != null) LyricVisualContext.CheckChars(vis, count, tp.track.name + " " + (li + 1) + "行目：");
             var typo = typography == null ? null : PrepareTypography(result, warned, typography, tp, song, line, li, metrics, spacing);
 
             for (int ci = 0; ci < count; ci++)
@@ -165,6 +170,7 @@ namespace LyricParticleLive
                 };
                 if (!LyricGpuFormat.ExitSupported(g.exit)) g.exit = 1;
                 if (typo != null) { g.scale = g.scale * typo.emphasis[ci]; LyricTypographyContext.Bake(g, typo); }
+                if (vis != null && LyricVisualContext.Apply(g, vis, s.color, s.brightness)) Once(result, warned, tp, li, "glowEnd", "発光終了が文字の消失完了より後になっているため、消失完了に合わせました");
                 RebuildWindow(g, options);
                 result.glyphs.Add(g);
             }
@@ -277,14 +283,16 @@ namespace LyricParticleLive
                     for (int x = 0; x < div; x++)
                     {
                         float ax = (float)x / div, bx = (float)(x + 1) / div, ay = (float)y / div, by = (float)(y + 1) / div;
-                        float cx = ((ax + bx) / 2 - .5f) * g.meshW, cy = ((ay + by) / 2 - .5f) * g.meshH;
+                        float qw = g.QuadW, qh = g.QuadH;   // == meshW / meshH unless the glyph has a halo (then the quad reaches pad further out on every side)
+                        float cx = ((ax + bx) / 2 - .5f) * qw, cy = ((ay + by) / 2 - .5f) * qh;
                         var direction = new Vector3((float)rng.NextDouble() * 2 - 1, (float)rng.NextDouble() * 2 - 1, (float)rng.NextDouble() * 2 - 1);
                         float[] xs = { ax, bx, bx, ax }, ys = { ay, ay, by, by };
                         int first = v;
                         for (int k = 0; k < 4; k++)
                         {
-                            group.vertices[v] = new Vector3((xs[k] - .5f) * g.meshW, (ys[k] - .5f) * g.meshH, 0);
-                            group.uv[v] = Bilerp(m, xs[k], ys[k]);
+                            group.vertices[v] = new Vector3((xs[k] - .5f) * qw, (ys[k] - .5f) * qh, 0);
+                            // inside the glyph rectangle the uv is the legacy one; the halo padding extrapolates it (the shader never samples outside the rectangle)
+                            group.uv[v] = g.pad > 0 ? Bilerp(m, (xs[k] - .5f) * qw / g.meshW + .5f, (ys[k] - .5f) * qh / g.meshH + .5f) : Bilerp(m, xs[k], ys[k]);
                             group.centerAndId[v] = new Vector3(cx, cy, g.idInGroup);
                             group.seeds[v] = direction;
                             v++;
@@ -305,8 +313,9 @@ namespace LyricParticleLive
 
         static void BuildTexels(LyricGpuGroup group)
         {
-            group.texels = new float[group.glyphs.Count * LyricGpuFormat.TexelsPerGlyph * 4];
-            foreach (var g in group.glyphs) WriteTexels(g, group.texels, g.idInGroup * LyricGpuFormat.TexelsPerGlyph * 4);
+            int stride = group.TexelsPerGlyph * 4;
+            group.texels = new float[group.glyphs.Count * stride];
+            foreach (var g in group.glyphs) { WriteTexels(g, group.texels, g.idInGroup * stride); if (stride > LyricGpuFormat.TexelsPerGlyph * 4) WriteVisualTexels(g, group.texels, g.idInGroup * stride + LyricGpuFormat.TexelsPerGlyph * 4); }
         }
 
         public static void WriteTexels(LyricGpuGlyph g, float[] d, int o)
@@ -330,6 +339,23 @@ namespace LyricParticleLive
             Array.Copy(t, 0, d, o, t.Length);
         }
 
+        // Texels 12..17 of the glyph (see LyricGpuFormat). A glyph without a visual gets the neutral values: the shader then draws it like the legacy path.
+        public static void WriteVisualTexels(LyricGpuGlyph g, float[] d, int o)
+        {
+            var v = g.visual ?? new LyricGpuVisual();
+            var m = g.metrics;
+            float[] t =
+            {
+                v.glow, v.core, v.halo, v.haloWidth,
+                v.coreWhite, v.fillOpacity, v.outlineWidth, v.style,
+                v.outlineColor.r, v.outlineColor.g, v.outlineColor.b, 0,
+                v.glowDelay, v.glowIn, v.glowEnd, v.glowOut,
+                v.flash, v.flashSeconds, g.meshW, g.meshH,
+                m.uvBottomRight.x - m.uvBottomLeft.x, m.uvBottomRight.y - m.uvBottomLeft.y, m.uvTopLeft.x - m.uvBottomLeft.x, m.uvTopLeft.y - m.uvBottomLeft.y
+            };
+            Array.Copy(t, 0, d, o, t.Length);
+        }
+
         // Conservative box that contains every vertex at every time (frustum culling must never drop a visible glyph).
         // displacement of the glyph origin + (half quad diagonal + scatter reach) * largest scale * margin, all times the track scale.
         static void BuildBounds(LyricGpuGroup group)
@@ -343,7 +369,7 @@ namespace LyricParticleLive
                     : g.entrance == 8 ? 1.75f * g.entryDistance : 0;                       // |Direction| <= sqrt(3)
                 float exit = g.exit == 3 ? .7f : g.exit == 4 || g.exit == 7 || g.exit == 8 ? .8f : g.exit == 6 ? 1.2f : g.exit == 9 ? g.exitDirection.magnitude : 0;
                 float displacement = path + entrance + exit + g.drift + g.jitter * 1.75f;
-                float local = (Mathf.Sqrt(g.meshW * g.meshW + g.meshH * g.meshH) / 2 + g.distance * 1.8f) * Mathf.Max(g.scale.x, Mathf.Max(g.scale.y, g.scale.z)) * 1.5f;
+                float local = (Mathf.Sqrt(g.QuadW * g.QuadW + g.QuadH * g.QuadH) / 2 + g.distance * 1.8f) * Mathf.Max(g.scale.x, Mathf.Max(g.scale.y, g.scale.z)) * 1.5f;
                 float reach = (displacement + local) * g.trackScale;
                 var c = g.trackOffset + g.rest * g.trackScale;
                 var lo = new Vector3(c.x - reach, c.y - reach, c.z - reach); var hi = new Vector3(c.x + reach, c.y + reach, c.z + reach);
@@ -372,7 +398,7 @@ namespace LyricParticleLive
         {
             int groups = r.groups.Count;
             var m = new LyricGpuMetrics { label = "GPU統合方式", estimated = true, tracks = r.trackCount, glyphs = r.glyphs.Count, renderers = groups, materials = groups, meshes = groups, dataTextures = groups };
-            foreach (var g in r.groups) { m.vertices += g.VertexCount; m.triangles += g.TriangleCount; m.dataTextureBytes += (long)g.glyphs.Count * LyricGpuFormat.TexelsPerGlyph * 16; }
+            foreach (var g in r.groups) { m.vertices += g.VertexCount; m.triangles += g.TriangleCount; m.dataTextureBytes += (long)g.glyphs.Count * g.TexelsPerGlyph * 16; }
             // per group: material._SongTime (2 keys) + m_Enabled (2 keys, stepped). Particle event curves are not included.
             m.animationBindings = groups * 2; m.animationKeyframes = groups * 4;
             // atlas.png + per group (mesh, data, material) + prefab, anim, controller, SETUP, events, report; folder(1)
