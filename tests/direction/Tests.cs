@@ -233,6 +233,7 @@ static class Program
         BudgetTests.Run();
         MoodTests.Run();
         PersistenceTests.Run();
+        C1bTests.Run();
         // writer round trip: parse(write(x)) preserves structure and special characters
         var o = new JsonObject(); o.Add("s", "a\"b\\c\n\u0001光"); o.Add("n", 0.22f); o.Add("l", new List<object> { 1, 2.5f, true, null });
         var back = (JsonObject)LyricJsonReader.Parse(LyricJsonWriter.Write(o));

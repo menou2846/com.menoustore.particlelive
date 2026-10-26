@@ -25,6 +25,15 @@ namespace LyricParticleLive
         public MoodSection Section;
         public string Motion;                         // resolved motion id
         public bool MotionFromAi;
+        // C1B: the values that are actually used (AI value, or the result of a fixed rule), and why.
+        public float ProfileEnergy;
+        public bool HasDepth; public float Depth;
+        public float[] Color;
+        public int Variation;                         // repeat variation level of a chorus (0 = none)
+        public string Contrast;                       // music mood vs lyric emotion, or null
+        public bool SuppressAccent;
+        public List<int> Emphasize = new List<int>();
+        public readonly List<string> Reasons = new List<string>();
         public bool Accent;                           // an accent range is (or would be) added
         public string AccentNote;
         public readonly List<string> AccentLayers = new List<string>();
@@ -57,6 +66,10 @@ namespace LyricParticleLive
         public readonly List<MoodTargetPlan> Targets = new List<MoodTargetPlan>();
         public readonly List<DirectionChange> FusionChanges = new List<DirectionChange>();
         public readonly List<MoodUnapplied> Unapplied = new List<MoodUnapplied>();
+        // What the existing settings cannot express, so the preview never implies it (shown as information, not as a warning).
+        public readonly List<string> Limits = new List<string> {
+            "粒子の色・粒子数などの値は、区間ごとには変えられません（Particle Fusion設定は曲全体で共通）。区間ごとの差は、間引き（Balanced / Light）・アクセント範囲・レイヤーの選択で表現します。",
+            "区間ごとの文字の動き・色・奥行きは、行ごとの演出（direction/1）として適用します。" };
         public LyricParticleFusionSettings Settings;
         internal FusionSpec Fusion;
 
@@ -121,9 +134,10 @@ namespace LyricParticleLive
             var rows = new Dictionary<MoodSection, MoodSectionRow>();
             foreach (var s in sections)
             {
-                var row = new MoodSectionRow { Section = s, MotionFromAi = s.Motion != null, Motion = s.Motion ?? LyricMoodMotion.DefaultMotion(s) };
+                var row = new MoodSectionRow { Section = s };
                 rows[s] = row; plan.Sections.Add(row);
             }
+            LyricMoodResolver.Resolve(plan, targets, sections, rows);
 
             var strong = ResolveKeyLines(plan, targets, doc, sections);
             if (plan.Errors.Count > 0) return plan;
@@ -257,10 +271,11 @@ namespace LyricParticleLive
                     var s = Find(sections, line.start + t.TimeOffset);
                     MoodKeyLineRow key; bool isStrong = strong.TryGetValue(ti + "|" + li, out key);
                     if (s == null && !isStrong) { outside++; continue; }
-                    string motion = isStrong ? "bloom" : rows[s].Motion;
-                    float energy = isStrong ? Math.Max(s == null ? 0f : s.Energy, .8f) : s.Energy;
-                    bool hasDepth = s != null && s.HasDepth;
-                    var ops = LyricMoodMotion.Profile(motion, energy, song.LineStyle(line), hasDepth, hasDepth ? s.Depth : 0, s == null ? null : s.Color);
+                    var r = s == null ? null : rows[s];
+                    string motion = isStrong ? "bloom" : r.Motion;
+                    float energy = isStrong ? Math.Max(r == null ? 0f : r.ProfileEnergy, .8f) : r.ProfileEnergy;
+                    bool hasDepth = r != null && r.HasDepth;
+                    var ops = LyricMoodMotion.Profile(motion, energy, song.LineStyle(line), hasDepth, hasDepth ? r.Depth : 0, r == null ? null : r.Color, isStrong ? 0 : r.Variation);
                     if (s != null) counts[s]++;
                     if (ops.Count == 0) continue;
                     var dl = new DirectionLine { Index = li, Text = line.text }; dl.Ops.AddRange(ops);
@@ -297,16 +312,25 @@ namespace LyricParticleLive
                 {
                     wanted = false;
                     row.AccentNote = "静かな区間のためアクセントは付けません（粒子は現在の間引き設定のまま）";
+                    row.Reasons.Add("粒子: 静かな区間のためアクセントなし。粒子の量は間引き設定（Balanced / Light）で抑えます [AIの解釈→規則]");
                     if (s.Particles.Accent == true) plan.Warnings.Add("区間 " + Sec(s.Start) + "〜" + Sec(s.End) + ": 静かな区間（calm）にはアクセントを付けません。");
+                }
+                if (wanted && row.SuppressAccent)
+                {
+                    wanted = false; row.AccentNote = "感情は文字の動きで表現し、粒子は現在の間引き設定のまま（曲が穏やかなため）";
                 }
                 if (!wanted)
                 {
                     if (row.AccentNote == null) row.AccentNote = s.IsCalm ? "静かな区間: 粒子を抑える（現在の間引き設定のまま）" : "アクセントなし";
+                    if (!row.Reasons.Any(r => r.StartsWith("粒子:", StringComparison.Ordinal)))
+                        row.Reasons.Add("粒子: アクセントなし（" + (s.IsCalm ? "静かな区間" : s.Particles.Accent == false ? "AI指定" : "energy・kind が基準未満") + "）。量は間引き設定に従います");
                     continue;
                 }
                 row.Accent = true;
-                if (s.Particles.Emphasize.Count == 0) spec.Accents.Add(new AccentSpec { Start = s.Start, End = Math.Min(s.End, plan.Duration), Layer = "", Section = s });
-                else foreach (int style in s.Particles.Emphasize) spec.Accents.Add(new AccentSpec { Start = s.Start, End = Math.Min(s.End, plan.Duration), Layer = "style:" + style, Section = s });
+                row.Reasons.Add("粒子: アクセント範囲 " + Sec(s.Start) + "〜" + Sec(Math.Min(s.End, plan.Duration)) + "（" + (row.Emphasize.Count == 0 ? "全レイヤー" : string.Join(", ", row.Emphasize.Select(i => LyricMoodSchema.StyleIds[i]).ToArray())) + "）"
+                    + (s.Particles.Accent == true ? " [AI指定]" : " [AIの解釈→規則] " + (s.Kind == "chorus" || s.Kind == "climax" ? "kind=" + s.Kind : "energy " + N(s.Energy) + " ≥ " + N(LyricMoodSchema.AccentEnergy))));
+                if (row.Emphasize.Count == 0) spec.Accents.Add(new AccentSpec { Start = s.Start, End = Math.Min(s.End, plan.Duration), Layer = "", Section = s });
+                else foreach (int style in row.Emphasize) spec.Accents.Add(new AccentSpec { Start = s.Start, End = Math.Min(s.End, plan.Duration), Layer = "style:" + style, Section = s });
             }
             foreach (var kv in strong)
             {

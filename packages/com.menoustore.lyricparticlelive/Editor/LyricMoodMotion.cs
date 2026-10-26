@@ -10,6 +10,7 @@ namespace LyricParticleLive
     // timing-checked) by LyricDirectionPlanner. A profile only sets absolute values, so applying the same plan twice changes nothing the second time.
     public static class LyricMoodMotion
     {
+        public const int MaxVariation = 3;
         public const float DepthRange = .3f; // metres: depth -1..1 maps to offset.z -0.3..0.3 (x / y are kept as they are)
 
         static float Lerp(float a, float b, float e) { return a + (b - a) * e; }
@@ -47,9 +48,10 @@ namespace LyricParticleLive
 
         // Operations for one line. `current` is the line's resolved style (only used to keep offset.x / offset.y when a depth is given).
         // Returns an empty list for "none".
-        public static List<DirectionOp> Profile(string motion, float energy, CharacterStyle current, bool hasDepth, float depth, float[] color)
+        public static List<DirectionOp> Profile(string motion, float energy, CharacterStyle current, bool hasDepth, float depth, float[] color, int variation = 0)
         {
             float e = energy < 0 ? 0 : energy > 1 ? 1 : energy;
+            int v = variation < 0 ? 0 : variation > MaxVariation ? MaxVariation : variation; // repeat number of a chorus (0 = first): opens the helix wider, floats a little more
             var ops = new List<DirectionOp>();
             switch (motion)
             {
@@ -62,7 +64,7 @@ namespace LyricParticleLive
                     break;
                 case "float": // gentle: rises from below and drifts away upwards
                     ops.Add(Id("entrance", "riseFromBelow")); ops.Add(Id("exit", "riseAway")); ops.Add(Flag("scatterWithExit", false)); ops.Add(Flag("assembleOnEnter", false));
-                    ops.Add(Num("enter", Lerp(.7f, .5f, e))); ops.Add(Num("scatterTime", .9f)); ops.Add(Num("drift", Lerp(.04f, .08f, e)));
+                    ops.Add(Num("enter", Lerp(.7f, .5f, e))); ops.Add(Num("scatterTime", .9f)); ops.Add(Num("drift", Lerp(.04f, .08f, e) + .01f * v));
                     ops.Add(Num("brightness", Lerp(1.1f, 1.6f, e))); ops.Add(Num("stagger", Lerp(.07f, .05f, e)));
                     ops.Add(Num("glitch", 0)); ops.Add(Num("jitter", 0)); ops.Add(Num("warp", 0));
                     break;
@@ -74,10 +76,10 @@ namespace LyricParticleLive
                     ops.Add(Num("brightness", Lerp(1.2f, 1.9f, e))); ops.Add(Num("stagger", .04f));
                     break;
                 case "bloom": // release: gather in 3D, open into a helix, scatter wide
-                    ops.Add(Id("entrance", "assemble3D")); ops.Add(Flag("assembleOnEnter", true)); ops.Add(Num("entryDistance", Lerp(.8f, 1.4f, e)));
+                    ops.Add(Id("entrance", "assemble3D")); ops.Add(Flag("assembleOnEnter", true)); ops.Add(Num("entryDistance", Lerp(.8f, 1.4f, e) + .2f * v));
                     ops.Add(Id("exit", "scatter")); ops.Add(Flag("scatterWithExit", true));
-                    ops.Add(Num("enter", Lerp(.6f, .8f, e))); ops.Add(Num("scatterTime", Lerp(.8f, 1.1f, e))); ops.Add(Num("scatterDistance", Lerp(.5f, 1f, e)));
-                    ops.Add(Id("path", "helix")); ops.Add(Num("radius", Lerp(.05f, .12f, e))); ops.Add(Num("turns", 1)); ops.Add(Num("pathStrength", 1));
+                    ops.Add(Num("enter", Lerp(.6f, .8f, e))); ops.Add(Num("scatterTime", Lerp(.8f, 1.1f, e))); ops.Add(Num("scatterDistance", Lerp(.5f, 1f, e) + .1f * v));
+                    ops.Add(Id("path", "helix")); ops.Add(Num("radius", Lerp(.05f, .12f, e) + .03f * v)); ops.Add(Num("turns", 1 + v)); ops.Add(Num("pathStrength", 1));
                     ops.Add(Num("move", 0, Lerp(.05f, .12f, e), 0));
                     ops.Add(Num("brightness", Lerp(1.8f, 2.8f, e))); ops.Add(Num("stagger", .05f));
                     ops.Add(Num("glitch", 0)); ops.Add(Num("jitter", 0)); ops.Add(Num("warp", 0));

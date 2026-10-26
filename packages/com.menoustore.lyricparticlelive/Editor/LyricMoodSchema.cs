@@ -43,6 +43,9 @@ namespace LyricParticleLive
         public bool HasDepth; public float Depth;               // -1 (far) .. 1 (near)
         public float[] Color;                                   // r,g,b,a or null
         public MoodParticles Particles = new MoodParticles();
+        // C1B (all optional, all AI interpretation): music mood vs lyric emotion, lyric intensity, and an explicit repeat group.
+        public string MusicMood, LyricEmotion, Group;
+        public bool HasLyricIntensity; public float LyricIntensity;
         public bool IsCalm { get { return Calm.HasValue ? Calm.Value : Energy < LyricMoodSchema.CalmEnergy; } }
     }
 
@@ -105,6 +108,9 @@ namespace LyricParticleLive
         public static readonly string[] LookIds = { "appearDust", "scatterSparks", "rebuildGlow" };
         public static readonly string[] EmphasisIds = { "soft", "strong" };
         public static readonly string[] BpmEvidenceIds = { "audio-analysis", "metadata", "user" };
+        // C1B: the music's colour vs. what the lyric says (both are the AI's reading, never facts).
+        public static readonly string[] MusicMoodIds = { "bright", "calm", "dark", "tense", "neutral" };
+        public static readonly string[] LyricEmotionIds = { "sad", "anxious", "angry", "hopeful", "joyful", "serene", "neutral" };
         public static readonly string[] SourceKindIds = { "external-ai", "manual" };
 
         // Ideas the tool does NOT implement. They are listed in the preview as suggestions and never applied.
@@ -362,7 +368,11 @@ namespace LyricParticleLive
                         case "depth": if (Float(c, p, o[key], -1, 1, out f)) { s.HasDepth = true; s.Depth = f; } break;
                         case "color": s.Color = Color(c, p, o[key]); break;
                         case "particles": ParseParticles(c, p, o[key], s.Particles); break;
-                        default: c.Err(p, UnknownKeyHint(key, "id/start/end/kind/label/emotion/reason/energy/calm/motion/depth/color/particles")); break;
+                        case "musicMood": i = IdIndex(c, p, o[key], MusicMoodIds); if (i >= 0) s.MusicMood = MusicMoodIds[i]; break;
+                        case "lyricEmotion": i = IdIndex(c, p, o[key], LyricEmotionIds); if (i >= 0) s.LyricEmotion = LyricEmotionIds[i]; break;
+                        case "lyricIntensity": if (Float(c, p, o[key], 0, 1, out f)) { s.HasLyricIntensity = true; s.LyricIntensity = f; } break;
+                        case "group": s.Group = Text(c, p, o[key], 40); break;
+                        default: c.Err(p, UnknownKeyHint(key, "id/start/end/kind/label/emotion/reason/energy/calm/motion/depth/color/particles/musicMood/lyricEmotion/lyricIntensity/group")); break;
                     }
                 }
                 if (!o.Contains("start")) c.Err(path + ".start", "必須です（秒）");

@@ -42,7 +42,12 @@ namespace LyricParticleLive
         }
 
         [MenuItem("Meno Tools/Lyric Particle Live/AI Director/デモを生成（4区間: 儚い→不安→解放→余韻）", false, 161)]
-        static void CreateDemo()
+        static void CreateDemo() { CreateDemoCore(false); }
+
+        [MenuItem("Meno Tools/Lyric Particle Live/AI Director/デモを生成（C1B: 対比と繰り返しサビ）", false, 162)]
+        static void CreateDemoC1b() { CreateDemoCore(true); }
+
+        static void CreateDemoCore(bool c1b)
         {
             try
             {
@@ -54,17 +59,17 @@ namespace LyricParticleLive
                 string folder = AssetDatabase.GenerateUniqueAssetPath(DemoFolder + "/Demo");
                 AssetDatabase.CreateFolder(DemoFolder, Path.GetFileName(folder));
                 LyricSong english, japanese;
-                var perf = LyricMoodDemoData.Create(font, out english, out japanese);
-                AssetDatabase.CreateAsset(english, folder + "/MoodDemo_EN.asset");
-                AssetDatabase.CreateAsset(japanese, folder + "/MoodDemo_JA.asset");
-                AssetDatabase.CreateAsset(perf, folder + "/MoodDemo.asset");
+                var perf = c1b ? LyricMoodDemoData.CreateC1b(font, out english, out japanese) : LyricMoodDemoData.Create(font, out english, out japanese);
+                AssetDatabase.CreateAsset(english, folder + (c1b ? "/MoodDemoC1b_EN.asset" : "/MoodDemo_EN.asset"));
+                AssetDatabase.CreateAsset(japanese, folder + (c1b ? "/MoodDemoC1b_JA.asset" : "/MoodDemo_JA.asset"));
+                AssetDatabase.CreateAsset(perf, folder + (c1b ? "/MoodDemoC1b.asset" : "/MoodDemo.asset"));
                 var fusion = LyricParticleFusionSettings.CreateDefault();
                 AssetDatabase.CreateAsset(fusion, folder + "/ParticleFusionSettings.asset");
                 AssetDatabase.SaveAssets();
                 var window = GetWindow<LyricMoodWindow>("AI Director");
                 window.minSize = new Vector2(560, 520);
                 window.performance = perf; window.singleSong = null; window.settings = fusion;
-                window.json = LyricMoodDemoData.DemoJson; window.include.Clear(); window.Invalidate();
+                window.json = c1b ? LyricMoodDemoData.DemoJsonC1b : LyricMoodDemoData.DemoJson; window.include.Clear(); window.Invalidate();
                 window.Say("デモを " + folder + " に作成しました。「検証してプレビュー」を押してください。", MessageType.Info);
                 window.Show();
             }
@@ -248,6 +253,10 @@ namespace LyricParticleLive
                 EditorGUILayout.LabelField("感情: " + (s.Emotion ?? "—") + " / 強さ " + s.Energy.ToString("0.##") + (string.IsNullOrEmpty(s.Reason) ? "" : " / 根拠（AI）: " + s.Reason), EditorStyles.wordWrappedLabel);
                 EditorGUILayout.LabelField("3D文字の動き: " + row.Motion + (row.MotionFromAi ? "（AI指定）" : "（既定: kind・強さから決定）") + " / 対象行: " + string.Join(", ", row.LinesPerTarget.Select((n, i) => selected[i].Label + " " + n).ToArray()), EditorStyles.wordWrappedLabel);
                 EditorGUILayout.LabelField("粒子: " + (row.Accent ? "アクセント（" + string.Join(", ", row.AccentLayers.ToArray()) + "）" : row.AccentNote), EditorStyles.wordWrappedLabel);
+                if (row.Contrast != null) EditorGUILayout.LabelField("対比: " + row.Contrast, EditorStyles.wordWrappedLabel);
+                if (row.Variation > 0) EditorGUILayout.LabelField("繰り返しの変化: レベル " + row.Variation + "（強さ " + row.ProfileEnergy.ToString("0.##") + (row.HasDepth ? "・奥行き " + row.Depth.ToString("0.##") : "") + "）", EditorStyles.wordWrappedLabel);
+                GUILayout.Label("なぜこの演出か（[AI指定]=JSONの値 / [AIの解釈→規則]=AIの推測から固定規則で決定 / [事実]=歌詞との照合 / [変化規則]=繰り返しの自動変化）", EditorStyles.miniLabel);
+                foreach (string reason in row.Reasons) EditorGUILayout.LabelField("・" + reason, EditorStyles.wordWrappedLabel);
                 EditorGUILayout.EndVertical();
             }
             if (plan.KeyLines.Count > 0)
@@ -271,6 +280,7 @@ namespace LyricParticleLive
             EditorGUILayout.HelpBox("チェックしていないトラック、Control Track、歌詞の文字・時刻・フォント、BPM・拍位置、GPUリリックの出力は変更しません。", MessageType.None);
 
             foreach (string w in plan.Warnings) EditorGUILayout.HelpBox(w, MessageType.Warning);
+            foreach (string l in plan.Limits) EditorGUILayout.HelpBox(l, MessageType.None);
 
             GUILayout.Space(4);
             GUILayout.Label("変更前 → 変更後（差分 " + plan.TotalChanges + " 件）", EditorStyles.boldLabel);

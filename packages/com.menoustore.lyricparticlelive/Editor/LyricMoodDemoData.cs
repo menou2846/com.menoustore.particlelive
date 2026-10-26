@@ -22,6 +22,20 @@ namespace LyricParticleLive
             return performance;
         }
 
+        // C1B demo: five lines per track. Lines 2 and 3 are the SAME words (a repeated chorus). Line i = seconds [4i, 4i + 3.5].
+        public static LyricPerformance CreateC1b(string windowsFont, out LyricSong english, out LyricSong japanese)
+        {
+            english = NewSong("MoodDemoC1b_EN", windowsFont, new[] { "Quiet light, fading slow", "Smiling through the rain", "Open your wings, we rise", "Open your wings, we rise", "Only echoes remain" });
+            japanese = NewSong("MoodDemoC1b_JA", windowsFont, new[] { "静かな光がゆっくり消える", "雨の中で笑っている", "翼をひらいて、飛び立とう", "翼をひらいて、飛び立とう", "響きだけが残る" });
+            var performance = ScriptableObject.CreateInstance<LyricPerformance>();
+            performance.name = "MoodDemoC1b";
+            var original = performance.Add(english, LyricTrackRole.Original);
+            original.name = "Original_EN"; original.positionOffset = new Vector3(0, .2f, 0); original.scale = 1.1f;
+            var translation = performance.Add(japanese, LyricTrackRole.Translation);
+            translation.name = "Translation_JA"; translation.positionOffset = new Vector3(0, -.25f, .45f); translation.scale = .6f;
+            return performance;
+        }
+
         // 4 lines, line i = seconds [4i, 4i + 3.5]. A line starts inside exactly one of the four demo sections.
         static LyricSong NewSong(string name, string windowsFont, string[] texts)
         {
@@ -74,6 +88,29 @@ namespace LyricParticleLive
     { ""effect"": ""ripple"", ""start"": 12, ""end"": 16, ""note"": ""余韻で波紋（将来拡張）"" },
     { ""effect"": ""blackout"", ""start"": 15, ""end"": 16, ""note"": ""最後の一瞬だけ暗転（特殊演出）"" }
   ]
+}";
+
+        // C1B example: quiet intro -> bright music with a sad lyric (contrast) -> chorus -> the same chorus again (no differences written, so the
+        // director varies it) -> quiet outro. Hand-written; nobody listened to any audio.
+        public const string DemoJsonC1b = @"{
+  ""schema"": ""lyricparticlelive.mood/1"",
+  ""notes"": ""C1B demo: contrast and repeated chorus"",
+  ""source"": { ""kind"": ""manual"", ""name"": ""demo"" },
+  ""facts"": { ""lineCount"": 5 },
+  ""interpretation"": {
+    ""overallMood"": ""明るい曲調の中に切なさがあり、サビで解放される"",
+    ""theme"": ""笑顔の裏の悲しみと、飛び立つ決意"",
+    ""intensity"": 0.6, ""confidence"": 0.5, ""avoid"": [""blackout""]
+  },
+  ""sections"": [
+    { ""id"": ""intro"", ""start"": 0, ""end"": 4, ""kind"": ""intro"", ""label"": ""静かな導入"", ""energy"": 0.15, ""calm"": true, ""musicMood"": ""calm"", ""lyricEmotion"": ""serene"", ""lyricIntensity"": 0.2, ""depth"": -0.5, ""color"": ""#9FC8FF"" },
+    { ""id"": ""verse"", ""start"": 4, ""end"": 8, ""kind"": ""verse"", ""label"": ""明るい曲調・切ない歌詞"", ""energy"": 0.6, ""musicMood"": ""bright"", ""lyricEmotion"": ""sad"", ""lyricIntensity"": 0.45, ""particles"": { ""accent"": true } },
+    { ""id"": ""chorus1"", ""start"": 8, ""end"": 12, ""kind"": ""chorus"", ""label"": ""サビ1回目"", ""energy"": 0.85, ""musicMood"": ""bright"", ""lyricEmotion"": ""hopeful"", ""lyricIntensity"": 0.85, ""color"": ""#FFE9A8"", ""depth"": 0.3, ""particles"": { ""emphasize"": [""sparks"", ""flash""] } },
+    { ""id"": ""chorus2"", ""start"": 12, ""end"": 16, ""kind"": ""chorus"", ""label"": ""サビ2回目"", ""energy"": 0.85, ""musicMood"": ""bright"", ""lyricEmotion"": ""hopeful"", ""lyricIntensity"": 0.85, ""color"": ""#FFE9A8"", ""depth"": 0.3, ""particles"": { ""emphasize"": [""sparks"", ""flash""] } },
+    { ""id"": ""outro"", ""start"": 16, ""end"": 20, ""kind"": ""outro"", ""label"": ""静かなアウトロ"", ""energy"": 0.12, ""calm"": true, ""musicMood"": ""calm"", ""lyricEmotion"": ""serene"", ""lyricIntensity"": 0.15, ""color"": ""#B8C4D8"" }
+  ],
+  ""fusion"": { ""budget"": ""light"", ""ensureLooks"": [""appearDust"", ""scatterSparks"", ""rebuildGlow""] },
+  ""suggestions"": [ { ""effect"": ""ripple"", ""start"": 16, ""end"": 20, ""note"": ""余韻で波紋（将来拡張）"" } ]
 }";
     }
 }

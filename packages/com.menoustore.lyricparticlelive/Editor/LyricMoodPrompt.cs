@@ -79,6 +79,8 @@ namespace LyricParticleLive
             sb.Append("    - dust=漂う粒 / sparks=外へ飛ぶ火花 / gather=中心へ集まる / flash=短い光\n");
             sb.Append("- fusion.budget（粒子全体の量）: ").Append(string.Join(" | ", LyricMoodSchema.BudgetIds)).Append("（full=全イベント、balanced=整理、light=Dust中心で少なめ。アクセント区間だけ全イベントが戻ります）\n");
             sb.Append("- fusion.ensureLooks（足りない粒子の見た目を追加）: ").Append(string.Join(" | ", LyricMoodSchema.LookIds)).Append('\n');
+            sb.Append("- sections[].musicMood（曲調・あなたの推測）: ").Append(string.Join(" | ", LyricMoodSchema.MusicMoodIds)).Append('\n');
+            sb.Append("- sections[].lyricEmotion（歌詞が表す感情・あなたの推測）: ").Append(string.Join(" | ", LyricMoodSchema.LyricEmotionIds)).Append('\n');
             sb.Append("- keyLines[].emphasis: soft（参考のみ） | strong（その行を強調し、粒子のアクセントを付ける。多用しない）\n");
             sb.Append("- facts.bpm.evidence: ").Append(string.Join(" | ", LyricMoodSchema.BpmEvidenceIds)).Append('\n');
             sb.Append("- suggestions[].effect（適用されない提案。メモとして表示されるだけ）: 将来の演出 ").Append(string.Join(" | ", LyricMoodSchema.FutureEffectIds))
@@ -92,7 +94,8 @@ namespace LyricParticleLive
             sb.Append("- interpretation（あなたの解釈）: overallMood, genre, texture, theme, story（文字列）、intensity と confidence（0〜1）、avoid と wishes（文字列の配列）。\n");
             sb.Append("- sections（必須・時間順・重なり禁止）: start, end（秒・必須）、energy（0〜1・必須。粒子や動きの強さ）、kind、label、emotion（その区間の感情）、reason（根拠・短く）、")
               .Append("calm（静かに見せたい区間は true。calm の区間にはアクセントを付けません）、motion、depth（-1=奥〜1=手前）、color（\"#RRGGBB\"）、")
-              .Append("particles {accent: true/false, emphasize: [粒子の型]}。\n");
+              .Append("particles {accent: true/false, emphasize: [粒子の型]}、")
+              .Append("musicMood と lyricEmotion（どちらもあなたの推測）、lyricIntensity（歌詞の感情の強さ 0〜1。energy は曲の盛り上がり）、group（同じ繰り返しの区間に付ける共通名）。\n");
             sb.Append("- keyLines: 重要な歌詞行。index と text は上の歌詞を一字一句コピー（track は複数トラックのとき上の track 名）。keywords, reason, emphasis。\n");
             sb.Append("- fusion: budget, ensureLooks, layers[]{style, color, brightness(0〜8), size, lifetime, speed, count(0〜500)}。\n");
             sb.Append("- suggestions: effect, note, start, end（任意）。\n\n");
@@ -102,7 +105,10 @@ namespace LyricParticleLive
             sb.Append("2. 時刻は秒の数値だけ（小節・拍は不可）。区間はすべて曲の長さ以内で、重ならないようにします。\n");
             sb.Append("3. 数値はJSONの数値（文字列にしない）、IDは上の文字列だけを使います。未知の項目・範囲外の値が1つでもあると、ファイル全体が取り込まれません。\n");
             sb.Append("4. 静かな箇所（calm）と盛り上げる箇所の差をはっきり付け、全区間を強くしないでください。energy は区間ごとに変化させます。\n");
-            sb.Append("5. 歌詞の変更・追加・削除はできません。\n\n");
+            sb.Append("5. 歌詞の変更・追加・削除はできません。\n");
+            sb.Append("6. 曲調と歌詞の感情が食い違う区間（明るい曲調で切ない歌詞、静かな曲調で感情が強い歌詞など）は、musicMood と lyricEmotion を別々に書いて対比を示してください。energy だけで感情を表さないでください。\n");
+            sb.Append("7. 繰り返しのサビは、1回目と2回目で energy・depth・color・motion のいずれかに差を付けてください（差を付けない場合はツールが規則で変化させます）。歌詞が同じかどうかは上の歌詞から判断し、確かでなければ reason に書いてください。\n");
+            sb.Append("8. 演出は空間リリックと粒子で作ります（depth・motion・粒子のアクセント）。画面全体を覆う演出は suggestions のメモにとどめてください。\n\n");
 
             sb.Append("## 出力形式の例（値は例です。コピーせず曲に合わせて作ってください）\n").Append(LyricDirectionPrompt.Fenced(LyricJsonWriter.Write(Example(targets[0]))));
 
@@ -146,7 +152,7 @@ namespace LyricParticleLive
             var facts = new JsonObject(); facts.Add("lineCount", first.Song.lines.Count); o.Add("facts", facts);
             var it = new JsonObject(); it.Add("overallMood", "例: 静かに始まり、終盤で解放される"); it.Add("intensity", .5f); o.Add("interpretation", it);
             var s1 = new JsonObject(); s1.Add("start", 0f); s1.Add("end", 5f); s1.Add("kind", "intro"); s1.Add("emotion", "例: 儚い"); s1.Add("energy", .2f); s1.Add("calm", true);
-            var s2 = new JsonObject(); s2.Add("start", 5f); s2.Add("end", 10f); s2.Add("kind", "chorus"); s2.Add("emotion", "例: 希望"); s2.Add("energy", .85f);
+            var s2 = new JsonObject(); s2.Add("start", 5f); s2.Add("end", 10f); s2.Add("kind", "chorus"); s2.Add("emotion", "例: 希望"); s2.Add("energy", .85f); s2.Add("musicMood", "bright"); s2.Add("lyricEmotion", "hopeful"); s2.Add("lyricIntensity", .8f);
             var p = new JsonObject(); p.Add("accent", true); p.Add("emphasize", new List<object> { "sparks", "flash" }); s2.Add("particles", p);
             o.Add("sections", new List<object> { s1, s2 });
             var fusion = new JsonObject(); fusion.Add("budget", "light"); o.Add("fusion", fusion);
