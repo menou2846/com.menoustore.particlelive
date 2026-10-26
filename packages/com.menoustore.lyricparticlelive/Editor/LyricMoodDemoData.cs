@@ -191,5 +191,36 @@ namespace LyricParticleLive
     { ""effect"": ""ripple"", ""start"": 210, ""end"": 234 }, { ""effect"": ""laserShow"", ""start"": 180, ""end"": 210 }
   ]
 }";
+
+        // C1D: an improved answer for the same song (what an AI might return after the C1C fix request), for the Before / After comparison.
+        // Fixed: the quiet accent in verse A, the 70s run of "float" (verse B now builds with "tension"), the Full budget on a long song, the
+        // four strong key lines (now three) and two of the unimplemented suggestions. Left on purpose: three strong key lines in chorus 1.
+        // New on purpose: a particle accent in the quiet interlude. Section ids and time ranges are unchanged, so every section can be compared.
+        public const string LongDemoJsonRevised = @"{
+  ""schema"": ""lyricparticlelive.mood/1"",
+  ""notes"": ""C1D long demo (synthetic): the revised answer"",
+  ""source"": { ""kind"": ""manual"", ""name"": ""demo-revised"" },
+  ""facts"": { ""lineCount"": 30 },
+  ""interpretation"": { ""overallMood"": ""静かに始まり、サビで解放され、余韻で終わる"", ""intensity"": 0.6 },
+  ""sections"": [
+    { ""id"": ""intro"", ""start"": 0, ""end"": 18, ""kind"": ""intro"", ""energy"": 0.1, ""calm"": true, ""musicMood"": ""calm"", ""lyricEmotion"": ""serene"", ""lyricIntensity"": 0.15, ""depth"": -0.4 },
+    { ""id"": ""verseA"", ""start"": 20, ""end"": 60, ""kind"": ""verse"", ""label"": ""Aメロ"", ""energy"": 0.35, ""motion"": ""hush"" },
+    { ""id"": ""verseB"", ""start"": 60, ""end"": 90, ""kind"": ""preChorus"", ""label"": ""Bメロ"", ""energy"": 0.55, ""motion"": ""tension"", ""depth"": 0.2 },
+    { ""id"": ""chorus1"", ""start"": 90, ""end"": 120, ""kind"": ""chorus"", ""label"": ""サビ1回目"", ""energy"": 0.85, ""musicMood"": ""bright"", ""lyricEmotion"": ""hopeful"", ""lyricIntensity"": 0.85, ""particles"": { ""emphasize"": [""sparks"", ""flash""] } },
+    { ""id"": ""interlude"", ""start"": 120, ""end"": 150, ""kind"": ""interlude"", ""energy"": 0.35, ""motion"": ""none"", ""particles"": { ""accent"": true } },
+    { ""id"": ""chorus2"", ""start"": 150, ""end"": 180, ""kind"": ""chorus"", ""label"": ""サビ2回目"", ""energy"": 0.85, ""musicMood"": ""bright"", ""lyricEmotion"": ""hopeful"", ""lyricIntensity"": 0.85, ""particles"": { ""emphasize"": [""sparks"", ""flash""] } },
+    { ""id"": ""climax"", ""start"": 180, ""end"": 210, ""kind"": ""climax"", ""label"": ""クライマックス"", ""energy"": 0.95, ""motion"": ""bloom"", ""depth"": 0.5 },
+    { ""id"": ""outro"", ""start"": 210, ""end"": 234, ""kind"": ""outro"", ""energy"": 0.1, ""calm"": true, ""lyricEmotion"": ""serene"", ""lyricIntensity"": 0.1 }
+  ],
+  ""keyLines"": [
+    { ""track"": ""Original_EN"", ""index"": 13, ""text"": ""Rise above the sky, line 1"", ""emphasis"": ""strong"" },
+    { ""track"": ""Original_EN"", ""index"": 14, ""text"": ""Rise above the sky, line 2"", ""emphasis"": ""strong"" },
+    { ""track"": ""Original_EN"", ""index"": 16, ""text"": ""Rise above the sky, line 4"", ""emphasis"": ""strong"" }
+  ],
+  ""fusion"": { ""budget"": ""balanced"" },
+  ""suggestions"": [
+    { ""effect"": ""ripple"", ""start"": 210, ""end"": 234 }, { ""effect"": ""laserShow"", ""start"": 180, ""end"": 210 }
+  ]
+}";
     }
 }

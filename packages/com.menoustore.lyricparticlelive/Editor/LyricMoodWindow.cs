@@ -36,6 +36,12 @@ namespace LyricParticleLive
         [NonSerialized] DirectionPromptResult fixResult;
         [NonSerialized] string fixPrompt;
         [SerializeField] string fixNote = "";
+        // C1D: Before / After comparison (read only). After is the JSON in the main input; applying it uses the normal apply button below.
+        [SerializeField] string compareBefore = "";
+        [SerializeField] bool compareFoldout = true;
+        [NonSerialized] MoodCompare compare;
+        [NonSerialized] string compareKey;
+        Vector2 compareBeforeScroll, compareScroll;
         [SerializeField] bool noticesOnly, detailFoldout = true, reviewFoldout = true;
         Vector2 rowsScroll, fixScroll;
         [NonSerialized] MessageType statusType = MessageType.Info;
@@ -57,6 +63,16 @@ namespace LyricParticleLive
 
         [MenuItem("Meno Tools/Lyric Particle Live/AI Director/デモを生成（C1C: 約4分の長尺・8区間）", false, 163)]
         static void CreateDemoLong() { CreateDemoCore(false, true); }
+
+        [MenuItem("Meno Tools/Lyric Particle Live/AI Director/デモを生成（C1D: 修正前 / 修正後の比較・約4分）", false, 164)]
+        static void CreateDemoCompare()
+        {
+            CreateDemoCore(false, true);
+            var window = GetWindow<LyricMoodWindow>("AI Director");
+            if (!window.performance) return;
+            window.compareBefore = LyricMoodDemoData.LongDemoJson; window.json = LyricMoodDemoData.LongDemoJsonRevised; window.Invalidate();
+            window.Say("比較用デモを入力しました（Before=第一稿 / After=改善案）。「Before と After を比較」を押してください。", MessageType.Info);
+        }
 
         static void CreateDemoCore(bool c1b, bool longDemo = false)
         {
@@ -98,7 +114,7 @@ namespace LyricParticleLive
         void OnEnable() { minSize = new Vector2(560, 520); Undo.undoRedoPerformed += OnUndo; }
         void OnDisable() { Undo.undoRedoPerformed -= OnUndo; }
         void OnUndo() { Invalidate(); Repaint(); }
-        void Invalidate() { parsed = null; plan = null; review = null; fixResult = null; fixPrompt = null; checkedJson = null; checkedSignature = null; }
+        void Invalidate() { parsed = null; plan = null; review = null; fixResult = null; fixPrompt = null; checkedJson = null; checkedSignature = null; compare = null; compareKey = null; }
         void Say(string message, MessageType type) { status = message; statusType = type; }
 
         // ---------- targets ----------
@@ -172,6 +188,7 @@ namespace LyricParticleLive
             bool fresh = checkedJson == json && checkedSignature == Signature(selected);
             if (!fresh && (parsed != null || plan != null)) EditorGUILayout.HelpBox("入力または対象が変わりました。「検証してプレビュー」をやり直してください。", MessageType.Warning);
             DrawResult(selected, fresh);
+            DrawCompare(selected);
             EditorGUILayout.EndScrollView();
         }
 
@@ -388,6 +405,96 @@ namespace LyricParticleLive
                 }
             }
             GUILayout.Space(4);
+        }
+
+        // ---------- C1D: Before / After comparison (read only) ----------
+
+        string CompareKey(List<MoodTarget> selected) { return compareBefore + "\u0001" + json + "\u0001" + Signature(selected); }
+
+        void DrawCompare(List<MoodTarget> selected)
+        {
+            GUILayout.Space(6);
+            compareFoldout = EditorGUILayout.Foldout(compareFoldout, "3. 修正前 / 修正後の比較（読み取り専用）", true);
+            if (!compareFoldout) return;
+            EditorGUILayout.HelpBox("AIの第一稿（Before）と修正案（After）を並べて比べます。比較では何も変更しません。Afterの適用は、Afterを上の入力欄に入れて「検証してプレビュー」→「この内容を適用（Undo可）」で行います。注意の件数が減っても、演出が良くなったとは判定しません。", MessageType.None);
+            EditorGUILayout.BeginHorizontal();
+            using (new EditorGUI.DisabledScope(string.IsNullOrWhiteSpace(json)))
+                if (GUILayout.Button("上の入力を Before にする", GUILayout.Width(170))) { compareBefore = json; compare = null; compareKey = null; GUI.FocusControl(null); }
+            if (GUILayout.Button("Before をファイルから読み込み…", GUILayout.Width(200))) Guard(LoadBeforeFile);
+            EditorGUILayout.EndHorizontal();
+            GUILayout.Label("Before（修正前のJSON）");
+            compareBeforeScroll = EditorGUILayout.BeginScrollView(compareBeforeScroll, GUILayout.MinHeight(70), GUILayout.MaxHeight(130));
+            EditorGUI.BeginChangeCheck();
+            compareBefore = EditorGUILayout.TextArea(compareBefore ?? "", GUILayout.ExpandHeight(true));
+            if (EditorGUI.EndChangeCheck()) { compare = null; compareKey = null; }
+            EditorGUILayout.EndScrollView();
+            GUILayout.Label("After は、上の「2. AIの回答」欄のJSONです。");
+            using (new EditorGUI.DisabledScope(selected.Count == 0))
+                if (GUILayout.Button("Before と After を比較", GUILayout.Height(26)))
+                    Guard(delegate
+                    {
+                        compare = LyricMoodComparer.Compare(compareBefore, json, selected, settings, performance);
+                        compareKey = CompareKey(selected);
+                    });
+            if (compare == null) return;
+            if (compareKey != CompareKey(selected)) EditorGUILayout.HelpBox("入力または対象が変わりました。「Before と After を比較」をやり直してください。", MessageType.Warning);
+
+            foreach (var side in new[] { compare.Before, compare.After })
+            {
+                if (side.Valid) continue;
+                GUILayout.Label(side.Name + " は検証を通りません（" + side.Errors.Count + "件）— 比較しません", EditorStyles.boldLabel);
+                foreach (string e in side.Errors) EditorGUILayout.HelpBox(side.Name + ": " + e, MessageType.Error);
+            }
+            EditorGUILayout.HelpBox(compare.Summary, compare.Comparable ? MessageType.Info : MessageType.Warning);
+            if (!compare.Comparable) return;
+
+            GUILayout.Label("品質レビューの注意（解消 / 継続 / 新規）", EditorStyles.miniBoldLabel);
+            foreach (var d in compare.Findings)
+            {
+                string tag = d.Change == MoodFindingChange.Resolved ? "【解消】" : d.Change == MoodFindingChange.New ? "【新規】" : "【継続】";
+                string title = d.Finding.Title + (d.AfterFinding != null && d.AfterFinding.Title != d.Finding.Title ? "  →  " + d.AfterFinding.Title : "");
+                EditorGUILayout.LabelField(tag + title + (d.TouchesStructureChange ? "  ※構造変更した区間を含みます（対応する注意かどうかは判断していません）" : ""), EditorStyles.wordWrappedLabel);
+            }
+            EditorGUILayout.LabelField("参考（Info）: " + compare.BeforeInfos + " → " + compare.AfterInfos + " 件");
+
+            GUILayout.Label("区間ごとの変化（motion / energy / depth / 色 / 粒子アクセント / 繰り返し）", EditorStyles.miniBoldLabel);
+            compareScroll = EditorGUILayout.BeginScrollView(compareScroll, GUILayout.MaxHeight(Mathf.Min(320, 20 + 22 * compare.Sections.Count)));
+            foreach (var s in compare.Sections)
+            {
+                EditorGUILayout.LabelField((s.Status == MoodSectionStatus.StructureChange ? "！構造変更  " : s.Status == MoodSectionStatus.Changed ? "～  " : "＝  ") + s.Time + "  " + s.Label + (s.Status == MoodSectionStatus.Same ? "  変更なし" : ""), EditorStyles.label);
+                foreach (string c in s.Changes) EditorGUILayout.LabelField("　　" + c, EditorStyles.wordWrappedMiniLabel);
+            }
+            EditorGUILayout.EndScrollView();
+
+            GUILayout.Label("Particle Fusion の規模予測（算出値・未実測）", EditorStyles.miniBoldLabel);
+            foreach (var side in new[] { compare.Before, compare.After })
+            {
+                var n = side.Scale;
+                EditorGUILayout.LabelField(side.Name + ": " + (n == null || !n.Available
+                    ? (n == null || n.Note == null ? "予測なし" : n.Note)
+                    : n.Preset + " / Particle System " + n.ParticleSystems + " / Burst " + n.Bursts + " / 省略 " + n.EventsOmitted + " / Renderer " + n.RendererTotal + " / 最大同時粒子 " + n.PeakParticles + (n.LimitsExceeded ? "  ※上限超過" : "")), EditorStyles.wordWrappedLabel);
+            }
+
+            GUILayout.Label("歌詞の演出変更数（現在のプロジェクトとの差分）", EditorStyles.miniBoldLabel);
+            foreach (var t in compare.Targets)
+                EditorGUILayout.LabelField(t.Target + ": 変更 " + t.BeforeChanges + " → " + t.AfterChanges + " 件 / 対象行 " + t.BeforeLines + " → " + t.AfterLines + " / Before と After で演出が異なる行 " + t.DifferentLines, EditorStyles.wordWrappedLabel);
+            EditorGUILayout.LabelField("Particle Fusion設定の変更 " + compare.BeforeFusionChanges + " → " + compare.AfterFusionChanges + " 件 / 合計 " + compare.BeforeTotalChanges + " → " + compare.AfterTotalChanges + " 件", EditorStyles.wordWrappedLabel);
+
+            GUILayout.Label("観察（事実の並記のみ）", EditorStyles.miniBoldLabel);
+            foreach (string o in compare.Observations) EditorGUILayout.LabelField("・" + o, EditorStyles.wordWrappedLabel);
+            if (GUILayout.Button("比較結果をテキストでコピー")) EditorGUIUtility.systemCopyBuffer = compare.Format();
+            GUILayout.Space(4);
+        }
+
+        void LoadBeforeFile()
+        {
+            string path = EditorUtility.OpenFilePanel("Before（修正前）の分析JSONを選択", "", "json,txt");
+            if (string.IsNullOrEmpty(path)) return;
+            if (new FileInfo(path).Length > LyricJsonReader.MaxLength) { Say("ファイルが大きすぎます（上限 2MB）。", MessageType.Error); return; }
+            compareBefore = File.ReadAllText(path, Encoding.UTF8);
+            compare = null; compareKey = null;
+            Say("Before を読み込みました: " + path, MessageType.Info);
+            GUI.FocusControl(null);
         }
 
         static void DrawChange(string scope, DirectionChange c)
