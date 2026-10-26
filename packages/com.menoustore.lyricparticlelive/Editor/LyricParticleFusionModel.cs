@@ -53,6 +53,7 @@ namespace LyricParticleLive
     {
         public float start, end;        // seconds on the shared _SongTime axis, start <= time <= end
         public string layer = "";       // layer name; empty = every layer
+        public float hdrBoost = 1;      // D3B-4A: multiplies the HDR intensity of HDR layers' bursts inside the range (emphasis lines glow harder). 1 = off
 
         public LyricParticleAccent Copy() { return (LyricParticleAccent)MemberwiseClone(); }
     }
@@ -63,6 +64,13 @@ namespace LyricParticleLive
     {
         Event,
         Assembled
+    }
+
+    // When the burst of a layer happens relative to its trigger event (D3B-4A).
+    public enum LyricParticleTiming
+    {
+        Event,               // at the trigger event time (B2 behaviour)
+        ArriveAtAssembled    // the particles are timed so that they END at the glyph's Assembled time (burst = Assembled - lifetime, never before the Appear event)
     }
 
     // One particle look bound to one lyric event kind. Values are plain numbers so they can be edited in the Inspector.
@@ -86,6 +94,11 @@ namespace LyricParticleLive
         public float spread = 1;               // multiplies the region padding around the glyph events
         public float gravity;                  // Particle System gravity modifier (negative = rise)
         public bool stretch;                   // stretched billboard (sparks)
+        // D3B-4A. The defaults reproduce the B2/B3B output exactly.
+        public float hdr;                      // 0 = legacy Additive shader with clamped colour. > 0 = HDR particle shader, this is its _HdrIntensity (unclamped light multiplier)
+        public LyricParticleTiming timing = LyricParticleTiming.Event;
+        public float maxSpan;                  // m; 0 = off. A Particle System window is closed when its bursts would spread wider than this, so the particles stay near their glyphs
+        public Vector3 drift;                  // m/s, constant extra velocity in the output's space (zero = off): gives sparks a direction
 
         public LyricParticleLayer Copy() { return (LyricParticleLayer)MemberwiseClone(); }
     }

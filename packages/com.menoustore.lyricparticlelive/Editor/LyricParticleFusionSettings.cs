@@ -48,6 +48,15 @@ namespace LyricParticleLive
             return s;
         }
 
+        // D3B-4A comparison demo: only the HDR layers of the chosen look (None = no layers at all). Budget / grouping stay at their defaults.
+        public static LyricParticleFusionSettings CreateHdrDemo(LyricParticleHdrDemo demo)
+        {
+            var s = ScriptableObject.CreateInstance<LyricParticleFusionSettings>();
+            s.name = "ParticleFusionSettings_Hdr" + demo;
+            s.layers.AddRange(LyricParticleHdrPresets.Layers(demo));
+            return s;
+        }
+
         void ValidateBudget(List<string> errors)
         {
             if (!Enum.IsDefined(typeof(LyricParticleBudgetPreset), budgetPreset)) errors.Add("不明なプリセットです。");
@@ -74,6 +83,7 @@ namespace LyricParticleLive
                 var a = accents[i]; string p = "アクセント" + (i + 1) + "：";
                 if (a == null) { errors.Add(p + "空です。"); continue; }
                 if (!Finite(a.start) || !Finite(a.end) || a.start < 0 || !(a.end > a.start)) errors.Add(p + "開始は0以上、終了は開始より後にしてください。");
+                if (!Finite(a.hdrBoost) || a.hdrBoost < 1 || a.hdrBoost > 8) errors.Add(p + "HDR Boostは1〜8にしてください。");
                 if (!string.IsNullOrEmpty(a.layer) && !names.Contains(a.layer)) errors.Add(p + "対応するレイヤー「" + a.layer + "」がありません。");
             }
         }
@@ -112,6 +122,10 @@ namespace LyricParticleLive
                 if (!Finite(l.gravity) || l.gravity < -2 || l.gravity > 2) errors.Add(p + "重力は-2〜2にしてください。");
                 if (!Finite(l.brightness) || l.brightness < 0 || l.brightness > 8) errors.Add(p + "明るさは0〜8にしてください。");
                 if (!Finite(l.color.r + l.color.g + l.color.b + l.color.a)) errors.Add(p + "色が不正です。");
+                if (!Finite(l.hdr) || l.hdr < 0 || l.hdr > LyricParticleHdr.MaxIntensity) errors.Add(p + "HDR強度は0〜" + LyricParticleHdr.MaxIntensity + "にしてください（0 = 従来のAdditive）。");
+                if (!Enum.IsDefined(typeof(LyricParticleTiming), l.timing)) errors.Add(p + "不明なタイミングです。");
+                if (!Finite(l.maxSpan) || l.maxSpan < 0 || l.maxSpan > 20) errors.Add(p + "Max Spanは0〜20mにしてください。");
+                if (!Finite(l.drift.x + l.drift.y + l.drift.z) || l.drift.magnitude > 5) errors.Add(p + "Driftは大きさ5m/s以下にしてください。");
             }
             return errors;
         }

@@ -56,6 +56,37 @@ namespace LyricParticleLive
             });
         }
 
+        // D3B-4A: the same lyric exported four times (no 3D particles / arrival / burst / both) into new sibling folders, for a side-by-side look in Unity.
+        [MenuItem("Meno Tools/Lyric Particle Live/Particle Fusion/HDR粒子デモを比較出力（なし / 集合 / 破裂 / 集合＋破裂）", false, 153)]
+        static void GenerateHdrComparison()
+        {
+            var window = GetWindow<LyricParticleFusionWindow>("Particle Fusion V1");
+            window.Run(delegate
+            {
+                EnsureFolder(BaseFolder);
+                string demo = AssetDatabase.GenerateUniqueAssetPath(BaseFolder + "/HdrDemo");
+                AssetDatabase.CreateFolder(BaseFolder, Path.GetFileName(demo));
+                var installed = Font.GetOSInstalledFontNames();
+                string font = FontCandidates.FirstOrDefault(f => installed.Contains(f));
+                if (font == null) throw new InvalidOperationException("日本語表示できるOSフォントが見つかりません（" + string.Join(" / ", FontCandidates) + "）。");
+                LyricSong english, japanese;
+                var performance = LyricGpuDemoData.Create(font, out english, out japanese);
+                AssetDatabase.CreateAsset(english, demo + "/GpuDemo_EN.asset");
+                AssetDatabase.CreateAsset(japanese, demo + "/GpuDemo_JA.asset");
+                AssetDatabase.CreateAsset(performance, demo + "/GpuDemo.asset");
+                window.performance = performance; window.settingsEditor = null;
+                foreach (LyricParticleHdrDemo mode in Enum.GetValues(typeof(LyricParticleHdrDemo)))
+                {
+                    string sub = demo + "/" + mode;
+                    AssetDatabase.CreateFolder(demo, mode.ToString());
+                    var settings = LyricParticleFusionSettings.CreateHdrDemo(mode);
+                    AssetDatabase.CreateAsset(settings, sub + "/ParticleFusionSettings.asset");
+                    window.settings = settings;
+                    window.DoExport(sub);
+                }
+            });
+        }
+
         [MenuItem("Meno Tools/Lyric Particle Live/Particle Fusion/設定アセットを新規作成（既定の3演出）", false, 152)]
         static void CreateSettings()
         {

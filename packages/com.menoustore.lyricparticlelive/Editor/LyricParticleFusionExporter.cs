@@ -50,8 +50,8 @@ namespace LyricParticleLive
                 if (plan.systemCount > 0)
                 {
                     EditorUtility.DisplayProgressBar("Particle Fusionを焼き込み", "Particle Systemを作成しています", .5f);
-                    var material = CreateMaterial(gpu.folder);
-                    burstsSet = BakePrefab(gpu.prefabPath, plan, material);
+                    var materials = CreateMaterials(gpu.folder, plan);
+                    burstsSet = BakePrefab(gpu.prefabPath, plan, materials);
                     BakeClip(gpu.clipPath, plan);
                 }
                 result.manifestPath = gpu.folder + "/ParticleFusionManifest.json";
@@ -82,11 +82,31 @@ namespace LyricParticleLive
             if (violation != null) throw new InvalidOperationException(violation);
         }
 
-        static Material CreateMaterial(string folder)
+        // One material per distinct window intensity (plan.particleMaterials): the shared legacy Additive material for hdr == 0 windows (B2/B3B output,
+        // unchanged) and one HDR material per _HdrIntensity. If the HDR shader cannot be found (package damaged), HDR windows fall back to the legacy
+        // material (clamped colour) and say so in the console, instead of failing the whole export.
+        static Dictionary<string, Material> CreateMaterials(string folder, LyricFusionPlan plan)
         {
-            Shader shader = null;
-            foreach (var name in ParticleShaders) { shader = Shader.Find(name); if (shader) break; }
-            if (!shader) throw new InvalidOperationException("粒子用の加算シェーダーが見つかりません（" + string.Join(" / ", ParticleShaders) + "）。");
+            var tex = CreateTexture(folder);
+            var keys = new List<string>();
+            foreach (var emitter in plan.emitters) foreach (var window in emitter.windows) if (!keys.Contains(window.MaterialKey)) keys.Add(window.MaterialKey);
+            var hdrShader = Shader.Find(LyricParticleHdr.ShaderName);
+            var materials = new Dictionary<string, Material>();
+            foreach (var key in keys)
+            {
+                if (key == LyricParticleHdr.LegacyKey || !hdrShader) continue;
+                var m = new Material(hdrShader) { name = "ParticleFusionHdr_" + key };
+                m.SetFloat("_HdrIntensity", LyricParticleHdr.IntensityOfKey(key));
+                AssetDatabase.CreateAsset(m, folder + "/ParticleFusionHdr_" + key + ".mat");
+                materials[key] = m;
+            }
+            if (!hdrShader) Debug.LogWarning("HDR粒子シェーダー（" + LyricParticleHdr.ShaderName + "）が見つからないため、HDR粒子は従来のAdditiveで出力します。");
+            if (keys.Exists(k => !materials.ContainsKey(k))) materials[LyricParticleHdr.LegacyKey] = CreateLegacyMaterial(folder, tex);
+            return materials;
+        }
+
+        static Texture2D CreateTexture(string folder)
+        {
             var tex = new Texture2D(64, 64, TextureFormat.RGBA32, false, false) { name = "ParticleDot" };
             for (int y = 0; y < 64; y++)
                 for (int x = 0; x < 64; x++)
@@ -104,14 +124,22 @@ namespace LyricParticleLive
             var importer = (TextureImporter)AssetImporter.GetAtPath(texPath);
             importer.mipmapEnabled = false; importer.alphaIsTransparency = true; importer.wrapMode = TextureWrapMode.Clamp;
             importer.SaveAndReimport();
+            return AssetDatabase.LoadAssetAtPath<Texture2D>(texPath);
+        }
+
+        static Material CreateLegacyMaterial(string folder, Texture2D tex)
+        {
+            Shader shader = null;
+            foreach (var name in ParticleShaders) { shader = Shader.Find(name); if (shader) break; }
+            if (!shader) throw new InvalidOperationException("粒子用の加算シェーダーが見つかりません（" + string.Join(" / ", ParticleShaders) + "）。");
             var material = new Material(shader) { name = "ParticleFusion" };
-            material.SetTexture("_MainTex", AssetDatabase.LoadAssetAtPath<Texture2D>(texPath));
+            material.SetTexture("_MainTex", tex);
             if (material.HasProperty("_TintColor")) material.SetColor("_TintColor", new Color(.5f, .5f, .5f, .5f));   // legacy particle shaders double the tint
             AssetDatabase.CreateAsset(material, folder + "/ParticleFusion.mat");
             return material;
         }
 
-        static int BakePrefab(string prefabPath, LyricFusionPlan plan, Material material)
+        static int BakePrefab(string prefabPath, LyricFusionPlan plan, Dictionary<string, Material> materials)
         {
             int set = 0;
             var root = PrefabUtility.LoadPrefabContents(prefabPath);
@@ -119,7 +147,7 @@ namespace LyricParticleLive
             {
                 foreach (var emitter in plan.emitters)
                     foreach (var window in emitter.windows)
-                        set += CreateSystem(root.transform, emitter.layer, window, material);
+                        set += CreateSystem(root.transform, emitter.layer, window, materials);
                 bool success;
                 var saved = PrefabUtility.SaveAsPrefabAsset(root, prefabPath, out success);
                 if (!success || !saved) throw new IOException("Prefabを保存できませんでした：" + prefabPath);
@@ -130,12 +158,15 @@ namespace LyricParticleLive
 
         // One window = one ParticleSystem. Static: region (position + semi-axes as a unit sphere scaled by the Transform), burst list, look.
         // The system is saved INACTIVE; the output clip switches it on exactly at the window start (the system then counts from its own time 0).
-        static int CreateSystem(Transform parent, LyricParticleLayer layer, LyricFusionWindow window, Material material)
+        static int CreateSystem(Transform parent, LyricParticleLayer layer, LyricFusionWindow window, Dictionary<string, Material> materials)
         {
             var go = new GameObject(window.systemName);
             go.transform.SetParent(parent, false);
             go.transform.localPosition = window.center;
-            go.transform.localScale = window.halfExtent;
+            go.transform.localScale = LyricParticleHdr.WindowScale(window, layer);   // arrival windows are spheres: the inward velocity then points at the centre
+            Material material = null;
+            bool hdrPath = window.hdrIntensity > 0 && materials.TryGetValue(window.MaterialKey, out material);
+            if (!hdrPath) material = materials[LyricParticleHdr.LegacyKey];
             var ps = go.AddComponent<ParticleSystem>();
             ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
 
@@ -143,10 +174,10 @@ namespace LyricParticleLive
             main.duration = Mathf.Max(.1f, window.Length + .1f);
             main.loop = false; main.playOnAwake = true; main.prewarm = false; main.startDelay = 0;
             main.startLifetime = new ParticleSystem.MinMaxCurve(layer.lifetime * (1 - layer.lifetimeVariation), layer.lifetime);
-            main.startSpeed = layer.style == LyricParticleStyle.Gather ? -layer.speed : layer.speed;   // Gather flies inward from the shell
+            main.startSpeed = LyricParticleHdr.StartSpeed(window, layer);   // Gather flies inward from the shell (arrival layers: exactly far enough to reach the centre)
             main.startSize = new ParticleSystem.MinMaxCurve(layer.size * (1 - layer.sizeVariation), layer.size);
-            float b = layer.brightness;   // vertex colours are clamped to 0..1: the brightness only lifts colours that are below 1
-            main.startColor = new ParticleSystem.MinMaxGradient(new Color(Mathf.Clamp01(layer.color.r * b), Mathf.Clamp01(layer.color.g * b), Mathf.Clamp01(layer.color.b * b), layer.color.a));
+            // Vertex colours are 8 bit (0..1). Legacy path: brightness only lifts colours below 1 (B2). HDR path: plain hue here, the HDR factor is the material's _HdrIntensity.
+            main.startColor = new ParticleSystem.MinMaxGradient(LyricParticleHdr.StartColor(layer, hdrPath));
             main.gravityModifier = layer.gravity;
             main.simulationSpace = ParticleSystemSimulationSpace.Local;
             main.scalingMode = ParticleSystemScalingMode.Shape;   // the Transform scale shapes the region, it must not scale the particle size
@@ -163,6 +194,13 @@ namespace LyricParticleLive
             var shape = ps.shape;
             shape.enabled = true; shape.shapeType = ParticleSystemShapeType.Sphere; shape.radius = 1;
             shape.radiusThickness = layer.style == LyricParticleStyle.Gather ? 0f : 1f;   // Gather starts on the shell
+
+            if (layer.drift.sqrMagnitude > 0)
+            {
+                var drift = ps.velocityOverLifetime;
+                drift.enabled = true; drift.space = ParticleSystemSimulationSpace.World;   // the layer's direction is in the output's space; World keeps it independent of the region scale
+                drift.x = new ParticleSystem.MinMaxCurve(layer.drift.x); drift.y = new ParticleSystem.MinMaxCurve(layer.drift.y); drift.z = new ParticleSystem.MinMaxCurve(layer.drift.z);
+            }
 
             var colors = ps.colorOverLifetime;
             colors.enabled = true;
