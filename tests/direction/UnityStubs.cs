@@ -110,6 +110,10 @@ namespace UnityEngine
             return new Vector3(r.x, r.y, r.z);
         }
     }
+    public struct Vector4
+    {
+        public float x, y, z, w; public Vector4(float x, float y, float z, float w) { this.x = x; this.y = y; this.z = z; this.w = w; }
+    }
     public struct Color
     {
         public float r, g, b, a; public Color(float r, float g, float b, float a = 1) { this.r = r; this.g = g; this.b = b; this.a = a; }
