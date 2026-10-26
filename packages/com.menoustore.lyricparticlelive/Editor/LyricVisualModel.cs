@@ -91,6 +91,8 @@ namespace LyricParticleLive
     {
         public const int MaxLines = 512, MaxChars = 64;
         public const float MaxGlow = 4, MaxCore = 8, MaxHalo = 4, MaxHaloWidth = 1, MaxOutlineWidth = .06f, MaxFlash = 8, MaxTime = 60, MinFlashSeconds = .02f;
+        public const float FarMass = .35f, NearRadius = .07f;   // halo = near field (sampled, <= NearRadius em) screened with a far cloud (analytic, FarMass at its peak); the shader uses the same values
+        public const int NearTaps = 20;
         public const float HaloAlpha = .25f;               // how much of the halo occludes what is behind it (0 = purely additive); GpuLyric.shader uses the same value
         public static readonly string[] StyleNames = { "Normal", "Glow", "Outline", "Outline + Glow" };
 
@@ -212,9 +214,39 @@ namespace LyricParticleLive
 
         public static float HaloShape(float blur) { float t = Saturate(blur / .5f); return t * t * (3 - 2 * t); }
 
+        // Near field of the halo (D3B-1.1): NearTaps taps on an area-uniform golden-angle disc of radius rn (em), weight (1 - u)^2. Offsets in em.
+        public static void NearTap(int k, float rn, out float dx, out float dy, out float weight)
+        {
+            float u = (k + .5f) / LyricVisualParams.NearTaps, a = k * 2.399963229728653f, r = rn * Mathf.Sqrt(u);
+            dx = Mathf.Cos(a) * r; dy = Mathf.Sin(a) * r; weight = (1 - u) * (1 - u);
+        }
+
+        // Weighted mean of `coverage` (glyph coverage at an offset in em from the pixel, 0 outside the glyph rectangle) over the near disc.
+        public static float NearBlur(Func<float, float, float> coverage, float rn)
+        {
+            float sum = 0, wsum = 0;
+            for (int k = 0; k < LyricVisualParams.NearTaps; k++)
+            {
+                float dx, dy, w; NearTap(k, rn, out dx, out dy, out w);
+                sum += w * coverage(dx, dy); wsum += w;
+            }
+            return sum / wsum;
+        }
+
+        // Far field: compact elliptical bump (1 - t^2)^2 centred on the glyph rectangle (ink size inkW x inkH em), zero exactly haloWidth beyond it.
+        // (ex, ey) = the pixel's offset from the rectangle centre in em.
+        public static float FarCloud(float ex, float ey, float inkW, float inkH, float haloWidth)
+        {
+            float qx = ex / (inkW / 2 + haloWidth), qy = ey / (inkH / 2 + haloWidth);
+            float t = Saturate(qx * qx + qy * qy);
+            return (1 - t) * (1 - t);
+        }
+
+        public static float HaloMix(float near, float cloud) { return 1 - (1 - HaloShape(near)) * (1 - cloud * LyricVisualParams.FarMass); }
+
         // Fragment side: premultiplied output (rgb already multiplied by its coverage, a = occlusion) of one pixel.
-        // cover = glyph coverage (0 outside the glyph rect), blur = weighted halo blur of the coverage, band = inner outline band (0 without outline).
-        public static Color Compose(LyricGpuVisual v, Color glyphColor, LyricGlowState s, float cover, float blur, float band)
+        // cover = glyph coverage (0 outside the glyph rect), near = NearBlur of the coverage, cloud = FarCloud, band = inner outline band (0 without outline).
+        public static Color Compose(LyricGpuVisual v, Color glyphColor, LyricGlowState s, float cover, float near, float cloud, float band)
         {
             float alpha = glyphColor.a;
             bool outlined = v.NeedsOutline;
@@ -223,7 +255,7 @@ namespace LyricParticleLive
             body = Vector3.Lerp(body, new Vector3(s.coreGain, s.coreGain, s.coreGain), v.coreWhite);
             if (outlined) body = Vector3.Lerp(body, new Vector3(v.outlineColor.r, v.outlineColor.g, v.outlineColor.b) * s.coreGain, band);
             float fillA = fillCover * alpha;
-            float haloA = v.NeedsHalo ? Mathf.Min(HaloShape(blur) * s.glow, 2) * (1 - fillCover) : 0;
+            float haloA = v.NeedsHalo ? Mathf.Min(HaloMix(near, cloud) * s.glow, 2) * (1 - fillCover) : 0;
             var rgb = body * fillA + new Vector3(glyphColor.r, glyphColor.g, glyphColor.b) * haloA;
             return new Color(rgb.x, rgb.y, rgb.z, Saturate(fillA + haloA * LyricVisualParams.HaloAlpha));
         }

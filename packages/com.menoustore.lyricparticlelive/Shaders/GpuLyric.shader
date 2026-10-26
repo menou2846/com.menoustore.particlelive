@@ -32,6 +32,9 @@ Shader "LyricParticleLive/GPU Lyric (PoC)"
             float _SongTime;
 
             static const float HALO_ALPHA = .25;   // LyricVisualParams.HaloAlpha
+            static const float FAR_MASS = .35;     // LyricVisualParams.FarMass
+            static const float NEAR_RADIUS = .07;  // LyricVisualParams.NearRadius (em)
+            #define NEAR_TAPS 20                   // LyricVisualParams.NearTaps
 
             struct appdata
             {
@@ -238,15 +241,31 @@ Shader "LyricParticleLive/GPU Lyric (PoC)"
                 return inside * tex2Dlod(_MainTex, float4(u, 0, lod)).a;
             }
 
-            float Ring(v2f i, float r, int n, float rot, float lod)
+            // Near field of the halo (D3B-1.1): a dense, area-uniform disc of NEAR_TAPS taps (golden-angle spiral, tap k at radius rn * sqrt(u), u = (k + .5) / N),
+            // weighted (1 - u)^2 so the kernel falls smoothly to 0 at rn. Equal area per tap = no rings; the small radius keeps the spacing (~0.4 rn) near the 1 px
+            // of the bilinear fetch, so a thin stroke is not undersampled. LyricGlowEval.NearBlur is the CPU twin.
+            float NearBlur(v2f i, float rn)
             {
-                float sum = 0;
-                for (int k = 0; k < n; k++)
+                float sum = 0, wsum = 0;
+                for (int k = 0; k < NEAR_TAPS; k++)
                 {
-                    float a = rot + k * (6.283185307179586 / n);
-                    sum += GlyphA(i, float2(cos(a), sin(a)) * r, lod);
+                    float u = (k + .5) / NEAR_TAPS;
+                    float a = k * 2.399963229728653;
+                    float w = (1 - u) * (1 - u);
+                    sum += w * GlyphA(i, float2(cos(a), sin(a)) * (rn * sqrt(u)), 0);
+                    wsum += w;
                 }
-                return sum / n;
+                return sum / wsum;
+            }
+
+            // Far field: no sampling at all. A compact elliptical bump centred on the glyph rectangle that reaches exactly haloWidth beyond it, (1 - t^2)^2,
+            // so the wide part of the halo is analytic and smooth (and cannot show rings or dots however wide it is). LyricGlowEval.FarCloud.
+            float FarCloud(v2f i, float haloWidth)
+            {
+                float2 e = (i.glyphPos.xy - .5) / i.glyphPos.zw;
+                float2 semi = .5 / i.glyphPos.zw + haloWidth;
+                float2 q = e / semi;
+                return pow(1 - saturate(dot(q, q)), 2);
             }
 
             // LyricGlowEval.HaloShape
@@ -268,11 +287,11 @@ Shader "LyricParticleLive/GPU Lyric (PoC)"
                 float haloWidth = i.glow0.y;
                 bool halo = i.glow0.x > 0 && haloWidth > 0;
                 bool outlined = i.glow1.z > 1.5 && i.glow1.y > 0;
-                float blur = 0, band = 0;
+                float blur = 0, cloud = 0, band = 0;
                 if (halo)
                 {
-                    // 3 rings reaching exactly haloWidth (the quad is padded by that much): centre, near, middle, far
-                    blur = .22 * cover + .30 * Ring(i, haloWidth * .28, 6, 0, 0) + .28 * Ring(i, haloWidth * .6, 10, .31, 1) + .20 * Ring(i, haloWidth, 14, .12, 1.5);
+                    blur = NearBlur(i, min(haloWidth, NEAR_RADIUS));
+                    cloud = FarCloud(i, haloWidth) * FAR_MASS;
                 }
                 if (outlined)
                 {
@@ -291,7 +310,7 @@ Shader "LyricParticleLive/GPU Lyric (PoC)"
                 float3 body = lerp(i.color.rgb * gain, gain.xxx, i.glow0.w);
                 if (outlined) body = lerp(body, i.outline.rgb * gain, band);
                 float fillA = fillCover * i.color.a;
-                float haloA = halo ? min(HaloShape(blur) * i.glow0.x, 2) * (1 - fillCover) : 0;
+                float haloA = halo ? min((1 - (1 - HaloShape(blur)) * (1 - cloud)) * i.glow0.x, 2) * (1 - fillCover) : 0;
                 clip(max(fillA, haloA) - .003);
                 return float4(body * fillA + i.color.rgb * haloA, saturate(fillA + haloA * HALO_ALPHA));
             }

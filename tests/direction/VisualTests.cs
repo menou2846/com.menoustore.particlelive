@@ -250,34 +250,34 @@ static class VisualTests
         var v = new LyricGpuVisual { style = 1, glow = 1, haloWidth = .3f };
         var color = new Color(.5f, .6f, 1, 1);
         var state = new LyricGlowState { glow = 1, coreGain = 1 };
-        var none = LyricGlowEval.Compose(v, color, state, 0, 0, 0);
+        var none = LyricGlowEval.Compose(v, color, state, 0, 0, 0, 0);
         T.Ok(none.r == 0 && none.g == 0 && none.b == 0 && none.a == 0, "visual compose: nothing where there is no glyph and no halo (no black quad)");
-        var body = LyricGlowEval.Compose(v, color, state, 1, 1, 0);
+        var body = LyricGlowEval.Compose(v, color, state, 1, 1, 0, 0);
         T.Ok(Near(body.r, .5f) && Near(body.b, 1) && Near(body.a, 1), "visual compose: glyph body is premultiplied once (rgb x coverage x alpha)");
         var half = new Color(.5f, .6f, 1, .5f);
-        var hb = LyricGlowEval.Compose(v, half, state, 1, 1, 0);
+        var hb = LyricGlowEval.Compose(v, half, state, 1, 1, 0, 0);
         T.Ok(Near(hb.r, .25f) && Near(hb.a, .5f), "visual compose: colour alpha is applied exactly once");
-        var ring = LyricGlowEval.Compose(v, color, state, 0, .3f, 0);
+        var ring = LyricGlowEval.Compose(v, color, state, 0, .3f, 0, 0);
         T.Ok(ring.r > 0 && ring.a > 0 && ring.a < ring.r + ring.g + ring.b && ring.a <= 1, "visual compose: halo outside the glyph adds light with little occlusion");
-        var far = LyricGlowEval.Compose(v, color, state, 0, 0, 0);
+        var far = LyricGlowEval.Compose(v, color, state, 0, 0, 0, 0);
         T.Ok(far.a == 0 && LyricGlowEval.HaloShape(0) == 0 && LyricGlowEval.HaloShape(.5f) == 1 && LyricGlowEval.HaloShape(2) == 1 && LyricGlowEval.HaloShape(.25f) > 0 && LyricGlowEval.HaloShape(.25f) < 1, "visual compose: halo falls smoothly to 0 (S-curve, clamped)");
         float prev = -1; bool mono = true; for (int i = 0; i <= 20; i++) { float s = LyricGlowEval.HaloShape(i / 40f); if (s < prev) mono = false; prev = s; }
         T.Ok(mono, "visual compose: halo shape is monotonic");
-        var inside = LyricGlowEval.Compose(v, color, state, 1, 1, 0);
-        var insideNoHalo = LyricGlowEval.Compose(new LyricGpuVisual(), color, new LyricGlowState { glow = 0, coreGain = 1 }, 1, 0, 0);
+        var inside = LyricGlowEval.Compose(v, color, state, 1, 1, 0, 0);
+        var insideNoHalo = LyricGlowEval.Compose(new LyricGpuVisual(), color, new LyricGlowState { glow = 0, coreGain = 1 }, 1, 0, 0, 0);
         T.Ok(Near(inside.r, insideNoHalo.r) && Near(inside.a, insideNoHalo.a), "visual compose: halo is not added on top of the glyph body");
         // white core, HDR core, fill opacity
-        var wc = LyricGlowEval.Compose(new LyricGpuVisual { coreWhite = 1 }, color, new LyricGlowState { coreGain = 2 }, 1, 0, 0);
+        var wc = LyricGlowEval.Compose(new LyricGpuVisual { coreWhite = 1 }, color, new LyricGlowState { coreGain = 2 }, 1, 0, 0, 0);
         T.Ok(Near(wc.r, 2) && Near(wc.g, 2) && Near(wc.b, 2) && wc.a == 1, "visual compose: white core mixes the body to white at the core intensity (HDR > 1 allowed)");
-        var fo = LyricGlowEval.Compose(new LyricGpuVisual { fillOpacity = .4f }, color, new LyricGlowState { coreGain = 1 }, 1, 0, 0);
+        var fo = LyricGlowEval.Compose(new LyricGpuVisual { fillOpacity = .4f }, color, new LyricGlowState { coreGain = 1 }, 1, 0, 0, 0);
         T.Ok(Near(fo.a, .4f), "visual compose: fill opacity");
         // outline: band is opaque in the outline colour, body keeps Fill Opacity (0 = outline only)
         var ov = new LyricGpuVisual { style = 2, outlineWidth = .02f, fillOpacity = 0, outlineColor = new Color(0, 1, 0, 1) };
         var st = new LyricGlowState { coreGain = 1 };
-        var band = LyricGlowEval.Compose(ov, color, st, 1, 0, 1); var inner = LyricGlowEval.Compose(ov, color, st, 1, 0, 0); var outside = LyricGlowEval.Compose(ov, color, st, 0, 0, 0);
+        var band = LyricGlowEval.Compose(ov, color, st, 1, 0, 0, 1); var inner = LyricGlowEval.Compose(ov, color, st, 1, 0, 0, 0); var outside = LyricGlowEval.Compose(ov, color, st, 0, 0, 0, 0);
         T.Ok(Near(band.g, 1) && Near(band.r, 0) && Near(band.a, 1) && inner.a == 0 && outside.a == 0, "visual compose: outline-only draws just the band");
         // translucent (opacity) never exceeds 1 and stays finite for strong glow
-        var strong = LyricGlowEval.Compose(v, color, new LyricGlowState { glow = 4, coreGain = 8 }, 0, 1, 0);
+        var strong = LyricGlowEval.Compose(v, color, new LyricGlowState { glow = 4, coreGain = 8 }, 0, 1, 0, 0);
         T.Ok(strong.a <= 1 && !float.IsNaN(strong.r) && strong.r <= 2 * color.r + 1e-4f, "visual compose: strong glow is capped (overlap does not blow out unboundedly)");
     }
 
@@ -381,7 +381,7 @@ static class VisualTests
         T.Ok(s.Contains("float HaloShape(float blur)") && s.Contains("saturate(blur / .5)") && s.Contains("t * t * (3 - 2 * t)"), "visual shader: HaloShape = LyricGlowEval.HaloShape");
         T.Ok(s.Contains("float2 GlowEnvelope(") && s.Contains("(1 - fa) * (1 - fa)") && s.Contains("_SongTime < gEnd + gScatterTime") && s.Contains("g0.z * live * alphaBase") && s.Contains("g0.y + flash"), "visual shader: envelope terms of LyricGlowEval.Envelope");
         T.Ok(s.Contains("glow.x > .0001") && s.Contains("alpha > .0001 ||"), "visual shader: a glyph is hidden only when body and glow are both gone");
-        T.Ok(s.Contains("haloWidth * .28") && s.Contains("haloWidth, 14") && s.Contains("(1 - fillCover)") && s.Contains("min(HaloShape(blur) * i.glow0.x, 2)") && s.Contains("saturate(fillA + haloA * HALO_ALPHA)"), "visual shader: halo taps reach exactly the padding, halo outside the body, capped, premultiplied");
+        T.Ok(s.Contains("min(haloWidth, NEAR_RADIUS)") && s.Contains("FarCloud(i, haloWidth) * FAR_MASS") && s.Contains("(1 - fillCover)") && s.Contains("min((1 - (1 - HaloShape(blur)) * (1 - cloud)) * i.glow0.x, 2)") && s.Contains("saturate(fillA + haloA * HALO_ALPHA)"), "visual shader: near field + far cloud reach exactly the padding, halo outside the body, capped, premultiplied");
         T.Ok(s.Contains("step(0, q.x) * step(q.x, 1) * step(0, q.y) * step(q.y, 1)") && s.Contains("saturate(q)"), "visual shader: taps are masked and clamped to the glyph rectangle (no neighbouring glyph of the atlas)");
         T.Ok(s.Contains("lerp(i.glow1.x, 1, band)") && s.Contains("lerp(i.color.rgb * gain, gain.xxx, i.glow0.w)"), "visual shader: fill opacity / outline band / white core as in LyricGlowEval.Compose");
         T.Ok(!s.Contains("GrabPass") && !s.Contains("#pragma geometry") && s.Count(c => c == '{') == s.Count(c => c == '}') && s.Count(c => c == '(') == s.Count(c => c == ')'), "visual shader: no grab pass / geometry, balanced braces");
@@ -400,6 +400,109 @@ static class VisualTests
     }
     sealed class Fake_Metrics { public LyricGpuGlyphMetrics M { get { LyricGpuGlyphMetrics m; new Fake().TryGet(0, 0, 'A', out m); return m; } } }
 
+
+    // ---- D3B-1.1 halo quality: CPU twin of the sampling, compared with the D3B-1 three-ring method on a synthetic thin-stroke glyph ----
+    const float InkW = .5f, InkH = .6f, Stroke = .08f;       // em; a thin "H" (two bars + crossbar), about 5 atlas px per stroke
+    static float H(float x, float y)                           // coverage at an offset from the glyph centre (em); 0 outside the glyph rectangle
+    {
+        if (Math.Abs(x) > InkW / 2 || Math.Abs(y) > InkH / 2) return 0;
+        return (Math.Abs(x) > InkW / 2 - Stroke || Math.Abs(y) < Stroke / 2) ? 1 : 0;
+    }
+    static float OldHalo(float px, float py, float R)           // D3B-1: centre + rings of 6 / 10 / 14 taps at .28 / .6 / 1.0 R
+    {
+        Func<float, int, float, float> ring = (r, n, rot) => { float sum = 0; for (int k = 0; k < n; k++) { float a = rot + k * (6.2831853f / n); sum += H(px + (float)Math.Cos(a) * r, py + (float)Math.Sin(a) * r); } return sum / n; };
+        float b = .22f * H(px, py) + .30f * ring(R * .28f, 6, 0) + .28f * ring(R * .6f, 10, .31f) + .20f * ring(R, 14, .12f);
+        return LyricGlowEval.HaloShape(b);
+    }
+    static float NewHalo(float px, float py, float R)
+    {
+        float near = LyricGlowEval.NearBlur((dx, dy) => H(px + dx, py + dy), Math.Min(R, LyricVisualParams.NearRadius));
+        return LyricGlowEval.HaloMix(near, LyricGlowEval.FarCloud(px, py, InkW, InkH, R));
+    }
+    // roughness = RMS of the second difference of the samples along a path (0 = perfectly smooth), non-monotonic = number of upward steps along an outward ray
+    static float Roughness(float[] v) { double s = 0; for (int i = 1; i + 1 < v.Length; i++) { double d = v[i - 1] - 2 * v[i] + v[i + 1]; s += d * d; } return (float)Math.Sqrt(s / (v.Length - 2)); }
+
+    static void HaloQualityTests()
+    {
+        // taps: area-uniform, inside the radius, positive weights, no ring structure
+        float rn = .07f; int n = LyricVisualParams.NearTaps; var radii = new List<float>(); bool inside = true, weights = true; int inner = 0;
+        for (int k = 0; k < n; k++)
+        {
+            float dx, dy, w; LyricGlowEval.NearTap(k, rn, out dx, out dy, out w);
+            float r = (float)Math.Sqrt(dx * dx + dy * dy); radii.Add(r);
+            if (r > rn + 1e-6f) inside = false; if (!(w > 0 && w <= 1)) weights = false; if (r < rn * .5f) inner++;
+        }
+        T.Ok(inside && weights && n == 20, "halo taps: 20 taps, all within the radius, weights in (0, 1]");
+        T.Ok(Math.Abs(inner - n / 4) <= 1, "halo taps: equal area per tap (a quarter of the taps lie within half the radius)");
+        var sorted = radii.OrderBy(x => x).ToList(); float minGap = 1; for (int i = 1; i < sorted.Count; i++) minGap = Math.Min(minGap, sorted[i] - sorted[i - 1]);
+        T.Ok(minGap > rn * .005f && radii.Distinct().Count() == n, "halo taps: every tap has its own radius (no ring of equal-radius taps)");
+        // angular coverage: no empty half-plane (golden angle)
+        bool spread = true; for (int d = 0; d < 360; d += 30) { int c = 0; for (int k = 0; k < n; k++) { float dx, dy, w; LyricGlowEval.NearTap(k, 1, out dx, out dy, out w); float ang = (float)(Math.Atan2(dy, dx) * 180 / Math.PI); float diff = Math.Abs(((ang - d + 540) % 360) - 180); if (diff <= 90) c++; } if (c < 5) spread = false; }
+        T.Ok(spread, "halo taps: every direction is covered");
+        T.Ok(LyricGlowEval.NearBlur((x, y) => 1, .07f) > .999999f && LyricGlowEval.NearBlur((x, y) => 0, .07f) == 0, "halo near: a constant coverage gives the same constant");
+        // far cloud: 1 at the centre, 0 exactly haloWidth beyond the rectangle, monotonic, never outside the padded quad
+        float R = .3f;
+        T.Ok(Near(LyricGlowEval.FarCloud(0, 0, InkW, InkH, R), 1) && LyricGlowEval.FarCloud(InkW / 2 + R, 0, InkW, InkH, R) == 0 && LyricGlowEval.FarCloud(0, InkH / 2 + R, InkW, InkH, R) == 0, "halo far: peak at the centre, exactly 0 at haloWidth beyond the rectangle");
+        bool monoFar = true, zeroOutside = true, symmetric = true;
+        for (float x = 0; x < InkW / 2 + R; x += .005f) if (LyricGlowEval.FarCloud(x + .005f, 0, InkW, InkH, R) > LyricGlowEval.FarCloud(x, 0, InkW, InkH, R) + 1e-7f) monoFar = false;
+        for (float x = -InkW / 2 - R; x <= InkW / 2 + R; x += .02f) for (float y = -InkH / 2 - R; y <= InkH / 2 + R; y += .02f)
+        {
+            float f = LyricGlowEval.FarCloud(x, y, InkW, InkH, R);
+            if (f < 0 || f > 1) zeroOutside = false;
+            if (Math.Abs(f - LyricGlowEval.FarCloud(-x, -y, InkW, InkH, R)) > 1e-6f) symmetric = false;
+        }
+        T.Ok(monoFar && zeroOutside && symmetric, "halo far: monotonic outwards, within 0..1 over the padded quad, symmetric");
+        T.Ok(LyricGlowEval.FarCloud(InkW / 2 + R, InkH / 2 + R, InkW, InkH, R) == 0, "halo far: zero at the corner of the padded quad (no square cut)");
+        // mix: 0 with nothing, monotonic in both, bounded
+        bool mix = LyricGlowEval.HaloMix(0, 0) == 0;
+        for (float a = 0; a <= 1; a += .1f) for (float b = 0; b <= 1; b += .1f) { float m = LyricGlowEval.HaloMix(a, b); if (m < 0 || m > 1 || m < LyricGlowEval.HaloMix(Math.Max(0, a - .1f), b) - 1e-6f || m < LyricGlowEval.HaloMix(a, Math.Max(0, b - .1f)) - 1e-6f) mix = false; }
+        T.Ok(mix, "halo mix: 0 without glyph / cloud, monotonic, within 0..1");
+        // the halo never needs more than the padding: nothing is sampled or drawn further than haloWidth from the rectangle
+        bool bounded = true;
+        foreach (float w in new[] { .02f, .07f, .3f, 1f })
+            for (float x = -InkW / 2 - w; x <= InkW / 2 + w + 1e-4f; x += .03f) for (float y = -InkH / 2 - w; y <= InkH / 2 + w + 1e-4f; y += .03f)
+            {
+                float nb = LyricGlowEval.NearBlur((dx, dy) => H(x + dx, y + dy), Math.Min(w, LyricVisualParams.NearRadius));
+                bool outside = Math.Abs(x) > InkW / 2 + w - 1e-4f || Math.Abs(y) > InkH / 2 + w - 1e-4f;
+                if (outside && (nb > 1e-6f && (Math.Abs(x) > InkW / 2 + w || Math.Abs(y) > InkH / 2 + w))) bounded = false;
+            }
+        T.Ok(bounded, "halo bounds: near taps never reach glyph pixels from outside the padded quad (any halo width)");
+
+        // old vs new on the synthetic glyph: concentric rings / dots show as roughness along an arc and as non-monotonic steps along a ray
+        string dir = Environment.GetEnvironmentVariable("HALO_PGM_DIR");
+        foreach (float wide in new[] { .15f, .3f, .6f })
+        {
+            // arc at a constant distance from the right bar, sweeping the whole bar height
+            var oldArc = new float[240]; var newArc = new float[240];
+            for (int i = 0; i < 240; i++) { float y = (i / 239f - .5f) * (InkH * .9f); float x = InkW / 2 + wide * .5f; oldArc[i] = OldHalo(x, y, wide); newArc[i] = NewHalo(x, y, wide); }
+            // outward ray from the bar edge
+            int upOld = 0, upNew = 0; float po = float.MaxValue, pn = float.MaxValue;
+            for (int i = 0; i < 400; i++) { float x = InkW / 2 + wide * i / 399f; float o = OldHalo(x, .12f, wide), nw = NewHalo(x, .12f, wide); if (o > po + 1e-4f) upOld++; if (nw > pn + 1e-4f) upNew++; po = o; pn = nw; }
+            float ro = Roughness(oldArc), rnw = Roughness(newArc);
+            Console.WriteLine("halo width " + wide.ToString("0.##") + ": arc roughness old " + ro.ToString("0.0000") + " new " + rnw.ToString("0.0000") + ", non-monotonic steps old " + upOld + " new " + upNew);
+            T.Ok(rnw <= ro, "halo quality (width " + wide.ToString("0.##") + "): arc is not rougher than the three-ring method");
+            T.Ok(upNew == 0, "halo quality (width " + wide.ToString("0.##") + "): halo decays monotonically along an outward ray");
+        }
+        // the far part carries wide halos: at the widest setting the roughness stays as low as with a narrow one
+        float[] a1 = new float[240], a2 = new float[240];
+        for (int i = 0; i < 240; i++) { float y = (i / 239f - .5f) * InkH * .9f; a1[i] = NewHalo(InkW / 2 + .075f, y, .15f); a2[i] = NewHalo(InkW / 2 + .3f, y, .6f); }
+        T.Ok(Roughness(a2) <= Roughness(a1) * 1.5f + 1e-4f, "halo quality: a wide halo is not rougher than a narrow one (the wide part is analytic)");
+        if (!string.IsNullOrEmpty(dir))   // optional: CPU image of both methods (not a substitute for the Unity shader)
+            foreach (float wide in new[] { .3f, .6f })
+                foreach (var m in new[] { "old", "new" })
+                {
+                    int W = 256, Hh = 256; var bytes = new byte[W * Hh]; float span = Math.Max(InkW, InkH) + 2 * wide + .1f;
+                    for (int y = 0; y < Hh; y++) for (int x = 0; x < W; x++)
+                    {
+                        float px = (x / (float)(W - 1) - .5f) * span, py = (.5f - y / (float)(Hh - 1)) * span;
+                        float body = H(px, py), halo = m == "old" ? (Math.Abs(px) <= InkW / 2 + wide && Math.Abs(py) <= InkH / 2 + wide ? OldHalo(px, py, wide) : 0) : (Math.Abs(px) <= InkW / 2 + wide && Math.Abs(py) <= InkH / 2 + wide ? NewHalo(px, py, wide) : 0);
+                        bytes[y * W + x] = (byte)(255 * Math.Min(1, body + halo * (1 - body)));
+                    }
+                    var ms = new MemoryStream(); var header = System.Text.Encoding.ASCII.GetBytes("P5\n" + W + " " + Hh + "\n255\n"); ms.Write(header, 0, header.Length); ms.Write(bytes, 0, bytes.Length);
+                    File.WriteAllBytes(Path.Combine(dir, "halo_" + m + "_" + wide.ToString("0.##") + ".pgm"), ms.ToArray());
+                }
+    }
+
     public static void Run()
     {
         CompatibilityTests();
@@ -413,5 +516,6 @@ static class VisualTests
         DemoTests();
         ShaderTextTests();
         FormatTests();
+        HaloQualityTests();
     }
 }
