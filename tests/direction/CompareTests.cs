@@ -207,6 +207,60 @@ static class CompareTests
         foreach (var f in from.GetType().GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)) f.SetValue(to, f.GetValue(from));
     }
 
+
+    // ---- C1D.1: window hot fixes (source-level guards; the EditorWindow itself cannot run without Unity) ----
+    static string Body(string src, string signature)
+    {
+        int i = src.IndexOf(signature, StringComparison.Ordinal);
+        if (i < 0) return "";
+        int open = src.IndexOf('{', i), depth = 0;
+        for (int k = open; k < src.Length; k++)
+        {
+            if (src[k] == '{') depth++;
+            else if (src[k] == '}' && --depth == 0) return src.Substring(open, k - open + 1);
+        }
+        return "";
+    }
+
+    static void HotfixTests()
+    {
+        string win = System.IO.File.ReadAllText("../../packages/com.menoustore.lyricparticlelive/Editor/LyricMoodWindow.cs");
+        string clear = "compare = null; compareKey = null;";
+
+        // M1: the comparison is dropped after a SUCCESSFUL apply only, and the typed JSON is kept
+        string apply = Body(win, "void Apply(List<MoodTarget> selected)");
+        int fail = apply.IndexOf("if (!result.CanApply)", StringComparison.Ordinal), ok = apply.IndexOf(clear, StringComparison.Ordinal), replan = apply.IndexOf("plan = LyricMoodDirector.Plan(selected, settings, parsed.Doc);", StringComparison.Ordinal);
+        int failEnd = fail < 0 ? -1 : apply.IndexOf("return;", fail, StringComparison.Ordinal);
+        T.Ok(apply.Length > 0 && ok > 0 && apply.IndexOf(clear, ok + 1, StringComparison.Ordinal) < 0, "M1: Apply clears the comparison cache exactly once");
+        T.Ok(fail > 0 && failEnd > fail && ok > failEnd && ok < replan, "M1: the clear comes after the failure return (a failed apply changes no state) and before the re-plan");
+        T.Ok(!apply.Contains("compareBefore") && !apply.Contains("json =") && !apply.Contains("json=") && !apply.Contains("Invalidate()"), "M1: Apply keeps Before / After JSON and does not reset the preview, review or other state");
+        T.Ok(apply.Contains("Undo.RevertAllDownToGroup(group)") && apply.IndexOf("Undo.RevertAllDownToGroup", StringComparison.Ordinal) < ok && apply.Contains("RecordObject(song") && apply.Contains("RecordObject(settings"), "M1: the Undo recording and the revert on error are unchanged");
+        string inv = Body(win, "void Invalidate()"), undo = Body(win, "void OnUndo()");
+        T.Ok(inv.Contains(clear) && !inv.Contains("compareBefore") && !inv.Contains("json =") && undo.Contains("Invalidate()") && win.Contains("Undo.undoRedoPerformed += OnUndo"), "M1: Undo / Redo still drop the comparison, and still keep the typed JSON");
+        T.Ok(System.Text.RegularExpressions.Regex.Matches(win, "LyricMoodDirector\\.ApplyChecked").Count == 1, "M1: ApplyChecked is still called from one place only");
+        // the behaviour behind it: re-comparing after an apply is computed from the current state, and the typed JSON is unchanged
+        var d = Make(); string b = B, a = A; var first = Cmp(d, b, a);
+        LyricMoodDirector.ApplyChecked(d.targets, d.settings, Doc(a), null);
+        var again = Cmp(d, b, a);
+        T.Ok(first.AfterTotalChanges > 0 && again.AfterTotalChanges == 0 && again.Comparable && b == LyricMoodDemoData.LongDemoJson && a == LyricMoodDemoData.LongDemoJsonRevised, "M1: re-comparing after the apply uses the current state (After has no changes left); the JSON texts are unchanged");
+        var noop = LyricMoodDirector.ApplyChecked(d.targets, d.settings, Doc(a), null);
+        T.Ok(!noop.CanApply && !apply.Substring(0, ok).Contains(clear), "M1: a no-op apply reports CanApply = false, which takes the failure path (no clear)");
+
+        // M2: demo creation reports success; the window is touched only after every asset was created
+        string core = Body(win, "static LyricMoodWindow CreateDemoCore(");
+        int lastAsset = core.LastIndexOf("AssetDatabase.CreateAsset", StringComparison.Ordinal), save = core.IndexOf("AssetDatabase.SaveAssets()", StringComparison.Ordinal);
+        int getWin = core.IndexOf("GetWindow<LyricMoodWindow>", StringComparison.Ordinal), setPerf = core.IndexOf("window.performance =", StringComparison.Ordinal), ret = core.IndexOf("return window;", StringComparison.Ordinal);
+        T.Ok(lastAsset > 0 && save > lastAsset && getWin > save && setPerf > getWin && ret > setPerf, "M2: the window is fetched and filled only after the assets were created and saved; success returns the window");
+        int catchAt = core.IndexOf("catch (Exception", StringComparison.Ordinal);
+        T.Ok(catchAt > ret && core.Substring(catchAt).Contains("return null;") && core.Substring(catchAt).Contains("DisplayDialog"), "M2: failure shows the error and returns null");
+        string compareDemo = Body(win, "static void CreateDemoCompare()");
+        int call = compareDemo.IndexOf("var window = CreateDemoCore(false, true);", StringComparison.Ordinal), nul = compareDemo.IndexOf("if (window == null) return;", StringComparison.Ordinal), assign = compareDemo.IndexOf("window.compareBefore", StringComparison.Ordinal);
+        T.Ok(call >= 0 && nul > call && assign > nul && !compareDemo.Contains("GetWindow") && !compareDemo.Contains("window.performance"), "M2: the comparison JSON is entered only when the demo was created; the old performance is no longer consulted");
+        T.Ok(compareDemo.Contains("window.json = LyricMoodDemoData.LongDemoJsonRevised") && compareDemo.Contains("compareBefore = LyricMoodDemoData.LongDemoJson"), "M2: on success Before = first draft and After = revised answer are entered");
+        T.Ok(System.Text.RegularExpressions.Regex.Matches(win, "CreateDemoCore\\(").Count == 5 && win.Contains("static void CreateDemo() { CreateDemoCore(false); }") && win.Contains("static void CreateDemoC1b() { CreateDemoCore(true); }") && win.Contains("static void CreateDemoLong() { CreateDemoCore(false, true); }"), "M2: the other demo menus are unchanged (they ignore the result)");
+        T.Ok(core.Contains("window.performance = perf; window.singleSong = null; window.settings = fusion;"), "M2: a successful demo still selects the new performance and settings");
+    }
+
     public static void Run()
     {
         if (Environment.GetEnvironmentVariable("MOOD_DEBUG") != null) Dump();
@@ -218,6 +272,7 @@ static class CompareTests
         VerdictTests();
         ReadOnlyTests();
         ApplyPathTests();
+        HotfixTests();
     }
 
     static void Dump()

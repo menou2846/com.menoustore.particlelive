@@ -67,14 +67,14 @@ namespace LyricParticleLive
         [MenuItem("Meno Tools/Lyric Particle Live/AI Director/デモを生成（C1D: 修正前 / 修正後の比較・約4分）", false, 164)]
         static void CreateDemoCompare()
         {
-            CreateDemoCore(false, true);
-            var window = GetWindow<LyricMoodWindow>("AI Director");
-            if (!window.performance) return;
+            var window = CreateDemoCore(false, true);
+            if (window == null) return; // the demo was not created: keep the previous performance, JSON and settings untouched
             window.compareBefore = LyricMoodDemoData.LongDemoJson; window.json = LyricMoodDemoData.LongDemoJsonRevised; window.Invalidate();
             window.Say("比較用デモを入力しました（Before=第一稿 / After=改善案）。「Before と After を比較」を押してください。", MessageType.Info);
         }
 
-        static void CreateDemoCore(bool c1b, bool longDemo = false)
+        // Returns the window the demo was put into, or null when the demo could not be created (nothing is changed in the window then).
+        static LyricMoodWindow CreateDemoCore(bool c1b, bool longDemo = false)
         {
             try
             {
@@ -99,8 +99,9 @@ namespace LyricParticleLive
                 window.json = longDemo ? LyricMoodDemoData.LongDemoJson : c1b ? LyricMoodDemoData.DemoJsonC1b : LyricMoodDemoData.DemoJson; window.include.Clear(); window.Invalidate();
                 window.Say("デモを " + folder + " に作成しました。「検証してプレビュー」を押してください。", MessageType.Info);
                 window.Show();
+                return window;
             }
-            catch (Exception ex) { Debug.LogException(ex); EditorUtility.DisplayDialog("AI Director デモ", ex.GetBaseException().Message, "OK"); }
+            catch (Exception ex) { Debug.LogException(ex); EditorUtility.DisplayDialog("AI Director デモ", ex.GetBaseException().Message, "OK"); return null; }
         }
 
         static void EnsureFolder(string path)
@@ -538,6 +539,7 @@ namespace LyricParticleLive
                 if (window.Rig != null) window.RefreshPreview();
                 window.Repaint();
             }
+            compare = null; compareKey = null; // the comparison was made against the state before this apply; the Before / After JSON stay as typed
             plan = LyricMoodDirector.Plan(selected, settings, parsed.Doc);
             Say(result.TotalChanges + " 件を適用しました。Ctrl+Zで元に戻せます。保存はプロジェクトの保存（Ctrl+S）で行われます。", MessageType.Info);
         }
