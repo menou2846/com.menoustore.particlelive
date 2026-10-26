@@ -98,7 +98,7 @@ namespace LyricParticleLive
         }
 
         // Code fence longer than any backtick run inside the content, so lyrics containing ``` cannot close the block early.
-        static string Fenced(string body)
+        internal static string Fenced(string body)
         {
             int run = 0, longest = 0;
             foreach (char c in body) { run = c == '`' ? run + 1 : 0; if (run > longest) longest = run; }

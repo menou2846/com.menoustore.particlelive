@@ -1,0 +1,79 @@
+using UnityEngine;
+
+namespace LyricParticleLive
+{
+    // Dedicated small test data for the AI Director (Phase C1A): four short EN / JA lines on one time axis, and a hand-written analysis of it.
+    // Built in memory (ScriptableObject.CreateInstance); EPHEMERA.asset / EPHEMERA_日本語.asset are never read or changed.
+    // The analysis below is an EXAMPLE of what an external AI could return; nobody listened to any audio.
+    public static class LyricMoodDemoData
+    {
+        public const float SectionSeconds = 4f;
+
+        public static LyricPerformance Create(string windowsFont, out LyricSong english, out LyricSong japanese)
+        {
+            english = NewSong("MoodDemo_EN", windowsFont, new[] { "Quiet light, fading slow", "Something trembles in the dark", "Open your wings, we rise", "Only echoes remain" });
+            japanese = NewSong("MoodDemo_JA", windowsFont, new[] { "静かな光がゆっくり消える", "暗闇の中で何かが震える", "翼をひらいて、飛び立とう", "響きだけが残る" });
+            var performance = ScriptableObject.CreateInstance<LyricPerformance>();
+            performance.name = "MoodDemo";
+            var original = performance.Add(english, LyricTrackRole.Original);
+            original.name = "Original_EN"; original.positionOffset = new Vector3(0, .2f, 0); original.scale = 1.1f;
+            var translation = performance.Add(japanese, LyricTrackRole.Translation);
+            translation.name = "Translation_JA"; translation.positionOffset = new Vector3(0, -.25f, .45f); translation.scale = .6f;
+            return performance;
+        }
+
+        // 4 lines, line i = seconds [4i, 4i + 3.5]. A line starts inside exactly one of the four demo sections.
+        static LyricSong NewSong(string name, string windowsFont, string[] texts)
+        {
+            var song = ScriptableObject.CreateInstance<LyricSong>();
+            song.name = name; song.useWindowsFont = true; song.windowsFont = windowsFont;
+            song.includeMusic = false; song.divisions = 6; song.height = .22f; song.scatterDistance = .65f;
+            for (int i = 0; i < texts.Length; i++)
+            {
+                var line = new LyricLine { text = texts[i], start = i * SectionSeconds, end = i * SectionSeconds + 3.5f };
+                line.SyncCharacters();
+                song.lines.Add(line);
+            }
+            return song;
+        }
+
+        // Quiet and fragile -> uneasy -> hope and release -> quiet afterglow. Times are on the shared axis; the project is 16.35 seconds long.
+        public const string DemoJson = @"{
+  ""schema"": ""lyricparticlelive.mood/1"",
+  ""notes"": ""C1A demo: hand-written example of an external AI answer"",
+  ""source"": { ""kind"": ""manual"", ""name"": ""demo"" },
+  ""facts"": { ""lineCount"": 4 },
+  ""interpretation"": {
+    ""overallMood"": ""静かに始まり、不安を越えて光に解放され、余韻で終わる"",
+    ""genre"": ""ballad"",
+    ""texture"": ""soft, airy"",
+    ""theme"": ""喪失と再生"",
+    ""story"": ""消えかけた光が、暗闇の震えを抜けて翼になり、最後は余韻だけが残る。"",
+    ""intensity"": 0.55,
+    ""confidence"": 0.5,
+    ""avoid"": [""blackout""],
+    ""wishes"": [""サビで空間に大きく広がる"", ""終盤は静かに""]
+  },
+  ""sections"": [
+    { ""id"": ""s1"", ""start"": 0, ""end"": 4, ""kind"": ""intro"", ""label"": ""静かで儚い"", ""emotion"": ""儚い"", ""energy"": 0.15, ""calm"": true, ""depth"": -0.5, ""color"": ""#9FC8FF"", ""reason"": ""消えゆく光の歌詞""},
+    { ""id"": ""s2"", ""start"": 4, ""end"": 8, ""kind"": ""bridge"", ""label"": ""不安・緊張"", ""emotion"": ""不安"", ""energy"": 0.55, ""motion"": ""tension"", ""depth"": 0, ""reason"": ""震えるという歌詞"" },
+    { ""id"": ""s3"", ""start"": 8, ""end"": 12, ""kind"": ""chorus"", ""label"": ""希望と解放"", ""emotion"": ""希望"", ""energy"": 0.9, ""motion"": ""bloom"", ""depth"": 0.6, ""color"": ""#FFE9A8"", ""particles"": { ""accent"": true, ""emphasize"": [""sparks"", ""flash"", ""dust""] }, ""reason"": ""翼をひらいて飛び立つ"" },
+    { ""id"": ""s4"", ""start"": 12, ""end"": 16, ""kind"": ""outro"", ""label"": ""静かな余韻"", ""emotion"": ""余韻"", ""energy"": 0.12, ""calm"": true, ""color"": ""#B8C4D8"", ""reason"": ""響きだけが残る"" }
+  ],
+  ""keyLines"": [
+    { ""track"": ""Original_EN"", ""index"": 2, ""text"": ""Open your wings, we rise"", ""keywords"": [""wings"", ""rise""], ""reason"": ""曲の頂点"", ""emphasis"": ""strong"" },
+    { ""track"": ""Original_EN"", ""index"": 1, ""text"": ""Something trembles in the dark"", ""keywords"": [""trembles""], ""emphasis"": ""soft"" }
+  ],
+  ""fusion"": {
+    ""budget"": ""light"",
+    ""ensureLooks"": [""appearDust"", ""scatterSparks"", ""rebuildGlow""],
+    ""layers"": [ { ""style"": ""dust"", ""color"": ""#BFD8FF"", ""brightness"": 0.9 }, { ""style"": ""sparks"", ""color"": ""#FFE08A"", ""count"": 10 } ]
+  },
+  ""suggestions"": [
+    { ""effect"": ""magicCircle"", ""start"": 8, ""end"": 12, ""note"": ""サビで足元に魔法陣（将来拡張）"" },
+    { ""effect"": ""ripple"", ""start"": 12, ""end"": 16, ""note"": ""余韻で波紋（将来拡張）"" },
+    { ""effect"": ""blackout"", ""start"": 15, ""end"": 16, ""note"": ""最後の一瞬だけ暗転（特殊演出）"" }
+  ]
+}";
+    }
+}

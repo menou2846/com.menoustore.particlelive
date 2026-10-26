@@ -6,6 +6,10 @@
 
 メニューは `Meno Tools > Lyric Particle Live` に統一しました。開発元は `C:\_VPMDev\com.menoustore.particlelive` です。以下の0.x表記は移植前の機能履歴です。
 
+# AI Director 基盤（Phase C1A・開発中）
+
+`Meno Tools > Lyric Particle Live > AI Director` で、曲の雰囲気・歌詞の意味や感情を外部AIで分析したJSON（`lyricparticlelive.mood/1`）から、3D空間リリックとParticle Fusionの演出を提案し、プレビュー・差分確認のうえUndo付きで適用します。AI通信・音源の送信は行いません。仕様は `Documentation~/AiDirector_C1A_JA.md`。Unity実機は未検証です。
+
 # 3Dらせん・時間差の順序（開発中）
 
 「3Dの軌道」の移動経路に「3Dらせん（移動方向を軸に回る）」を追加（半径・周回数・動きの強さ・移動方向）。共通設定と行設定に「時間差の順序」（先頭の文字から／最後の文字から）を追加。既定値は従来と同じ動きです。Unity実機は未検証です。

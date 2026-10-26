@@ -17,7 +17,8 @@ awk '/public static GlyphPose Evaluate\(LyricGlyph g,float time\)/{on=1} on{prin
   cat $X/body.txt
   echo '}}'
 } > $X/LegacyEvaluate.cs
-mcs -nowarn:0168,0219,0414 -out:$X/direction_tests.exe UnityStubs.cs Tests.cs PromptTests.cs MotionTests.cs PerformanceTests.cs ExportTests.cs GpuLyricTests.cs FusionTests.cs BudgetTests.cs $X/LegacyEvaluate.cs \
+mcs -nowarn:0168,0219,0414 -out:$X/direction_tests.exe UnityStubs.cs Tests.cs PromptTests.cs MotionTests.cs PerformanceTests.cs ExportTests.cs GpuLyricTests.cs FusionTests.cs BudgetTests.cs MoodTests.cs $X/LegacyEvaluate.cs \
   $E/LyricSong.cs $E/LyricDirectionJson.cs $E/LyricDirectionSchema.cs $E/LyricMotion.cs $E/LyricDirectionPlanner.cs $E/LyricDirectionPrompt.cs $E/LyricPerformance.cs $E/LyricPerformanceExportPlan.cs \
-  $E/LyricGpuModel.cs $E/LyricGpuLayout.cs $E/LyricGpuDemoData.cs $E/LyricParticleFusionModel.cs $E/LyricParticleFusionBudget.cs $E/LyricParticleFusionPlanner.cs $E/LyricParticleFusionForecast.cs
+  $E/LyricGpuModel.cs $E/LyricGpuLayout.cs $E/LyricGpuDemoData.cs $E/LyricParticleFusionModel.cs $E/LyricParticleFusionBudget.cs $E/LyricParticleFusionPlanner.cs $E/LyricParticleFusionForecast.cs \
+  $E/LyricMoodSchema.cs $E/LyricMoodMotion.cs $E/LyricMoodDirector.cs $E/LyricMoodPrompt.cs $E/LyricMoodDemoData.cs
 LANG=C.UTF-8 MONO_IOMAP=all mono $X/direction_tests.exe

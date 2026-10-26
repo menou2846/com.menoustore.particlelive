@@ -1,0 +1,360 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using UnityEditor;
+using UnityEngine;
+
+namespace LyricParticleLive
+{
+    // Music & Lyrics AI Director (Phase C1A) window. Copy-and-paste workflow only: it builds a prompt, you give it to an AI yourself,
+    // paste the JSON answer back, and review the plan. It never contacts any AI service and never reads or sends the audio.
+    // Nothing is changed until "適用" is pressed; the apply is all-or-nothing and goes through the normal Unity Undo stack.
+    public sealed class LyricMoodWindow : EditorWindow
+    {
+        const int MaxRows = 200;
+        const string DemoFolder = "Assets/LyricLiveGenerated/MoodDemo";
+        static readonly string[] FontCandidates = { "Yu Gothic", "Meiryo", "MS Gothic", "Hiragino Sans", "Noto Sans CJK JP", "Arial Unicode MS" };
+
+        [SerializeField] LyricPerformance performance;
+        [SerializeField] LyricSong singleSong;
+        [SerializeField] LyricParticleFusionSettings settings;
+        [SerializeField] string songTitle = "", artist = "", genre = "", impression = "", wishes = "", avoid = "";
+        [SerializeField] float userBpm;
+        [SerializeField] bool audioAttached;
+        [SerializeField] bool promptFoldout = true;
+        [SerializeField] string json = "";
+        [NonSerialized] List<bool> include = new List<bool>();
+        [NonSerialized] string prompt, status, checkedJson, checkedSignature;
+        [NonSerialized] DirectionPromptResult promptResult;
+        [NonSerialized] MoodParseResult parsed;
+        [NonSerialized] MoodPlan plan;
+        [NonSerialized] MessageType statusType = MessageType.Info;
+        Vector2 mainScroll, jsonScroll, promptScroll;
+
+        [MenuItem("Meno Tools/Lyric Particle Live/AI Director/曲・歌詞の分析から演出を提案", false, 160)]
+        public static void Open()
+        {
+            var window = GetWindow<LyricMoodWindow>("AI Director");
+            window.minSize = new Vector2(560, 520);
+            window.Show();
+        }
+
+        [MenuItem("Meno Tools/Lyric Particle Live/AI Director/デモを生成（4区間: 儚い→不安→解放→余韻）", false, 161)]
+        static void CreateDemo()
+        {
+            try
+            {
+                var installed = Font.GetOSInstalledFontNames();
+                string font = FontCandidates.FirstOrDefault(f => installed.Contains(f));
+                if (font == null) throw new InvalidOperationException("日本語表示できるOSフォントが見つかりません（" + string.Join(" / ", FontCandidates) + "）。");
+                EnsureFolder(DemoFolder);
+                // New assets in a new folder only: EPHEMERA*.asset and every existing asset stay untouched.
+                string folder = AssetDatabase.GenerateUniqueAssetPath(DemoFolder + "/Demo");
+                AssetDatabase.CreateFolder(DemoFolder, Path.GetFileName(folder));
+                LyricSong english, japanese;
+                var perf = LyricMoodDemoData.Create(font, out english, out japanese);
+                AssetDatabase.CreateAsset(english, folder + "/MoodDemo_EN.asset");
+                AssetDatabase.CreateAsset(japanese, folder + "/MoodDemo_JA.asset");
+                AssetDatabase.CreateAsset(perf, folder + "/MoodDemo.asset");
+                var fusion = LyricParticleFusionSettings.CreateDefault();
+                AssetDatabase.CreateAsset(fusion, folder + "/ParticleFusionSettings.asset");
+                AssetDatabase.SaveAssets();
+                var window = GetWindow<LyricMoodWindow>("AI Director");
+                window.minSize = new Vector2(560, 520);
+                window.performance = perf; window.singleSong = null; window.settings = fusion;
+                window.json = LyricMoodDemoData.DemoJson; window.include.Clear(); window.Invalidate();
+                window.Say("デモを " + folder + " に作成しました。「検証してプレビュー」を押してください。", MessageType.Info);
+                window.Show();
+            }
+            catch (Exception ex) { Debug.LogException(ex); EditorUtility.DisplayDialog("AI Director デモ", ex.GetBaseException().Message, "OK"); }
+        }
+
+        static void EnsureFolder(string path)
+        {
+            if (AssetDatabase.IsValidFolder(path)) return;
+            string parent = Path.GetDirectoryName(path).Replace('\\', '/');
+            EnsureFolder(parent);
+            AssetDatabase.CreateFolder(parent, Path.GetFileName(path));
+        }
+
+        void OnEnable() { minSize = new Vector2(560, 520); Undo.undoRedoPerformed += OnUndo; }
+        void OnDisable() { Undo.undoRedoPerformed -= OnUndo; }
+        void OnUndo() { Invalidate(); Repaint(); }
+        void Invalidate() { parsed = null; plan = null; checkedJson = null; checkedSignature = null; }
+        void Say(string message, MessageType type) { status = message; statusType = type; }
+
+        // ---------- targets ----------
+
+        List<MoodTarget> AllTargets()
+        {
+            if (performance) return LyricMoodDirector.TargetsFrom(performance);
+            var list = new List<MoodTarget>();
+            if (singleSong) list.Add(new MoodTarget { Label = string.IsNullOrEmpty(singleSong.name) ? "Song" : singleSong.name, Song = singleSong });
+            return list;
+        }
+
+        List<MoodTarget> SelectedTargets(List<MoodTarget> all)
+        {
+            while (include.Count < all.Count) include.Add(true);
+            var list = new List<MoodTarget>();
+            for (int i = 0; i < all.Count; i++) if (include[i]) list.Add(all[i]);
+            return list;
+        }
+
+        // Changes whenever the user switches what the preview was made for.
+        string Signature(List<MoodTarget> selected)
+        {
+            var sb = new StringBuilder();
+            foreach (var t in selected) sb.Append(t.Song.GetInstanceID()).Append('@').Append(t.TimeOffset).Append(';');
+            sb.Append(settings ? settings.GetInstanceID() : 0);
+            return sb.ToString();
+        }
+
+        // ---------- GUI ----------
+
+        void OnGUI()
+        {
+            mainScroll = EditorGUILayout.BeginScrollView(mainScroll);
+            EditorGUILayout.HelpBox("曲の雰囲気・歌詞の意味と感情・時間帯ごとの変化を、外部のAI（Geminiなど）に分析してもらい、その結果JSONからアバター周りの3D空間リリックと粒子（Particle Fusion）の演出を提案します。このツールはAIに接続せず、音源も読み取りません。プロンプトのコピーと、JSONの貼り付けは手動です。適用前にプレビューと差分を確認でき、適用はUndoできます。", MessageType.None);
+
+            EditorGUI.BeginChangeCheck();
+            performance = (LyricPerformance)EditorGUILayout.ObjectField("LyricPerformance（複数トラック）", performance, typeof(LyricPerformance), false);
+            if (!performance) singleSong = (LyricSong)EditorGUILayout.ObjectField("または 歌詞プロジェクト1つ", singleSong, typeof(LyricSong), false);
+            settings = (LyricParticleFusionSettings)EditorGUILayout.ObjectField("Particle Fusion設定（任意）", settings, typeof(LyricParticleFusionSettings), false);
+            if (EditorGUI.EndChangeCheck()) { include.Clear(); Invalidate(); }
+
+            var all = AllTargets();
+            var selected = SelectedTargets(all);
+            if (all.Count > 0)
+            {
+                GUILayout.Label("適用対象のトラック（チェックしたものだけが変更されます）", EditorStyles.miniBoldLabel);
+                for (int i = 0; i < all.Count; i++)
+                {
+                    EditorGUI.BeginChangeCheck();
+                    include[i] = EditorGUILayout.ToggleLeft(all[i].Label + "  —  " + all[i].Song.name + "（" + all[i].Song.lines.Count + "行 / 時刻オフセット " + all[i].TimeOffset.ToString("0.###") + "秒）", include[i]);
+                    if (EditorGUI.EndChangeCheck()) Invalidate();
+                }
+            }
+
+            DrawPrompt(selected);
+
+            GUILayout.Space(6);
+            GUILayout.Label("2. AIの回答（分析JSON）を貼り付けて検証", EditorStyles.boldLabel);
+            EditorGUILayout.BeginHorizontal();
+            if (GUILayout.Button("ファイルを読み込み…", GUILayout.Width(150))) Guard(LoadFile);
+            if (GUILayout.Button("デモ分析JSONを入力", GUILayout.Width(150))) { json = LyricMoodDemoData.DemoJson; Invalidate(); GUI.FocusControl(null); }
+            EditorGUILayout.EndHorizontal();
+            jsonScroll = EditorGUILayout.BeginScrollView(jsonScroll, GUILayout.MinHeight(110), GUILayout.MaxHeight(190));
+            json = EditorGUILayout.TextArea(json, GUILayout.ExpandHeight(true));
+            EditorGUILayout.EndScrollView();
+            using (new EditorGUI.DisabledScope(selected.Count == 0 || string.IsNullOrWhiteSpace(json)))
+                if (GUILayout.Button("検証してプレビュー", GUILayout.Height(26))) Guard(delegate { Validate(selected); });
+
+            if (!string.IsNullOrEmpty(status)) EditorGUILayout.HelpBox(status, statusType);
+            bool fresh = checkedJson == json && checkedSignature == Signature(selected);
+            if (!fresh && (parsed != null || plan != null)) EditorGUILayout.HelpBox("入力または対象が変わりました。「検証してプレビュー」をやり直してください。", MessageType.Warning);
+            DrawResult(selected, fresh);
+            EditorGUILayout.EndScrollView();
+        }
+
+        void DrawPrompt(List<MoodTarget> selected)
+        {
+            GUILayout.Space(4);
+            promptFoldout = EditorGUILayout.Foldout(promptFoldout, "1. AIに曲・歌詞の分析を依頼するプロンプトを作る", true);
+            if (!promptFoldout) return;
+            EditorGUILayout.HelpBox("プロンプトには歌詞・時刻・入力した曲の情報が含まれます。貼り付ける前に内容を確認してください。音源は含まれません（音源をAIに渡すかどうかは、ご自身で判断してください）。", MessageType.Info);
+            songTitle = EditorGUILayout.TextField("曲名", songTitle);
+            artist = EditorGUILayout.TextField("アーティスト", artist);
+            genre = EditorGUILayout.TextField("ジャンルの目安", genre);
+            GUILayout.Label("曲の印象（自由な日本語）");
+            impression = EditorGUILayout.TextArea(impression ?? "", GUILayout.MinHeight(48));
+            wishes = EditorGUILayout.TextField("演出の希望", wishes);
+            avoid = EditorGUILayout.TextField("避けたい表現", avoid);
+            userBpm = Mathf.Max(0, EditorGUILayout.FloatField("BPM（分かる場合のみ・0=不明）", userBpm));
+            audioAttached = EditorGUILayout.ToggleLeft("音源も自分でAIに渡す（AIが聴いた結果だけ facts に書ける）", audioAttached);
+            using (new EditorGUI.DisabledScope(selected.Count == 0))
+                if (GUILayout.Button("プロンプトを生成", GUILayout.Height(24))) Guard(delegate { BuildPrompt(selected); });
+            if (promptResult == null) return;
+            foreach (string e in promptResult.Errors) EditorGUILayout.HelpBox(e, MessageType.Error);
+            foreach (string w in promptResult.Warnings) EditorGUILayout.HelpBox(w, MessageType.Warning);
+            if (prompt == null) return;
+            promptScroll = EditorGUILayout.BeginScrollView(promptScroll, GUILayout.Height(130));
+            EditorGUILayout.SelectableLabel(prompt, EditorStyles.textArea, GUILayout.Height(Mathf.Min(8000, 15 * (prompt.Split('\n').Length + 1))));
+            EditorGUILayout.EndScrollView();
+            if (GUILayout.Button("プロンプトをコピー（" + prompt.Length + " 文字）", GUILayout.Height(24)))
+            {
+                EditorGUIUtility.systemCopyBuffer = prompt;
+                Say("プロンプトをクリップボードにコピーしました。AIに貼り付けて、返ってきたJSONを下の欄に貼り付けてください。", MessageType.Info);
+            }
+        }
+
+        void BuildPrompt(List<MoodTarget> selected)
+        {
+            var request = new MoodPromptRequest { Title = songTitle, Artist = artist, GenreHint = genre, Impression = impression, Wishes = wishes, Avoid = avoid, UserBpm = userBpm, AudioWillBeAttached = audioAttached };
+            promptResult = LyricMoodPrompt.Build(selected, settings, request);
+            prompt = promptResult.Ok ? promptResult.Text : null;
+        }
+
+        void Validate(List<MoodTarget> selected)
+        {
+            checkedJson = json; checkedSignature = Signature(selected);
+            parsed = LyricMoodSchema.Parse(LyricDirectionPrompt.ExtractJson(json));
+            plan = parsed.Ok ? LyricMoodDirector.Plan(selected, settings, parsed.Doc) : null;
+            if (!parsed.Ok) Say("JSONの形式に問題があります。何も適用されません。", MessageType.Error);
+            else if (plan.Errors.Count > 0) Say("対象の歌詞プロジェクトと一致しない、または不正な値があります。何も適用されません。", MessageType.Error);
+            else if (plan.TotalChanges == 0) Say("現在の設定との差はありません（変更なし）。", MessageType.Info);
+            else Say("検証に成功しました。内容と差分を確認し、問題なければ適用してください。", MessageType.Info);
+        }
+
+        // ---------- preview ----------
+
+        static string Sec(float s) { return s.ToString("0.##") + "秒"; }
+
+        void DrawResult(List<MoodTarget> selected, bool fresh)
+        {
+            if (parsed == null) return;
+            if (!parsed.Ok)
+            {
+                GUILayout.Label("検証エラー（" + parsed.Errors.Count + "件）— 何も適用されません", EditorStyles.boldLabel);
+                foreach (string e in parsed.Errors) EditorGUILayout.HelpBox(e, MessageType.Error);
+                return;
+            }
+            foreach (string w in parsed.Warnings) EditorGUILayout.HelpBox(w, MessageType.Warning);
+            if (plan == null) return;
+            if (plan.Errors.Count > 0)
+            {
+                GUILayout.Label("歌詞・値の検証エラー（" + plan.Errors.Count + "件）— 何も適用されません", EditorStyles.boldLabel);
+                foreach (string e in plan.Errors) EditorGUILayout.HelpBox(e, MessageType.Error);
+                return;
+            }
+
+            GUILayout.Space(4);
+            GUILayout.Label("曲全体の演出方針", EditorStyles.boldLabel);
+            if (!string.IsNullOrEmpty(plan.Doc.Notes)) EditorGUILayout.HelpBox("notes: " + plan.Doc.Notes, MessageType.None);
+            GUILayout.Label("確認できる事実", EditorStyles.miniBoldLabel);
+            foreach (string l in plan.FactLines) EditorGUILayout.LabelField(l, EditorStyles.wordWrappedLabel);
+            GUILayout.Label("AIの解釈（推測であり事実ではありません）", EditorStyles.miniBoldLabel);
+            foreach (string l in plan.InterpretationLines) EditorGUILayout.LabelField(l, EditorStyles.wordWrappedLabel);
+
+            GUILayout.Space(4);
+            GUILayout.Label("時間帯ごとの演出（" + plan.Sections.Count + " 区間）", EditorStyles.boldLabel);
+            foreach (var row in plan.Sections)
+            {
+                var s = row.Section;
+                EditorGUILayout.BeginVertical(EditorStyles.helpBox);
+                EditorGUILayout.LabelField(Sec(s.Start) + " 〜 " + Sec(s.End) + "   " + (s.Label ?? s.Kind ?? "") + (s.IsCalm ? "   [静かに]" : ""), EditorStyles.boldLabel);
+                EditorGUILayout.LabelField("感情: " + (s.Emotion ?? "—") + " / 強さ " + s.Energy.ToString("0.##") + (string.IsNullOrEmpty(s.Reason) ? "" : " / 根拠（AI）: " + s.Reason), EditorStyles.wordWrappedLabel);
+                EditorGUILayout.LabelField("3D文字の動き: " + row.Motion + (row.MotionFromAi ? "（AI指定）" : "（既定: kind・強さから決定）") + " / 対象行: " + string.Join(", ", row.LinesPerTarget.Select((n, i) => selected[i].Label + " " + n).ToArray()), EditorStyles.wordWrappedLabel);
+                EditorGUILayout.LabelField("粒子: " + (row.Accent ? "アクセント（" + string.Join(", ", row.AccentLayers.ToArray()) + "）" : row.AccentNote), EditorStyles.wordWrappedLabel);
+                EditorGUILayout.EndVertical();
+            }
+            if (plan.KeyLines.Count > 0)
+            {
+                GUILayout.Label("重要な歌詞行", EditorStyles.boldLabel);
+                foreach (var k in plan.KeyLines)
+                    EditorGUILayout.LabelField("• " + k.Target + " 行 " + (k.KeyLine.Index + 1) + "「" + k.KeyLine.Text + "」 " + (k.KeyLine.Emphasis == "strong" ? "[強調] " : "") + k.Note + (k.KeyLine.Keywords.Count > 0 ? " / " + string.Join(", ", k.KeyLine.Keywords.ToArray()) : ""), EditorStyles.wordWrappedLabel);
+            }
+            if (plan.Unapplied.Count > 0)
+            {
+                GUILayout.Label("適用されない提案（未実装・特殊演出）", EditorStyles.boldLabel);
+                foreach (var u in plan.Unapplied)
+                    EditorGUILayout.HelpBox(u.Effect + " — " + u.Status + (u.HasRange ? " / " + Sec(u.Start) + "〜" + Sec(u.End) : "") + (string.IsNullOrEmpty(u.Note) ? "" : "\n" + u.Note), MessageType.None);
+            }
+
+            GUILayout.Space(4);
+            GUILayout.Label("適用対象", EditorStyles.boldLabel);
+            foreach (var t in plan.Targets)
+                EditorGUILayout.LabelField("• " + t.Target.Label + "（" + t.Target.Song.name + "）: " + t.LinesTouched + " 行を変更 / 差分 " + (t.Plan == null ? 0 : t.Plan.Changes.Count) + " 件");
+            EditorGUILayout.LabelField("• Particle Fusion設定: " + (settings ? settings.name + "（差分 " + plan.FusionChanges.Count + " 件）" : "未指定（粒子は変更しません）"));
+            EditorGUILayout.HelpBox("チェックしていないトラック、Control Track、歌詞の文字・時刻・フォント、BPM・拍位置、GPUリリックの出力は変更しません。", MessageType.None);
+
+            foreach (string w in plan.Warnings) EditorGUILayout.HelpBox(w, MessageType.Warning);
+
+            GUILayout.Space(4);
+            GUILayout.Label("変更前 → 変更後（差分 " + plan.TotalChanges + " 件）", EditorStyles.boldLabel);
+            int shown = 0;
+            foreach (var t in plan.Targets)
+            {
+                if (t.Plan == null) continue;
+                foreach (var c in t.Plan.Changes)
+                {
+                    if (shown++ >= MaxRows) break;
+                    DrawChange("[" + t.Target.Label + "] " + c.Scope, c);
+                }
+            }
+            foreach (var c in plan.FusionChanges)
+            {
+                if (shown++ >= MaxRows) break;
+                DrawChange(c.Scope, c);
+            }
+            if (plan.TotalChanges > MaxRows) EditorGUILayout.LabelField("ほか " + (plan.TotalChanges - MaxRows) + " 件（適用はすべて対象です）");
+
+            using (new EditorGUI.DisabledScope(!fresh || !plan.CanApply))
+                if (GUILayout.Button("この内容を適用（Undo可）", GUILayout.Height(30))) Guard(delegate { Apply(selected); });
+        }
+
+        static void DrawChange(string scope, DirectionChange c)
+        {
+            EditorGUILayout.BeginVertical(EditorStyles.helpBox);
+            EditorGUILayout.LabelField(scope + "  ›  " + c.Field, EditorStyles.boldLabel);
+            EditorGUILayout.LabelField(c.Before + "   →   " + c.After, EditorStyles.wordWrappedLabel);
+            EditorGUILayout.EndVertical();
+        }
+
+        // ---------- apply ----------
+
+        void Apply(List<MoodTarget> selected)
+        {
+            if (checkedJson != json || checkedSignature != Signature(selected) || parsed == null || !parsed.Ok) { Say("先に検証してください。", MessageType.Warning); return; }
+            if (!EditorUtility.DisplayDialog("分析JSONから演出を適用", plan.TotalChanges + " 件の変更を適用します（歌詞 " + plan.LyricChangeCount + " 件 / 粒子 " + plan.FusionChanges.Count + " 件）。Ctrl+Zで元に戻せます。", "適用", "キャンセル")) return;
+            Undo.IncrementCurrentGroup();
+            int group = Undo.GetCurrentGroup();
+            MoodPlan result;
+            try
+            {
+                result = LyricMoodDirector.ApplyChecked(selected, settings, parsed.Doc, delegate (MoodPlan p)
+                {
+                    foreach (var song in p.ChangedSongs) Undo.RecordObject(song, "Apply lyric mood direction");
+                    if (p.FusionChanged && settings) Undo.RecordObject(settings, "Apply lyric mood direction");
+                });
+            }
+            catch { Undo.RevertAllDownToGroup(group); throw; }
+            if (!result.CanApply)
+            {
+                plan = result;
+                Say("適用できませんでした。何も変更していません。", MessageType.Error);
+                return;
+            }
+            Undo.SetCurrentGroupName("Apply lyric mood direction");
+            foreach (var song in result.ChangedSongs) EditorUtility.SetDirty(song);
+            if (result.FusionChanged && settings) EditorUtility.SetDirty(settings);
+            foreach (var window in Resources.FindObjectsOfTypeAll<LyricLiveWindow>())
+            {
+                if (!result.ChangedSongs.Contains(window.Song)) continue;
+                if (window.Rig != null) window.RefreshPreview();
+                window.Repaint();
+            }
+            plan = LyricMoodDirector.Plan(selected, settings, parsed.Doc);
+            Say(result.TotalChanges + " 件を適用しました。Ctrl+Zで元に戻せます。保存はプロジェクトの保存（Ctrl+S）で行われます。", MessageType.Info);
+        }
+
+        void LoadFile()
+        {
+            string path = EditorUtility.OpenFilePanel("分析JSONを選択", "", "json,txt");
+            if (string.IsNullOrEmpty(path)) return;
+            if (new FileInfo(path).Length > LyricJsonReader.MaxLength) { Say("ファイルが大きすぎます（上限 2MB）。", MessageType.Error); return; }
+            json = File.ReadAllText(path, Encoding.UTF8);
+            Invalidate();
+            Say("読み込みました: " + path + "\n「検証してプレビュー」を押してください。", MessageType.Info);
+            GUI.FocusControl(null);
+        }
+
+        void Guard(Action action)
+        {
+            try { action(); }
+            catch (Exception ex) { Debug.LogException(ex); Say(ex.GetBaseException().Message, MessageType.Error); }
+        }
+    }
+}
