@@ -47,6 +47,7 @@ namespace LyricParticleLive
         public LyricParticleLayer layer;
         public int planTrack = -1, line = -1;          // -1 = not split by track / line
         public readonly List<LyricFusionWindow> windows = new List<LyricFusionWindow>();
+        public int particlesPerBurst;                  // layer.count after the thinning entry's countScale
         public int peakParticles;                      // exact peak of simultaneously alive particles of this group (all particles live `lifetime`)
         public int BurstCount { get { int n = 0; foreach (var w in windows) n += w.bursts.Count; return n; } }
         public float MaxWindowLength { get { float m = 0; foreach (var w in windows) m = Mathf.Max(m, w.Length); return m; } }
@@ -59,15 +60,37 @@ namespace LyricParticleLive
         public float systemTime;     // ParticleSystem time to Simulate() to when scrubbing; 0 when inactive
     }
 
+    // Counts for one layer or one track: matched = events that fit the layer (before thinning), omitted = left out by the preset, used = baked as bursts.
+    public sealed class LyricFusionStat
+    {
+        public string name;
+        public int index = -1;
+        public int matched, omitted, used;
+    }
+
     public sealed class LyricFusionPlan
     {
         public float duration;
         public readonly List<LyricFusionEmitter> emitters = new List<LyricFusionEmitter>();
         public readonly List<string> errors = new List<string>();
         public readonly List<string> warnings = new List<string>();
+        public readonly List<LyricFusionStat> layerStats = new List<LyricFusionStat>();
+        public readonly List<LyricFusionStat> trackStats = new List<LyricFusionStat>();
+        public LyricParticleBudgetPreset preset;
+        public int eventsOmitted;                        // omitted by the budget preset on purpose (0 for Full)
         public int eventsTotal, eventsMatched, eventsUsed, duplicatesRemoved, eventsOutOfRange, burstsTotal, maxBurstsPerSystem;
         public int peakParticlesGlobal, sumOfSystemPeaks, systemCount;
         public bool IsValid { get { return errors.Count == 0; } }
+
+        // Where the events went, per track and per layer. "omitted" = left out on purpose by the budget preset (always 0 for Full).
+        public string FormatBreakdown()
+        {
+            var sb = new StringBuilder();
+            sb.Append("プリセット: " + preset + "　対象 " + eventsMatched + " → 省略 " + eventsOmitted + " → 使用 " + eventsUsed + "\n");
+            foreach (var t in trackStats) sb.Append("  トラック " + t.name + "\t対象 " + t.matched + "\t省略 " + t.omitted + "\t使用 " + t.used + "\n");
+            foreach (var l in layerStats) sb.Append("  レイヤー " + l.name + "\t対象 " + l.matched + "\t省略 " + l.omitted + "\t使用 " + l.used + "\n");
+            return sb.ToString();
+        }
     }
 
     public static class LyricFusionTsv
@@ -127,12 +150,13 @@ namespace LyricParticleLive
             var assembled = new Dictionary<string, Vector3>();
             foreach (var e in unique) if (e.kind == LyricGpuEventKind.Assembled) assembled[e.planTrack + "|" + e.line + "|" + e.character] = e.position;
 
+            plan.preset = settings.budgetPreset;
             var usedNames = new List<string>();
             for (int li = 0; li < settings.layers.Count; li++)
             {
                 var layer = settings.layers[li];
                 if (!layer.enabled || layer.count <= 0) continue;
-                var order = new List<string>(); var groups = new Dictionary<string, List<LyricGpuEvent>>();
+                var matched = new List<LyricGpuEvent>();
                 foreach (var original in unique)
                 {
                     var e = original;
@@ -140,17 +164,33 @@ namespace LyricParticleLive
                     if (layer.anchor == LyricParticleAnchor.Assembled && assembled.TryGetValue(e.planTrack + "|" + e.line + "|" + e.character, out anchored)) e.position = anchored;
                     if (e.kind != layer.trigger || (layer.track >= 0 && e.planTrack != layer.track)) continue;
                     if (e.time < -Eps || e.time > duration - Eps) { plan.eventsOutOfRange++; continue; }
-                    plan.eventsMatched++;
+                    matched.Add(e);
+                }
+                plan.eventsMatched += matched.Count;
+
+                // budget preset: deliberate, deterministic thinning. Full (no entry) keeps every event.
+                var thinning = LyricFusionBudget.ThinningFor(settings, layer.name);
+                var keep = LyricFusionBudget.Select(matched, layer.name, thinning, settings.accents);
+                var layerStat = new LyricFusionStat { name = layer.name, index = li, matched = matched.Count };
+                var order = new List<string>(); var groups = new Dictionary<string, List<LyricGpuEvent>>();
+                for (int i = 0; i < matched.Count; i++)
+                {
+                    var e = matched[i];
+                    var trackStat = TrackStat(plan, e.planTrack, trackNames);
+                    trackStat.matched++;
+                    if (!keep[i]) { layerStat.omitted++; trackStat.omitted++; plan.eventsOmitted++; continue; }
+                    layerStat.used++; trackStat.used++;
                     string key = settings.grouping == LyricParticleGrouping.PerLayer ? "" : settings.grouping == LyricParticleGrouping.PerTrack ? e.planTrack.ToString("D3") : e.planTrack.ToString("D3") + "_" + e.line.ToString("D3");
                     List<LyricGpuEvent> list;
                     if (!groups.TryGetValue(key, out list)) { list = new List<LyricGpuEvent>(); groups[key] = list; order.Add(key); }
                     list.Add(e);
                 }
+                plan.layerStats.Add(layerStat);
                 order.Sort(StringComparer.Ordinal);
                 foreach (var key in order)
                 {
                     var list = groups[key];
-                    var emitter = new LyricFusionEmitter { layerIndex = li, layer = layer };
+                    var emitter = new LyricFusionEmitter { layerIndex = li, layer = layer, particlesPerBurst = LyricFusionBudget.ParticlesPerBurst(layer, thinning) };
                     if (settings.grouping != LyricParticleGrouping.PerLayer) emitter.planTrack = list[0].planTrack;
                     if (settings.grouping == LyricParticleGrouping.PerLine) emitter.line = list[0].line;
                     emitter.name = LyricExportNaming.Unique(EmitterName(layer, emitter, trackNames), usedNames);
@@ -174,8 +214,9 @@ namespace LyricParticleLive
                         plan.errors.Add("エミッター「" + emitter.name + "」のバースト数（" + emitter.BurstCount + "）が上限（" + settings.maxBurstsPerEmitter + "）を超えました。グルーピングを分けるか、粒子演出の対象イベントを減らしてください。");
                 }
             }
+            plan.trackStats.Sort(delegate (LyricFusionStat a, LyricFusionStat b) { return a.index.CompareTo(b.index); });
             if (plan.maxBurstsPerSystem > LyricFusionLimits.MaxBurstsPerSystem) plan.errors.Add("内部エラー：1つのParticle Systemのバースト数（" + plan.maxBurstsPerSystem + "）がUnityの上限（" + LyricFusionLimits.MaxBurstsPerSystem + "）を超えています。");
-            if (plan.eventsMatched != plan.burstsTotal) plan.errors.Add("内部エラー：粒子演出の対象イベント " + plan.eventsMatched + " 件のうちバーストになったのは " + plan.burstsTotal + " 件です（欠落）。");
+            if (plan.eventsMatched - plan.eventsOmitted != plan.burstsTotal) plan.errors.Add("内部エラー：粒子演出の対象イベント " + plan.eventsMatched + " 件のうち、プリセットで省略した " + plan.eventsOmitted + " 件を除いてバーストになったのは " + plan.burstsTotal + " 件です（欠落）。");
             if (plan.burstsTotal > settings.maxBurstsTotal) plan.errors.Add("バースト総数（" + plan.burstsTotal + "）が上限（" + settings.maxBurstsTotal + "）を超えました。");
             var all = new List<float[]>();
             foreach (var e in plan.emitters) all.AddRange(Intervals(e));
@@ -183,7 +224,18 @@ namespace LyricParticleLive
             if (plan.peakParticlesGlobal > settings.maxParticlesTotal) plan.errors.Add("同時粒子数の最大見込み（" + plan.peakParticlesGlobal + "）が上限（" + settings.maxParticlesTotal + "）を超えました。粒子数・寿命を下げてください。");
             if (plan.eventsOutOfRange > 0) plan.warnings.Add("曲の長さの外のイベント " + plan.eventsOutOfRange + " 件は粒子演出から除外しました。");
             if (plan.emitters.Count == 0) plan.warnings.Add("粒子演出の対象イベントがありません。");
+            if (plan.eventsOmitted > 0) plan.warnings.Add("プリセット「" + settings.budgetPreset + "」により " + plan.eventsOmitted + " / " + plan.eventsMatched + " 件のイベントを意図的に省略しました。");
+            if (plan.systemCount > settings.softMaxParticleSystems)
+                plan.warnings.Add("Particle System数（" + plan.systemCount + "）が目安（" + settings.softMaxParticleSystems + "）を超えています。演出は自動では削除しません。BalancedまたはLightのプリセット、間引き、グルーピング（PerLayer）、アクセント範囲を見直してください。");
             return plan;
+        }
+
+        static LyricFusionStat TrackStat(LyricFusionPlan plan, int track, IList<string> trackNames)
+        {
+            foreach (var t in plan.trackStats) if (t.index == track) return t;
+            var stat = new LyricFusionStat { index = track, name = trackNames != null && track >= 0 && track < trackNames.Count ? trackNames[track] : "T" + track };
+            plan.trackStats.Add(stat);
+            return stat;
         }
 
         static string EmitterName(LyricParticleLayer layer, LyricFusionEmitter e, IList<string> trackNames)
@@ -213,7 +265,7 @@ namespace LyricParticleLive
             foreach (var e in events)
             {
                 float ws = e.time - s.leadSeconds, we = e.time + tail;
-                if (current.Count > 0 && ws <= ce + s.restartGap) { ce = Mathf.Max(ce, we); current.Add(e); continue; }
+                if (current.Count > 0 && ws <= ce + s.restartGap + s.mergeIdleGap) { ce = Mathf.Max(ce, we); current.Add(e); continue; }
                 if (current.Count > 0) Split(emitter, current, tail, s, duration, plan);
                 current = new List<LyricGpuEvent> { e }; ce = we;
             }
@@ -237,7 +289,7 @@ namespace LyricParticleLive
             foreach (var e in events)
             {
                 if (e.time >= w.end - Eps) { plan.eventsOutOfRange++; continue; }   // would burst after the emitter is switched off
-                w.bursts.Add(new LyricFusionBurst { time = e.time - w.start, absolute = e.time, count = emitter.layer.count, line = e.line, character = e.character });
+                w.bursts.Add(new LyricFusionBurst { time = e.time - w.start, absolute = e.time, count = emitter.particlesPerBurst, line = e.line, character = e.character });
                 lo = new Vector3(Mathf.Min(lo.x, e.position.x), Mathf.Min(lo.y, e.position.y), Mathf.Min(lo.z, e.position.z));
                 hi = new Vector3(Mathf.Max(hi.x, e.position.x), Mathf.Max(hi.y, e.position.y), Mathf.Max(hi.z, e.position.z));
             }
@@ -362,7 +414,8 @@ namespace LyricParticleLive
     {
         public bool measured;
         public int particleSystems, gpuRenderers, particleRenderers, rendererTotal, materials, animationBindings, animationKeyframes;
-        public int emitterGroups, peakParticlesGlobal, maxParticlesSetOnSystems, bursts, eventsTotal, eventsMatched, eventsUsed, assetFiles, maxBurstsPerSystem;
+        public int emitterGroups, peakParticlesGlobal, maxParticlesSetOnSystems, bursts, eventsTotal, eventsMatched, eventsOmitted, eventsUsed, assetFiles, maxBurstsPerSystem;
+        public LyricParticleBudgetPreset preset;
         public int burstsSet = -1, burstsReadBack = -1;     // -1 = not done (needs Unity); filled in by the exporter
         public int missingEvents;                            // matched events that did not become a burst (calculated) / planned bursts missing after read-back (measured)
 
@@ -372,8 +425,8 @@ namespace LyricParticleLive
             {
                 particleSystems = plan.systemCount, emitterGroups = plan.emitters.Count, gpuRenderers = gpu.renderers, particleRenderers = plan.systemCount,
                 peakParticlesGlobal = plan.peakParticlesGlobal, maxParticlesSetOnSystems = plan.sumOfSystemPeaks, bursts = plan.burstsTotal,
-                eventsTotal = plan.eventsTotal, eventsMatched = plan.eventsMatched, eventsUsed = plan.eventsUsed,
-                maxBurstsPerSystem = plan.maxBurstsPerSystem, missingEvents = plan.eventsMatched - plan.burstsTotal
+                eventsTotal = plan.eventsTotal, eventsMatched = plan.eventsMatched, eventsOmitted = plan.eventsOmitted, preset = plan.preset, eventsUsed = plan.eventsUsed,
+                maxBurstsPerSystem = plan.maxBurstsPerSystem, missingEvents = plan.eventsMatched - plan.eventsOmitted - plan.burstsTotal
             };
             r.rendererTotal = r.gpuRenderers + r.particleRenderers;
             r.materials = gpu.materials + (plan.systemCount > 0 ? 1 : 0);
@@ -392,7 +445,8 @@ namespace LyricParticleLive
             Row(sb, "Material数", materials);
             Row(sb, "Animation Binding数", animationBindings); Row(sb, "キーフレーム数", animationKeyframes);
             Row(sb, "最大同時粒子数（全体の見込み）", peakParticlesGlobal); Row(sb, "各システムのmaxParticles合計（上限設定の和）", maxParticlesSetOnSystems);
-            Row(sb, "入力イベント数（TSV）", eventsTotal); Row(sb, "粒子演出の対象イベント数", eventsMatched); Row(sb, "実際に使用するイベント数", eventsUsed);
+            sb.Append("出力プリセット\t" + preset + "\n");
+            Row(sb, "入力イベント数（TSV）", eventsTotal); Row(sb, "粒子演出の対象イベント数", eventsMatched); Row(sb, "プリセットによる省略イベント数（意図的）", eventsOmitted); Row(sb, "実際に使用するイベント数", eventsUsed);
             Row(sb, "計画Burst総数", bursts); Row(sb, "最大Burst数 / System（Unity上限 " + LyricFusionLimits.MaxBurstsPerSystem + "）", maxBurstsPerSystem);
             Row(sb, "Exporterが設定したBurst総数", burstsSet, "未実施（Unityで出力した時のみ）");
             Row(sb, "Unityで読み戻したBurst総数", burstsReadBack, "未測定（Unityで出力した時のみ）");

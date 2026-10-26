@@ -231,7 +231,8 @@ namespace LyricParticleLive
             }
             report.emitterGroups = r.plan.emitters.Count; report.peakParticlesGlobal = r.plan.peakParticlesGlobal; report.bursts = r.plan.burstsTotal;
             report.maxBurstsPerSystem = r.plan.maxBurstsPerSystem; report.eventsMatched = r.plan.eventsMatched;
-            report.missingEvents = report.burstsReadBack >= 0 ? r.plan.burstsTotal - report.burstsReadBack : r.plan.eventsMatched - r.plan.burstsTotal;
+            report.eventsOmitted = r.plan.eventsOmitted; report.preset = r.plan.preset;
+            report.missingEvents = report.burstsReadBack >= 0 ? r.plan.burstsTotal - report.burstsReadBack : r.plan.eventsMatched - r.plan.eventsOmitted - r.plan.burstsTotal;
             report.eventsTotal = r.plan.eventsTotal; report.eventsUsed = r.plan.eventsUsed;
             return report;
         }
@@ -241,6 +242,7 @@ namespace LyricParticleLive
             var sb = new System.Text.StringBuilder();
             sb.Append("Particle Fusion V1 計測メモ（見た目・GPU/CPU負荷・VRChat実機は未測定）\n\n");
             sb.Append("[算出値]\n" + r.calculated.Format() + "\n[Unityで読み戻した値]\n" + r.measured.Format() + "\n");
+            sb.Append("\n[イベントの内訳]\n" + plan.FormatBreakdown());
             sb.Append("最大同時粒子数は全窓のバーストと寿命から数えた見込みで、実際にGPU/CPUがどれだけ負荷を受けるかを示す値ではありません。\n");
             sb.Append("\nParticle System（活動窓）一覧\n");
             foreach (var e in plan.emitters)

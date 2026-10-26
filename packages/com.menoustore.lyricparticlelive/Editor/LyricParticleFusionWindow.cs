@@ -24,6 +24,8 @@ namespace LyricParticleLive
         LyricParticleFusionResult last;
         GameObject previewRoot; float previewTime;
         Vector2 scroll;
+        LyricParticleBudgetPreset pendingPreset;
+        string forecastText;
 
         [MenuItem("Meno Tools/Lyric Particle Live/Particle Fusion/Particle Fusion V1", false, 150)]
         static void Open() { GetWindow<LyricParticleFusionWindow>("Particle Fusion V1"); }
@@ -87,6 +89,42 @@ namespace LyricParticleLive
             if (settings)
             {
                 EditorGUILayout.Space();
+                EditorGUILayout.LabelField("出力サイズ（プリセットと予測）", EditorStyles.boldLabel);
+                EditorGUILayout.HelpBox("Full＝全イベント（B2.1と同じ）。Balanced／Lightはイベントを決まった規則で意図的に間引きます（省略件数は予測とレポートに出ます）。プリセットを適用すると間引き設定が書き換わり、その後も手動で調整できます。演出が多すぎても自動では削除しません。", MessageType.None);
+                EditorGUILayout.LabelField("現在のプリセット", settings.budgetPreset.ToString());
+                pendingPreset = (LyricParticleBudgetPreset)EditorGUILayout.Popup("適用するプリセット", (int)pendingPreset, LyricParticleBudgets.Names);
+                EditorGUILayout.BeginHorizontal();
+                if (GUILayout.Button("プリセットを適用"))
+                {
+                    Undo.RecordObject(settings, "Apply Particle Fusion preset");
+                    LyricParticleBudgets.Apply(settings, pendingPreset);
+                    EditorUtility.SetDirty(settings);
+                    settingsEditor = null;
+                    forecastText = null;
+                }
+                if (GUILayout.Button("手動調整としてCustomに記録"))
+                {
+                    Undo.RecordObject(settings, "Mark Particle Fusion settings custom");
+                    settings.budgetPreset = LyricParticleBudgetPreset.Custom;
+                    EditorUtility.SetDirty(settings);
+                }
+                EditorGUILayout.EndHorizontal();
+                using (new EditorGUI.DisabledScope(!performance))
+                {
+                    EditorGUILayout.BeginHorizontal();
+                    if (GUILayout.Button("現在の設定で予測")) Run(delegate { forecastText = LyricFusionForecaster.Forecast(performance, settings, CurrentGpuOptions()).Format(); });
+                    if (GUILayout.Button("Full / Balanced / Light を比較")) Run(delegate
+                    {
+                        var list = LyricFusionForecaster.Compare(performance, settings, CurrentGpuOptions());
+                        forecastText = LyricFusionForecast.FormatTable(list) + "\n" + string.Join("\n", list.Select(f => f.Format()).ToArray());
+                    });
+                    EditorGUILayout.EndHorizontal();
+                }
+                if (!string.IsNullOrEmpty(forecastText))
+                    EditorGUILayout.TextArea(forecastText, GUILayout.MinHeight(140));
+                EditorGUILayout.HelpBox("予測は計画から計算した値で、Prefabを作る前に確認できます。GPU／CPU負荷やFPSは測っていません（Unity・VRChat実機で確認）。", MessageType.None);
+
+                EditorGUILayout.Space();
                 EditorGUILayout.LabelField("粒子演出の設定（レイヤー＝イベントと見た目の割り当て）", EditorStyles.boldLabel);
                 if (settingsEditor == null) settingsEditor = Editor.CreateEditor(settings);
                 EditorGUI.BeginChangeCheck();
@@ -117,13 +155,18 @@ namespace LyricParticleLive
         void DoExport(string outputFolder)
         {
             EnsureFolder(outputFolder);
-            var options = new LyricGpuBuildOptions { grouping = grouping, rebuildAtFraction = rebuildAt, rebuildSeconds = rebuildSeconds };
+            var options = CurrentGpuOptions();
             last = LyricParticleFusionExporter.Export(performance, settings, options, outputFolder);
             message = last.folder + "\n\n" + last.measured.Format();
             failed = false;
             Debug.Log("[LyricFusion] " + last.folder + "\n" + last.calculated.Format() + "\n" + last.measured.Format());
             Selection.activeObject = AssetDatabase.LoadAssetAtPath<Object>(last.prefabPath);
             EditorGUIUtility.PingObject(Selection.activeObject);
+        }
+
+        LyricGpuBuildOptions CurrentGpuOptions()
+        {
+            return new LyricGpuBuildOptions { grouping = grouping, rebuildAtFraction = rebuildAt, rebuildSeconds = rebuildSeconds };
         }
 
         void Run(Action action)

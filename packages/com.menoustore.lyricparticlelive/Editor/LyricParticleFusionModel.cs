@@ -23,6 +23,40 @@ namespace LyricParticleLive
         PerLine     // one emitter per layer, track and line (closest to the glyphs)
     }
 
+    // Output size presets (Phase B3B). Full = every event (identical to B2.1). Balanced / Light thin events on purpose and record it.
+    // Custom = the thinning list was edited by hand after (or without) applying a preset.
+    public enum LyricParticleBudgetPreset
+    {
+        Full,
+        Balanced,
+        Light,
+        Custom
+    }
+
+    // Deterministic, per-layer event thinning. All rules are plain functions of the event times / track / line / character order,
+    // never of text analysis, so the same input and settings always give the same events (see LyricFusionBudget.Select).
+    [Serializable]
+    public class LyricLayerThinning
+    {
+        public string layer = "";       // LyricParticleLayer.name this entry belongs to
+        public int keepEvery = 1;       // 1 = every event; N = every Nth event of each (track, line) in time order (the first is always kept); 0 = none
+        public float minSpacing;        // seconds; an event closer than this to the previous kept event of the same layer and track is omitted (0 = off)
+        public int maxPerLine;          // 0 = unlimited; otherwise at most this many per (track, line), spread evenly including first and last
+        public float countScale = 1;    // multiplies the particles per burst, to keep the look when events are fewer
+
+        public LyricLayerThinning Copy() { return (LyricLayerThinning)MemberwiseClone(); }
+    }
+
+    // A time range in which thinning is lifted (chorus, key phrases): every event of the layer inside it is kept, even if the preset removes the layer.
+    [Serializable]
+    public class LyricParticleAccent
+    {
+        public float start, end;        // seconds on the shared _SongTime axis, start <= time <= end
+        public string layer = "";       // layer name; empty = every layer
+
+        public LyricParticleAccent Copy() { return (LyricParticleAccent)MemberwiseClone(); }
+    }
+
     // Where the particles of a layer are placed: at the position the trigger event itself reports, or where the same glyph is
     // when its entrance has finished (an Appear event is reported at the glyph's displaced entrance position, e.g. far behind it).
     public enum LyricParticleAnchor
@@ -64,10 +98,29 @@ namespace LyricParticleLive
         public float regionPadding = .15f;      // m, added around the events of one activity window
         public float leadSeconds = .1f;         // an emitter is switched on this long before its first burst
         public float restartGap = .05f;         // activity windows closer than this are merged (an emitter needs one inactive moment to restart)
-        public int maxBurstsPerEmitter = 400;
-        public int maxBurstsTotal = 2000;
+        public float mergeIdleGap;              // B3B: also merge windows separated by up to this many seconds of silence (0 = off, as in B2.1). A merged Particle System stays switched on, emitting nothing, while it waits; fewer systems.
+        public int maxBurstsPerEmitter = 1000; // B3B: raised from 400 / 2000 so that Light can plan a full-length song; only affects newly created settings
+        public int maxBurstsTotal = 4000;
         public int maxParticlesTotal = 3000;    // limit for the global peak of simultaneously alive particles
         public List<LyricParticleLayer> layers = new List<LyricParticleLayer>();
+
+        // Output size (B3B). The defaults reproduce B2.1 exactly: no thinning, no accents.
+        public LyricParticleBudgetPreset budgetPreset = LyricParticleBudgetPreset.Full;
+        public List<LyricLayerThinning> thinning = new List<LyricLayerThinning>();
+        public List<LyricParticleAccent> accents = new List<LyricParticleAccent>();
+        public int softMaxParticleSystems = 64; // advice only: above this the plan warns and suggests a lighter preset, nothing is removed automatically
+
+        public LyricParticleFusionSettings Clone()
+        {
+            var c = ScriptableObject.CreateInstance<LyricParticleFusionSettings>();
+            c.name = name; c.grouping = grouping; c.regionPadding = regionPadding; c.leadSeconds = leadSeconds; c.restartGap = restartGap; c.mergeIdleGap = mergeIdleGap;
+            c.maxBurstsPerEmitter = maxBurstsPerEmitter; c.maxBurstsTotal = maxBurstsTotal; c.maxParticlesTotal = maxParticlesTotal;
+            c.budgetPreset = budgetPreset; c.softMaxParticleSystems = softMaxParticleSystems;
+            foreach (var l in layers) c.layers.Add(l == null ? null : l.Copy());
+            foreach (var t in thinning) c.thinning.Add(t == null ? null : t.Copy());
+            foreach (var a in accents) c.accents.Add(a == null ? null : a.Copy());
+            return c;
+        }
 
         public static LyricParticleFusionSettings CreateDefault()
         {
@@ -77,6 +130,36 @@ namespace LyricParticleLive
             s.layers.AddRange(LyricParticlePresets.ScatterSparks());
             s.layers.AddRange(LyricParticlePresets.RebuildGlow());
             return s;
+        }
+
+        void ValidateBudget(List<string> errors)
+        {
+            if (!Enum.IsDefined(typeof(LyricParticleBudgetPreset), budgetPreset)) errors.Add("不明なプリセットです。");
+            var names = new List<string>();
+            foreach (var l in layers) if (l != null) names.Add(l.name);
+            var seen = new List<string>();
+            if (thinning == null) { errors.Add("間引き設定がありません。"); }
+            else
+                for (int i = 0; i < thinning.Count; i++)
+                {
+                    var t = thinning[i]; string p = "間引き" + (i + 1) + (t == null ? "" : "「" + t.layer + "」") + "：";
+                    if (t == null) { errors.Add(p + "空です。"); continue; }
+                    if (!names.Contains(t.layer)) errors.Add(p + "対応するレイヤーがありません。");
+                    if (seen.Contains(t.layer)) errors.Add(p + "同じレイヤーの間引きが重複しています。");
+                    seen.Add(t.layer);
+                    if (t.keepEvery < 0 || t.keepEvery > 1000) errors.Add(p + "Keep Everyは0〜1000にしてください。");
+                    if (!Finite(t.minSpacing) || t.minSpacing < 0 || t.minSpacing > 60) errors.Add(p + "Min Spacingは0〜60秒にしてください。");
+                    if (t.maxPerLine < 0 || t.maxPerLine > 1000) errors.Add(p + "Max Per Lineは0〜1000にしてください。");
+                    if (!Finite(t.countScale) || t.countScale <= 0 || t.countScale > 8) errors.Add(p + "Count Scaleは0より大きく8以下にしてください。");
+                }
+            if (accents == null) { errors.Add("アクセント範囲がありません。"); return; }
+            for (int i = 0; i < accents.Count; i++)
+            {
+                var a = accents[i]; string p = "アクセント" + (i + 1) + "：";
+                if (a == null) { errors.Add(p + "空です。"); continue; }
+                if (!Finite(a.start) || !Finite(a.end) || a.start < 0 || !(a.end > a.start)) errors.Add(p + "開始は0以上、終了は開始より後にしてください。");
+                if (!string.IsNullOrEmpty(a.layer) && !names.Contains(a.layer)) errors.Add(p + "対応するレイヤー「" + a.layer + "」がありません。");
+            }
         }
 
         static bool Finite(float f) { return !float.IsNaN(f) && !float.IsInfinity(f); }
@@ -90,7 +173,10 @@ namespace LyricParticleLive
             if (!Finite(leadSeconds) || leadSeconds < 0 || leadSeconds > 2) errors.Add("Lead Secondsは0〜2秒にしてください。");
             if (!Finite(restartGap) || restartGap < .02f || restartGap > 5) errors.Add("Restart Gapは0.02〜5秒にしてください。");
             if (maxBurstsPerEmitter < 1 || maxBurstsTotal < 1 || maxParticlesTotal < 1) errors.Add("イベント数・粒子数の上限は1以上にしてください。");
+            if (!Finite(mergeIdleGap) || mergeIdleGap < 0 || mergeIdleGap > 60) errors.Add("Merge Idle Gapは0〜60秒にしてください。");
+            if (softMaxParticleSystems < 1) errors.Add("Particle System数の目安は1以上にしてください。");
             if (layers == null) return errors;
+            ValidateBudget(errors);
             for (int i = 0; i < layers.Count; i++)
             {
                 var l = layers[i];
