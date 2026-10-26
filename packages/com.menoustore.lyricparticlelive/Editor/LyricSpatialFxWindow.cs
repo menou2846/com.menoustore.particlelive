@@ -118,7 +118,7 @@ namespace LyricParticleLive
         {
             var e = settings.events[i];
             if (e == null) { settings.events.RemoveAt(i); return false; }
-            string title = (i + 1) + ". " + LyricSpatialFxParams.IdOf(e.type) + (string.IsNullOrEmpty(e.label) ? "" : "「" + e.label + "」") + "  " + e.start.ToString("0.##") + "s +" + e.duration.ToString("0.##") + "s";
+            string title = (i + 1) + ". " + (string.IsNullOrEmpty(e.aiKey) ? "" : "[AI提案] ") + LyricSpatialFxParams.IdOf(e.type) + (string.IsNullOrEmpty(e.label) ? "" : "「" + e.label + "」") + "  " + e.start.ToString("0.##") + "s +" + e.duration.ToString("0.##") + "s";
             EditorGUILayout.BeginVertical("box");
             EditorGUILayout.BeginHorizontal();
             open[i] = EditorGUILayout.Foldout(open[i], title, true);

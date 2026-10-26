@@ -21,6 +21,8 @@ namespace LyricParticleLive
     public class LyricSpatialFxEvent
     {
         public string label = "";
+        // D2: non-empty = created from an AI Director suggestion (key of LyricMoodSpatialFx). Empty = made by hand and never touched by the AI apply.
+        public string aiKey = "";
         public LyricSpatialFxType type = LyricSpatialFxType.Ripple;
         // Timing. Absolute: start = performance seconds. LineStart / LineEnd: start = seconds relative to the line's time on that track.
         public LyricSpatialFxAnchor anchor = LyricSpatialFxAnchor.Absolute;

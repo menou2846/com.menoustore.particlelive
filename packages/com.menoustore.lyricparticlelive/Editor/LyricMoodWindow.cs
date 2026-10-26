@@ -20,6 +20,9 @@ namespace LyricParticleLive
         [SerializeField] LyricPerformance performance;
         [SerializeField] LyricSong singleSong;
         [SerializeField] LyricParticleFusionSettings settings;
+        // D2: Spatial FX settings the ripple / magicCircle suggestions can be applied to (own approval, own Undo step)
+        [SerializeField] LyricSpatialFxSettings spatialSettings;
+        [SerializeField] bool spatialRemoveStale, spatialFoldout = true;
         [SerializeField] string songTitle = "", artist = "", genre = "", impression = "", wishes = "", avoid = "";
         [SerializeField] float userBpm;
         [SerializeField] bool audioAttached;
@@ -302,8 +305,10 @@ namespace LyricParticleLive
             {
                 GUILayout.Label("適用されない提案（未実装・特殊演出）", EditorStyles.boldLabel);
                 foreach (var u in plan.Unapplied)
-                    EditorGUILayout.HelpBox(u.Effect + " — " + u.Status + (u.HasRange ? " / " + Sec(u.Start) + "〜" + Sec(u.End) : "") + (string.IsNullOrEmpty(u.Note) ? "" : "\n" + u.Note), MessageType.None);
+                    EditorGUILayout.HelpBox(u.Effect + " — " + u.Status + (u.HasRange ? " / " + Sec(u.Start) + "〜" + Sec(u.End) : "") + (string.IsNullOrEmpty(u.Note) ? "" : "\n" + u.Note)
+                        + (LyricMoodSpatialFx.IsSpatialFxId(u.Effect) ? "\n※ この「適用」ボタンでは適用されません。Spatial FXとして下の欄で別に確認・承認できます。" : ""), MessageType.None);
             }
+            DrawSpatialFx();
 
             GUILayout.Space(4);
             GUILayout.Label("適用対象", EditorStyles.boldLabel);
@@ -496,6 +501,57 @@ namespace LyricParticleLive
             compare = null; compareKey = null;
             Say("Before を読み込みました: " + path, MessageType.Info);
             GUI.FocusControl(null);
+        }
+
+        // ---------- D2: Spatial FX proposals (read only until approved) ----------
+
+        void DrawSpatialFx()
+        {
+            if (parsed == null || !parsed.Ok || plan == null) return;
+            if (!parsed.Doc.Suggestions.Exists(x => LyricMoodSpatialFx.IsSpatialFxId(x.Effect))) return;
+            GUILayout.Space(4);
+            spatialFoldout = EditorGUILayout.Foldout(spatialFoldout, "Spatial FX（空間波紋・魔法陣）の提案 — 別枠で確認・承認", true);
+            if (!spatialFoldout) return;
+            spatialSettings = (LyricSpatialFxSettings)EditorGUILayout.ObjectField("Spatial FX設定", spatialSettings, typeof(LyricSpatialFxSettings), false);
+            spatialRemoveStale = EditorGUILayout.ToggleLeft("今回の提案にない、以前のAI提案で追加したイベントも削除する（手動で作ったイベントは対象外）", spatialRemoveStale);
+            var sp = LyricMoodSpatialFx.Plan(parsed.Doc, spatialSettings, performance, plan.Duration, spatialRemoveStale);
+            EditorGUILayout.HelpBox("提案（suggestions）にあるのは種類・開始・終了・メモだけです。位置・回転・半径・色などはAIが決めたものではなく、このツールの既定値です。プレビューでは何も変更しません。承認すると、既存のイベント（手動作成分を含む）を残したまま追加・更新します。位置と回転はSpatial FXウィンドウで調整できます。", MessageType.None);
+            foreach (string e in sp.Errors) EditorGUILayout.HelpBox(e, MessageType.Error);
+            foreach (string w in sp.Warnings) EditorGUILayout.HelpBox(w, MessageType.Warning);
+            foreach (var r in sp.Rows)
+            {
+                EditorGUILayout.BeginVertical(EditorStyles.helpBox);
+                EditorGUILayout.LabelField("[" + (r.Change == MoodSpatialFxChange.Add ? "追加" : r.Change == MoodSpatialFxChange.Update ? "更新" : r.Change == MoodSpatialFxChange.Remove ? "削除" : "変更なし") + "] " + r.Detail, EditorStyles.boldLabel);
+                if (r.Event != null) EditorGUILayout.LabelField(LyricMoodSpatialFx.Describe(r.Event), EditorStyles.wordWrappedLabel);
+                if (r.Change != MoodSpatialFxChange.Remove)
+                {
+                    EditorGUILayout.LabelField("AI指定: " + string.Join(", ", r.AiFields.ToArray()) + "（" + r.AiStart.ToString("0.###") + "〜" + r.AiEnd.ToString("0.###") + "秒）", EditorStyles.miniLabel);
+                    EditorGUILayout.LabelField("既定値: " + string.Join(", ", r.DefaultFields.ToArray()), EditorStyles.miniLabel);
+                    if (!string.IsNullOrEmpty(r.Note)) EditorGUILayout.LabelField("AIのメモ: " + r.Note, EditorStyles.wordWrappedLabel);
+                }
+                EditorGUILayout.EndVertical();
+            }
+            EditorGUILayout.LabelField("追加 " + sp.Count(MoodSpatialFxChange.Add) + " / 更新 " + sp.Count(MoodSpatialFxChange.Update) + " / 削除 " + sp.Count(MoodSpatialFxChange.Remove) + " / 変更なし " + sp.Count(MoodSpatialFxChange.Unchanged));
+            if (sp.Errors.Count == 0 && sp.Changes == 0 && sp.HasSettings) EditorGUILayout.HelpBox("現在のSpatial FX設定との差はありません（変更なし）。", MessageType.Info);
+            using (new EditorGUI.DisabledScope(!sp.CanApply || checkedJson != json))
+                if (GUILayout.Button("Spatial FXの提案を適用（Undo可）", GUILayout.Height(26))) Guard(delegate { ApplySpatialFx(); });
+        }
+
+        void ApplySpatialFx()
+        {
+            if (checkedJson != json || parsed == null || !parsed.Ok || plan == null) { Say("先に検証してください。", MessageType.Warning); return; }
+            var preview = LyricMoodSpatialFx.Plan(parsed.Doc, spatialSettings, performance, plan.Duration, spatialRemoveStale);
+            if (!preview.CanApply) { Say("Spatial FXの提案を適用できません。何も変更していません。", MessageType.Error); return; }
+            if (!EditorUtility.DisplayDialog("Spatial FXの提案を適用", "追加 " + preview.Count(MoodSpatialFxChange.Add) + " / 更新 " + preview.Count(MoodSpatialFxChange.Update) + " / 削除 " + preview.Count(MoodSpatialFxChange.Remove) + " 件を「" + spatialSettings.name + "」へ適用します。位置・半径・色などは既定値です。Ctrl+Zで元に戻せます。", "適用", "キャンセル")) return;
+            Undo.IncrementCurrentGroup();
+            int group = Undo.GetCurrentGroup();
+            MoodSpatialFxPlan result;
+            try { result = LyricMoodSpatialFx.ApplyChecked(parsed.Doc, spatialSettings, performance, plan.Duration, spatialRemoveStale, delegate (LyricSpatialFxSettings s) { Undo.RecordObject(s, "Apply Spatial FX suggestions"); }); }
+            catch { Undo.RevertAllDownToGroup(group); throw; }
+            if (!result.CanApply) { Say("Spatial FXの提案を適用できませんでした。何も変更していません。", MessageType.Error); return; }
+            Undo.SetCurrentGroupName("Apply Spatial FX suggestions");
+            EditorUtility.SetDirty(spatialSettings);
+            Say("Spatial FXのイベントを " + result.Changes + " 件適用しました。Ctrl+Zで元に戻せます。位置・回転・色はSpatial FXウィンドウで調整してください。", MessageType.Info);
         }
 
         static void DrawChange(string scope, DirectionChange c)
