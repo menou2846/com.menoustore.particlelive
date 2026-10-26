@@ -205,8 +205,11 @@ namespace LyricParticleLive
             var colors = ps.colorOverLifetime;
             colors.enabled = true;
             var gradient = new Gradient();
+            // D3B-4A.1: particles that fly in to a glyph get brighter on the way and are brightest when they land (the old fade-out hid the arrival).
+            bool arrive = layer.style == LyricParticleStyle.Gather && layer.timing == LyricParticleTiming.ArriveAtAssembled;
             gradient.SetKeys(new[] { new GradientColorKey(Color.white, 0), new GradientColorKey(Color.white, 1) },
-                new[] { new GradientAlphaKey(0, 0), new GradientAlphaKey(1, .15f), new GradientAlphaKey(0, 1) });
+                arrive ? new[] { new GradientAlphaKey(0, 0), new GradientAlphaKey(.4f, .25f), new GradientAlphaKey(1, .8f), new GradientAlphaKey(1, .96f), new GradientAlphaKey(0, 1) }
+                       : new[] { new GradientAlphaKey(0, 0), new GradientAlphaKey(1, .15f), new GradientAlphaKey(0, 1) });
             colors.color = new ParticleSystem.MinMaxGradient(gradient);
 
             if (layer.style == LyricParticleStyle.Sparks || layer.style == LyricParticleStyle.Flash || layer.style == LyricParticleStyle.Gather)
@@ -215,7 +218,7 @@ namespace LyricParticleLive
                 size.enabled = true;
                 size.size = new ParticleSystem.MinMaxCurve(1f, layer.style == LyricParticleStyle.Flash
                     ? new AnimationCurve(new Keyframe(0, 0), new Keyframe(.25f, 1), new Keyframe(1, 0))
-                    : AnimationCurve.Linear(0, 1, 1, .2f));
+                    : arrive ? AnimationCurve.Linear(0, .7f, 1, 1f) : AnimationCurve.Linear(0, 1, 1, .2f));
             }
 
             var renderer = go.GetComponent<ParticleSystemRenderer>();
