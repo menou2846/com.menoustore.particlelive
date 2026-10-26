@@ -94,7 +94,7 @@ namespace LyricParticleLive
         }
 
         // ---- repeated sections (choruses) -----------------------------------------------------------------------------------------------
-        static string GroupKey(MoodSection s)
+        internal static string GroupKey(MoodSection s)
         {
             if (!string.IsNullOrEmpty(s.Group)) return "group:" + s.Group;
             if (s.Kind == "chorus" || s.Kind == "climax") return "kind:" + s.Kind;

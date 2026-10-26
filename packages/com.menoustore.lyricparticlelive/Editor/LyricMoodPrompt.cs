@@ -70,22 +70,7 @@ namespace LyricParticleLive
                 sb.Append("\n");
             }
 
-            sb.Append("## 使えるID\n");
-            sb.Append("- sections[].kind: ").Append(string.Join(" | ", LyricMoodSchema.KindIds)).Append('\n');
-            sb.Append("- sections[].motion（歌詞3D文字の動きの型）: ").Append(string.Join(" | ", LyricMoodSchema.MotionIds)).Append('\n');
-            sb.Append("    - none=変更なし / hush=静かで儚い（ゆっくりフェード） / float=穏やかに浮かぶ / tension=不安・緊張（歪み・震え） / bloom=解放（3Dで集合し、らせんを描いて散る） / afterglow=余韻（長く消える）\n");
-            sb.Append("    - motion を省略すると、kind・energy・calm から自動で決まります。\n");
-            sb.Append("- sections[].particles.emphasize / fusion.layers[].style（粒子の型）: ").Append(string.Join(" | ", LyricMoodSchema.StyleIds)).Append('\n');
-            sb.Append("    - dust=漂う粒 / sparks=外へ飛ぶ火花 / gather=中心へ集まる / flash=短い光\n");
-            sb.Append("- fusion.budget（粒子全体の量）: ").Append(string.Join(" | ", LyricMoodSchema.BudgetIds)).Append("（full=全イベント、balanced=整理、light=Dust中心で少なめ。アクセント区間だけ全イベントが戻ります）\n");
-            sb.Append("- fusion.ensureLooks（足りない粒子の見た目を追加）: ").Append(string.Join(" | ", LyricMoodSchema.LookIds)).Append('\n');
-            sb.Append("- sections[].musicMood（曲調・あなたの推測）: ").Append(string.Join(" | ", LyricMoodSchema.MusicMoodIds)).Append('\n');
-            sb.Append("- sections[].lyricEmotion（歌詞が表す感情・あなたの推測）: ").Append(string.Join(" | ", LyricMoodSchema.LyricEmotionIds)).Append('\n');
-            sb.Append("- keyLines[].emphasis: soft（参考のみ） | strong（その行を強調し、粒子のアクセントを付ける。多用しない）\n");
-            sb.Append("- facts.bpm.evidence: ").Append(string.Join(" | ", LyricMoodSchema.BpmEvidenceIds)).Append('\n');
-            sb.Append("- suggestions[].effect（適用されない提案。メモとして表示されるだけ）: 将来の演出 ").Append(string.Join(" | ", LyricMoodSchema.FutureEffectIds))
-              .Append(" / 特殊演出 ").Append(string.Join(" | ", LyricMoodSchema.ScreenEffectIds)).Append("\n");
-            sb.Append("- 歌詞の直接の指定は演出JSON（").Append(LyricDirectionSchema.SchemaId).Append("）の仕事です。この分析JSONでは出力しないでください。\n\n");
+            AppendAllowedIds(sb);
 
             sb.Append("## 項目\n");
             sb.Append("- schema（必須）: \"").Append(LyricMoodSchema.SchemaId).Append("\"。notes は任意のメモ。\n");
@@ -117,12 +102,33 @@ namespace LyricParticleLive
             return result;
         }
 
+        // The "usable ids" section, shared with the fix-request prompt so both always list exactly what the importer accepts.
+        internal static void AppendAllowedIds(StringBuilder sb)
+        {
+            sb.Append("## 使えるID\n");
+            sb.Append("- sections[].kind: ").Append(string.Join(" | ", LyricMoodSchema.KindIds)).Append('\n');
+            sb.Append("- sections[].motion（歌詞3D文字の動きの型）: ").Append(string.Join(" | ", LyricMoodSchema.MotionIds)).Append('\n');
+            sb.Append("    - none=変更なし / hush=静かで儚い（ゆっくりフェード） / float=穏やかに浮かぶ / tension=不安・緊張（歪み・震え） / bloom=解放（3Dで集合し、らせんを描いて散る） / afterglow=余韻（長く消える）\n");
+            sb.Append("    - motion を省略すると、kind・energy・calm から自動で決まります。\n");
+            sb.Append("- sections[].particles.emphasize / fusion.layers[].style（粒子の型）: ").Append(string.Join(" | ", LyricMoodSchema.StyleIds)).Append('\n');
+            sb.Append("    - dust=漂う粒 / sparks=外へ飛ぶ火花 / gather=中心へ集まる / flash=短い光\n");
+            sb.Append("- fusion.budget（粒子全体の量）: ").Append(string.Join(" | ", LyricMoodSchema.BudgetIds)).Append("（full=全イベント、balanced=整理、light=Dust中心で少なめ。アクセント区間だけ全イベントが戻ります）\n");
+            sb.Append("- fusion.ensureLooks（足りない粒子の見た目を追加）: ").Append(string.Join(" | ", LyricMoodSchema.LookIds)).Append('\n');
+            sb.Append("- sections[].musicMood（曲調・あなたの推測）: ").Append(string.Join(" | ", LyricMoodSchema.MusicMoodIds)).Append('\n');
+            sb.Append("- sections[].lyricEmotion（歌詞が表す感情・あなたの推測）: ").Append(string.Join(" | ", LyricMoodSchema.LyricEmotionIds)).Append('\n');
+            sb.Append("- keyLines[].emphasis: soft（参考のみ） | strong（その行を強調し、粒子のアクセントを付ける。多用しない）\n");
+            sb.Append("- facts.bpm.evidence: ").Append(string.Join(" | ", LyricMoodSchema.BpmEvidenceIds)).Append('\n');
+            sb.Append("- suggestions[].effect（適用されない提案。メモとして表示されるだけ）: 将来の演出 ").Append(string.Join(" | ", LyricMoodSchema.FutureEffectIds))
+              .Append(" / 特殊演出 ").Append(string.Join(" | ", LyricMoodSchema.ScreenEffectIds)).Append("\n");
+            sb.Append("- 歌詞の直接の指定は演出JSON（").Append(LyricDirectionSchema.SchemaId).Append("）の仕事です。この分析JSONでは出力しないでください。\n\n");
+        }
+
         static void Line(StringBuilder sb, string label, string value)
         {
             sb.Append("- ").Append(label).Append(": ").Append(string.IsNullOrWhiteSpace(value) ? "（指定なし）" : value.Trim().Replace("\r", "").Replace("\n", " ")).Append('\n');
         }
 
-        static JsonObject Lyrics(IList<MoodTarget> targets)
+        internal static JsonObject Lyrics(IList<MoodTarget> targets)
         {
             var o = new JsonObject();
             var tracks = new List<object>();

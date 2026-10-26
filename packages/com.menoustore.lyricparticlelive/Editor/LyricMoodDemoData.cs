@@ -112,5 +112,84 @@ namespace LyricParticleLive
   ""fusion"": { ""budget"": ""light"", ""ensureLooks"": [""appearDust"", ""scatterSparks"", ""rebuildGlow""] },
   ""suggestions"": [ { ""effect"": ""ripple"", ""start"": 16, ""end"": 20, ""note"": ""余韻で波紋（将来拡張）"" } ]
 }";
+
+        // ---- C1C: a synthetic ~3:54 song (intro, verse A, verse B, chorus x2 around an interlude, climax, outro), EN + JA tracks, 30 lines each ----
+        // Section layout: (start, end, lines). The interlude has no lyric. Choruses repeat the same words; everything else is unique.
+        public static readonly float[][] LongSections = {
+            new[] { 0f, 18f, 2f }, new[] { 20f, 60f, 6f }, new[] { 60f, 90f, 5f }, new[] { 90f, 120f, 5f },
+            new[] { 120f, 150f, 0f }, new[] { 150f, 180f, 5f }, new[] { 180f, 210f, 5f }, new[] { 210f, 236f, 2f } };
+
+        public static LyricPerformance CreateLong(string windowsFont, out LyricSong english, out LyricSong japanese)
+        {
+            english = NewLongSong("MoodLong_EN", windowsFont, true);
+            japanese = NewLongSong("MoodLong_JA", windowsFont, false);
+            var performance = ScriptableObject.CreateInstance<LyricPerformance>();
+            performance.name = "MoodLong";
+            var original = performance.Add(english, LyricTrackRole.Original);
+            original.name = "Original_EN"; original.positionOffset = new Vector3(0, .2f, 0); original.scale = 1.1f;
+            var translation = performance.Add(japanese, LyricTrackRole.Translation);
+            translation.name = "Translation_JA"; translation.positionOffset = new Vector3(0, -.25f, .45f); translation.scale = .6f;
+            return performance;
+        }
+
+        public static string LongLineText(int section, int index, bool english)
+        {
+            string[] en = { "Intro", "Verse A", "Verse B", "Rise above the sky", "-", "Rise above the sky", "Climax", "Outro" };
+            string[] ja = { "イントロ", "Aメロ", "Bメロ", "空の向こうへ", "-", "空の向こうへ", "クライマックス", "アウトロ" };
+            bool repeated = section == 3 || section == 5;
+            return (english ? en[section] : ja[section]) + (english ? ", line " : "、第") + (index + 1) + (english ? "" : "行") + (repeated ? "" : (english ? " (" + section + ")" : "（" + section + "）"));
+        }
+
+        static LyricSong NewLongSong(string name, string windowsFont, bool english)
+        {
+            var song = ScriptableObject.CreateInstance<LyricSong>();
+            song.name = name; song.useWindowsFont = true; song.windowsFont = windowsFont;
+            song.includeMusic = false; song.divisions = 6; song.height = .22f; song.scatterDistance = .65f;
+            for (int sec = 0; sec < LongSections.Length; sec++)
+            {
+                var d = LongSections[sec]; int n = (int)d[2];
+                if (n == 0) continue;
+                float step = (d[1] - d[0] - 4) / n;
+                for (int i = 0; i < n; i++)
+                {
+                    float start = d[0] + 2 + i * step;
+                    var line = new LyricLine { text = LongLineText(sec, i, english), start = start, end = start + step - .5f };
+                    line.SyncCharacters();
+                    song.lines.Add(line);
+                }
+            }
+            return song;
+        }
+
+        // A first answer from an external AI for the long song, with the kind of weaknesses the review should notice: verse A + B are one long "float"
+        // with a particle accent in a quiet verse, four "strong" key lines inside chorus 1, an unspecified (Full) budget on a long song, many
+        // unimplemented suggestions. Choruses 1 and 2 are written identically on purpose.
+        public const string LongDemoJson = @"{
+  ""schema"": ""lyricparticlelive.mood/1"",
+  ""notes"": ""C1C long demo (synthetic): a first draft with weaknesses to review"",
+  ""source"": { ""kind"": ""manual"", ""name"": ""demo"" },
+  ""facts"": { ""lineCount"": 30 },
+  ""interpretation"": { ""overallMood"": ""静かに始まり、サビで解放され、余韻で終わる"", ""intensity"": 0.6 },
+  ""sections"": [
+    { ""id"": ""intro"", ""start"": 0, ""end"": 18, ""kind"": ""intro"", ""energy"": 0.1, ""calm"": true, ""musicMood"": ""calm"", ""lyricEmotion"": ""serene"", ""lyricIntensity"": 0.15, ""depth"": -0.4 },
+    { ""id"": ""verseA"", ""start"": 20, ""end"": 60, ""kind"": ""verse"", ""label"": ""Aメロ"", ""energy"": 0.35, ""motion"": ""float"", ""particles"": { ""accent"": true } },
+    { ""id"": ""verseB"", ""start"": 60, ""end"": 90, ""kind"": ""preChorus"", ""label"": ""Bメロ"", ""energy"": 0.5, ""motion"": ""float"" },
+    { ""id"": ""chorus1"", ""start"": 90, ""end"": 120, ""kind"": ""chorus"", ""label"": ""サビ1回目"", ""energy"": 0.85, ""musicMood"": ""bright"", ""lyricEmotion"": ""hopeful"", ""lyricIntensity"": 0.85, ""particles"": { ""emphasize"": [""sparks"", ""flash""] } },
+    { ""id"": ""interlude"", ""start"": 120, ""end"": 150, ""kind"": ""interlude"", ""energy"": 0.4, ""motion"": ""none"" },
+    { ""id"": ""chorus2"", ""start"": 150, ""end"": 180, ""kind"": ""chorus"", ""label"": ""サビ2回目"", ""energy"": 0.85, ""musicMood"": ""bright"", ""lyricEmotion"": ""hopeful"", ""lyricIntensity"": 0.85, ""particles"": { ""emphasize"": [""sparks"", ""flash""] } },
+    { ""id"": ""climax"", ""start"": 180, ""end"": 210, ""kind"": ""climax"", ""label"": ""クライマックス"", ""energy"": 0.95, ""motion"": ""bloom"", ""depth"": 0.5 },
+    { ""id"": ""outro"", ""start"": 210, ""end"": 234, ""kind"": ""outro"", ""energy"": 0.1, ""calm"": true, ""lyricEmotion"": ""serene"", ""lyricIntensity"": 0.1 }
+  ],
+  ""keyLines"": [
+    { ""track"": ""Original_EN"", ""index"": 13, ""text"": ""Rise above the sky, line 1"", ""emphasis"": ""strong"" },
+    { ""track"": ""Original_EN"", ""index"": 14, ""text"": ""Rise above the sky, line 2"", ""emphasis"": ""strong"" },
+    { ""track"": ""Original_EN"", ""index"": 15, ""text"": ""Rise above the sky, line 3"", ""emphasis"": ""strong"" },
+    { ""track"": ""Original_EN"", ""index"": 16, ""text"": ""Rise above the sky, line 4"", ""emphasis"": ""strong"" }
+  ],
+  ""suggestions"": [
+    { ""effect"": ""magicCircle"", ""start"": 90, ""end"": 120 }, { ""effect"": ""trail"", ""start"": 150, ""end"": 180 },
+    { ""effect"": ""ripple"", ""start"": 210, ""end"": 234 }, { ""effect"": ""laserShow"", ""start"": 180, ""end"": 210 }
+  ]
+}";
     }
 }

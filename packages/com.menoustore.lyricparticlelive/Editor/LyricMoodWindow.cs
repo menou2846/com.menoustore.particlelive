@@ -30,6 +30,14 @@ namespace LyricParticleLive
         [NonSerialized] DirectionPromptResult promptResult;
         [NonSerialized] MoodParseResult parsed;
         [NonSerialized] MoodPlan plan;
+        // C1C review (advice only) and the fix-request prompt
+        [NonSerialized] MoodReview review;
+        [NonSerialized] HashSet<string> fixSelected = new HashSet<string>();
+        [NonSerialized] DirectionPromptResult fixResult;
+        [NonSerialized] string fixPrompt;
+        [SerializeField] string fixNote = "";
+        [SerializeField] bool noticesOnly, detailFoldout = true, reviewFoldout = true;
+        Vector2 rowsScroll, fixScroll;
         [NonSerialized] MessageType statusType = MessageType.Info;
         Vector2 mainScroll, jsonScroll, promptScroll;
 
@@ -47,7 +55,10 @@ namespace LyricParticleLive
         [MenuItem("Meno Tools/Lyric Particle Live/AI Director/デモを生成（C1B: 対比と繰り返しサビ）", false, 162)]
         static void CreateDemoC1b() { CreateDemoCore(true); }
 
-        static void CreateDemoCore(bool c1b)
+        [MenuItem("Meno Tools/Lyric Particle Live/AI Director/デモを生成（C1C: 約4分の長尺・8区間）", false, 163)]
+        static void CreateDemoLong() { CreateDemoCore(false, true); }
+
+        static void CreateDemoCore(bool c1b, bool longDemo = false)
         {
             try
             {
@@ -59,7 +70,7 @@ namespace LyricParticleLive
                 string folder = AssetDatabase.GenerateUniqueAssetPath(DemoFolder + "/Demo");
                 AssetDatabase.CreateFolder(DemoFolder, Path.GetFileName(folder));
                 LyricSong english, japanese;
-                var perf = c1b ? LyricMoodDemoData.CreateC1b(font, out english, out japanese) : LyricMoodDemoData.Create(font, out english, out japanese);
+                var perf = longDemo ? LyricMoodDemoData.CreateLong(font, out english, out japanese) : c1b ? LyricMoodDemoData.CreateC1b(font, out english, out japanese) : LyricMoodDemoData.Create(font, out english, out japanese);
                 AssetDatabase.CreateAsset(english, folder + (c1b ? "/MoodDemoC1b_EN.asset" : "/MoodDemo_EN.asset"));
                 AssetDatabase.CreateAsset(japanese, folder + (c1b ? "/MoodDemoC1b_JA.asset" : "/MoodDemo_JA.asset"));
                 AssetDatabase.CreateAsset(perf, folder + (c1b ? "/MoodDemoC1b.asset" : "/MoodDemo.asset"));
@@ -69,7 +80,7 @@ namespace LyricParticleLive
                 var window = GetWindow<LyricMoodWindow>("AI Director");
                 window.minSize = new Vector2(560, 520);
                 window.performance = perf; window.singleSong = null; window.settings = fusion;
-                window.json = c1b ? LyricMoodDemoData.DemoJsonC1b : LyricMoodDemoData.DemoJson; window.include.Clear(); window.Invalidate();
+                window.json = longDemo ? LyricMoodDemoData.LongDemoJson : c1b ? LyricMoodDemoData.DemoJsonC1b : LyricMoodDemoData.DemoJson; window.include.Clear(); window.Invalidate();
                 window.Say("デモを " + folder + " に作成しました。「検証してプレビュー」を押してください。", MessageType.Info);
                 window.Show();
             }
@@ -87,7 +98,7 @@ namespace LyricParticleLive
         void OnEnable() { minSize = new Vector2(560, 520); Undo.undoRedoPerformed += OnUndo; }
         void OnDisable() { Undo.undoRedoPerformed -= OnUndo; }
         void OnUndo() { Invalidate(); Repaint(); }
-        void Invalidate() { parsed = null; plan = null; checkedJson = null; checkedSignature = null; }
+        void Invalidate() { parsed = null; plan = null; review = null; fixResult = null; fixPrompt = null; checkedJson = null; checkedSignature = null; }
         void Say(string message, MessageType type) { status = message; statusType = type; }
 
         // ---------- targets ----------
@@ -207,6 +218,9 @@ namespace LyricParticleLive
             checkedJson = json; checkedSignature = Signature(selected);
             parsed = LyricMoodSchema.Parse(LyricDirectionPrompt.ExtractJson(json));
             plan = parsed.Ok ? LyricMoodDirector.Plan(selected, settings, parsed.Doc) : null;
+            review = plan != null && plan.Errors.Count == 0 ? LyricMoodReviewer.Run(plan, selected, settings, performance) : null;
+            fixSelected = new HashSet<string>(review == null ? new string[0] : review.Findings.Where(f => f.Severity == MoodFindingSeverity.Notice && !string.IsNullOrEmpty(f.Request)).Select(f => f.Id).ToArray());
+            fixResult = null; fixPrompt = null;
             if (!parsed.Ok) Say("JSONの形式に問題があります。何も適用されません。", MessageType.Error);
             else if (plan.Errors.Count > 0) Say("対象の歌詞プロジェクトと一致しない、または不正な値があります。何も適用されません。", MessageType.Error);
             else if (plan.TotalChanges == 0) Say("現在の設定との差はありません（変更なし）。", MessageType.Info);
@@ -244,8 +258,9 @@ namespace LyricParticleLive
             foreach (string l in plan.InterpretationLines) EditorGUILayout.LabelField(l, EditorStyles.wordWrappedLabel);
 
             GUILayout.Space(4);
-            GUILayout.Label("時間帯ごとの演出（" + plan.Sections.Count + " 区間）", EditorStyles.boldLabel);
-            foreach (var row in plan.Sections)
+            DrawReview(selected);
+            detailFoldout = EditorGUILayout.Foldout(detailFoldout, "区間ごとの詳細と理由（" + plan.Sections.Count + " 区間）", true);
+            foreach (var row in detailFoldout ? plan.Sections : new List<MoodSectionRow>())
             {
                 var s = row.Section;
                 EditorGUILayout.BeginVertical(EditorStyles.helpBox);
@@ -303,6 +318,76 @@ namespace LyricParticleLive
 
             using (new EditorGUI.DisabledScope(!fresh || !plan.CanApply))
                 if (GUILayout.Button("この内容を適用（Undo可）", GUILayout.Height(30))) Guard(delegate { Apply(selected); });
+        }
+
+        // ---------- C1C: song-wide review ----------
+
+        void DrawReview(List<MoodTarget> selected)
+        {
+            if (review == null) return;
+            reviewFoldout = EditorGUILayout.Foldout(reviewFoldout, "曲全体のレビュー（助言のみ・適用は妨げません）— 注意 " + review.NoticeCount + " / 参考 " + review.InfoCount, true);
+            if (!reviewFoldout) return;
+            EditorGUILayout.HelpBox("意図した静寂・繰り返し・強い演出は、そのままで構いません。ここは見直しの手がかりです。JSONの検証結果は上の警告欄を再利用しており、重複して検査していません。", MessageType.None);
+            if (!string.IsNullOrEmpty(review.ArcText)) EditorGUILayout.LabelField(review.ArcText, EditorStyles.wordWrappedLabel);
+
+            GUILayout.Label("時間軸の一覧", EditorStyles.miniBoldLabel);
+            noticesOnly = EditorGUILayout.ToggleLeft("注意のある区間だけ表示", noticesOnly);
+            rowsScroll = EditorGUILayout.BeginScrollView(rowsScroll, GUILayout.MaxHeight(Mathf.Min(300, 20 + 20 * review.Rows.Count)));
+            foreach (var r in review.Rows)
+            {
+                if (noticesOnly && !r.HasNotice) continue;
+                EditorGUILayout.LabelField((r.HasNotice ? "▲ " : "　") + (r.Index + 1) + "  " + r.Time + "  " + r.Kind + "  曲調 " + r.MusicMood + " / 歌詞 " + r.LyricEmotion + "  " + r.Motion + "  energy " + r.Energy + "  depth " + r.Depth + "  粒子 " + r.Accent + "  変化 " + r.Variation + "  行 " + r.Lines, EditorStyles.label);
+                foreach (string note in r.Notes) EditorGUILayout.LabelField("　　└ " + note, EditorStyles.miniLabel);
+            }
+            EditorGUILayout.EndScrollView();
+            if (GUILayout.Button("時間軸の一覧をコピー")) EditorGUIUtility.systemCopyBuffer = review.FormatTable(noticesOnly);
+
+            GUILayout.Label("見直しの提案（チェックした項目をAIへの修正依頼に含めます）", EditorStyles.miniBoldLabel);
+            foreach (var f in review.Findings)
+            {
+                EditorGUILayout.BeginVertical(EditorStyles.helpBox);
+                EditorGUILayout.BeginHorizontal();
+                if (!string.IsNullOrEmpty(f.Request))
+                {
+                    bool on = fixSelected.Contains(f.Id);
+                    bool now = EditorGUILayout.Toggle(on, GUILayout.Width(16));
+                    if (now != on) { if (now) fixSelected.Add(f.Id); else fixSelected.Remove(f.Id); fixResult = null; fixPrompt = null; }
+                }
+                else GUILayout.Space(20);
+                EditorGUILayout.LabelField((f.Severity == MoodFindingSeverity.Notice ? "【注意】" : "【参考】") + f.Title + (f.Start >= 0 ? "（" + f.Start.ToString("0.##") + "〜" + f.End.ToString("0.##") + "秒）" : ""), EditorStyles.boldLabel);
+                EditorGUILayout.EndHorizontal();
+                if (!string.IsNullOrEmpty(f.Detail)) EditorGUILayout.LabelField(f.Detail, EditorStyles.wordWrappedLabel);
+                if (!string.IsNullOrEmpty(f.Suggestion)) EditorGUILayout.LabelField("→ " + f.Suggestion, EditorStyles.wordWrappedLabel);
+                EditorGUILayout.EndVertical();
+            }
+            if (!string.IsNullOrEmpty(review.ScaleText)) EditorGUILayout.TextArea(review.ScaleText, GUILayout.MinHeight(60));
+
+            GUILayout.Label("AIへの修正依頼プロンプト（コピー＆ペースト方式・自動送信なし）", EditorStyles.miniBoldLabel);
+            GUILayout.Label("追加の希望（任意）");
+            fixNote = EditorGUILayout.TextArea(fixNote ?? "", GUILayout.MinHeight(36));
+            if (GUILayout.Button("修正依頼プロンプトを生成", GUILayout.Height(24)))
+                Guard(delegate
+                {
+                    fixResult = LyricMoodFixPrompt.Build(selected, settings, LyricDirectionPrompt.ExtractJson(json), review, fixSelected, fixNote);
+                    fixPrompt = fixResult.Ok ? fixResult.Text : null;
+                });
+            if (fixResult != null)
+            {
+                foreach (string e in fixResult.Errors) EditorGUILayout.HelpBox(e, MessageType.Error);
+                foreach (string w in fixResult.Warnings) EditorGUILayout.HelpBox(w, MessageType.Warning);
+            }
+            if (fixPrompt != null)
+            {
+                fixScroll = EditorGUILayout.BeginScrollView(fixScroll, GUILayout.Height(110));
+                EditorGUILayout.SelectableLabel(fixPrompt, EditorStyles.textArea, GUILayout.Height(Mathf.Min(8000, 15 * (fixPrompt.Split('\n').Length + 1))));
+                EditorGUILayout.EndScrollView();
+                if (GUILayout.Button("修正依頼プロンプトをコピー（" + fixPrompt.Length + " 文字）", GUILayout.Height(24)))
+                {
+                    EditorGUIUtility.systemCopyBuffer = fixPrompt;
+                    Say("修正依頼プロンプトをコピーしました。AIの回答（修正版JSON）は、上の入力欄に貼り付けて「検証してプレビュー」からやり直してください（検証・差分・Undoは通常どおりです）。", MessageType.Info);
+                }
+            }
+            GUILayout.Space(4);
         }
 
         static void DrawChange(string scope, DirectionChange c)
