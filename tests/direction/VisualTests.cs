@@ -380,7 +380,7 @@ static class VisualTests
         T.Ok(s.Contains("Blend One OneMinusSrcAlpha") && !s.Contains("Blend SrcAlpha OneMinusSrcAlpha") && s.Contains("float4(i.color.rgb * a, a)"), "visual shader: premultiplied blend, the legacy path writes rgb x alpha once");
         T.Ok(s.Contains("HALO_ALPHA = " + LyricVisualParams.HaloAlpha.ToString(".##", System.Globalization.CultureInfo.InvariantCulture)), "visual shader: HALO_ALPHA equals LyricVisualParams.HaloAlpha");
         T.Ok(s.Contains("float HaloShape(float blur)") && s.Contains("saturate(blur / .5)") && s.Contains("t * t * (3 - 2 * t)"), "visual shader: HaloShape = LyricGlowEval.HaloShape");
-        T.Ok(s.Contains("float3 GlowEnvelope(") && s.Contains("(1 - fa) * (1 - fa)") && s.Contains("_SongTime < gEnd + gScatterTime") && s.Contains("g0.z * live * alphaBase") && s.Contains("g0.y + flash * FLASH_CORE"), "visual shader: envelope terms of LyricGlowEval.Envelope");
+        T.Ok(s.Contains("float4 GlowEnvelope(") && s.Contains("(1 - fa) * (1 - fa)") && s.Contains("_SongTime < gEnd + gScatterTime") && s.Contains("g0.z * live * alphaBase") && s.Contains("g0.y + flash * FLASH_CORE"), "visual shader: envelope terms of LyricGlowEval.Envelope");
         T.Ok(s.Contains("glow.x > .0001") && s.Contains("alpha > .0001 ||"), "visual shader: a glyph is hidden only when body and glow are both gone");
         T.Ok(s.Contains("min(haloWidth, NEAR_RADIUS)") && s.Contains("FarCloud(i, haloWidth) * farMass") && s.Contains("(1 - fillCover)") && s.Contains("min((1 - (1 - HaloShape(blur)) * (1 - cloud)) * i.glow0.x, 2)") && s.Contains("float lightA = fillA + haloA * HALO_ALPHA") && s.Contains("saturate(lightA)"), "visual shader: near field + far cloud reach exactly the padding, halo outside the body, capped, premultiplied");
         T.Ok(s.Contains("step(0, q.x) * step(q.x, 1) * step(0, q.y) * step(q.y, 1)") && s.Contains("saturate(q)"), "visual shader: taps are masked and clamped to the glyph rectangle (no neighbouring glyph of the atlas)");
@@ -781,11 +781,12 @@ static class VisualTests
         // energy
         var g0 = One(Boost(0), 1.6f);
         float t0 = g0.start, tA = g0.start + g0.enter, bs = g0.rebuildStart, bd = g0.rebuildSeconds;
-        Func<float, float> E = time => LyricGlowEval.Envelope(g0, time).coreGain - g0.visual.core - LyricGlowEval.Envelope(g0, time).flash * LyricVisualParams.FlashCore;
-        T.Ok(Near(E(t0), g0.visual.arriveBoost) && E(tA + .01f) < .02f, "boost energy: arrive boost is strongest as the glyph starts to gather and gone once it has assembled");
+        Func<float, float> E = time => LyricGlowEval.Envelope(g0, time).emit / g0.color.a;   // emitted state energy, per unit of colour alpha
+        float arrivePeak = 0; for (float tt = t0; tt <= tA; tt += .01f) arrivePeak = Math.Max(arrivePeak, E(tt));
+        T.Ok(E(t0) == 0 && arrivePeak > g0.visual.arriveBoost * .6f && arrivePeak <= g0.visual.arriveBoost + 1e-4f && E(tA + .01f) < .02f && E(t0 + g0.enter * .3f) > g0.visual.arriveBoost * .4f, "boost energy: arrive energy rises at once as the glyph appears, stays strong while it gathers (>40% a third of the way in) and is gone once assembled");
         float mid = (tA + bs - LyricVisualParams.BurstCharge) / 2;
         T.Ok(Math.Abs(E(mid)) < 1e-4f && E(bs - LyricVisualParams.BurstCharge / 2) > 0 && E(bs - .01f) > E(bs - LyricVisualParams.BurstCharge / 2), "boost energy: charging before the burst (zero before the charge window, rising into it)");
-        T.Ok(Near(E(bs), g0.visual.burstBoost, 1e-3f) && E(bs + bd / 2) < E(bs) && Math.Abs(E(bs + bd)) < 1e-4f, "boost energy: peak at the burst, decaying to 0 by its end");
+        T.Ok(Near(E(bs), g0.visual.burstBoost, 1e-3f) && E(bs + bd / 2) < E(bs) && E(bs + bd / 2) > E(bs) * .3f && Math.Abs(E(bs + bd)) < 1e-4f, "boost energy: peak at the burst, decaying to 0 by its end");
         float ex0 = g0.end, exN = g0.end + g0.scatterTime;
         bool exitOk = Math.Abs(E(ex0)) < 1e-4f && Math.Abs(E(exN)) < 1e-3f; float peak = 0; for (float tt = ex0; tt <= exN; tt += .01f) peak = Math.Max(peak, E(tt));
         T.Ok(exitOk && peak > g0.visual.exitBoost * .5f && peak <= g0.visual.exitBoost + 1e-4f && LyricGlowEval.ExitEnergy(1) == 0, "boost energy: exit boost ramps up as the scatter starts and decays to exactly 0 at its end (no left-over light)");
@@ -795,7 +796,7 @@ static class VisualTests
         var plain = One(Glow(0, 1)); T.Ok(LyricGlowEval.StateEnergy(plain, plain.start + 1, 1) == 0 && Near(LyricGlowEval.Envelope(plain, plain.start + .2f).coreGain, plain.visual.core + LyricGlowEval.Envelope(plain, plain.start + .2f).flash * LyricVisualParams.FlashCore), "boost energy: without boosts the gain is the D3B-2.1 gain");
         // coexistence with the flash and the dissolve
         var d = Boost(0); d.dissolve = 1; var gd = One(d, 1.6f);
-        T.Ok(LyricGlowEval.Envelope(gd, gd.end + .1f).coreGain > gd.visual.core && LyricGlowEval.Envelope(gd, gd.end + 1.6f).glow == 0, "boost energy: the melt keeps its HDR boost while the halo follows the body to 0");
+        T.Ok(LyricGlowEval.Envelope(gd, gd.end + .3f).emit > gd.visual.exitBoost * .5f && LyricGlowEval.Envelope(gd, gd.end + 1.6f).glow == 0 && LyricGlowEval.Envelope(gd, gd.end + 1.6f).emit == 0, "boost energy: the melt keeps its HDR boost while the halo follows the body to 0");
         // motion dust helpers
         T.Ok(LyricGlowEval.StateDustAmp(0) == 0 && LyricGlowEval.StateDustAmp(1) == 0 && Near(LyricGlowEval.StateDustAmp(.5f), 1) && Near(LyricGlowEval.InflowScale(0), 1) && Near(LyricGlowEval.InflowScale(1), .45f) && Near(LyricGlowEval.OutflowScale(1), .5f), "boost dust: amplitude peaks mid-way and vanishes at both ends; the field flows in / out");
         // the dust field moves: a star seen at some radius while arriving is further out earlier
@@ -841,11 +842,49 @@ static class VisualTests
         if (!File.Exists(path)) { T.Ok(false, "boost shader: file exists"); return; }
         string sh = File.ReadAllText(path); var inv = System.Globalization.CultureInfo.InvariantCulture;
         T.Ok(sh.Contains("_GlyphData_TexelSize.z > 20.5") && sh.Contains("BURST_CHARGE = " + LyricVisualParams.BurstCharge.ToString(".##", inv)) && LyricGpuFormat.TexelsPerGlyphBoost == 21, "boost shader: width of the data texture switches the boost data on; BURST_CHARGE = LyricVisualParams");
-        T.Ok(sh.Contains("burstE = time < t11.x ? c * c : d * d") && sh.Contains("(time - (t11.x - BURST_CHARGE)) / BURST_CHARGE") && sh.Contains("1 - saturate((time - t11.x) / t11.y)") && sh.Contains("b0.x * (1 - intro) + b0.y * burstE + b0.z * exitD * exitD * saturate(scatterExit * 8)"), "boost shader: arrive / burst / exit energy = LyricGlowEval.StateEnergy");
-        T.Ok(sh.Contains("g0.y + flash * FLASH_CORE + energy"), "boost shader: the energy adds to the core gain (before the HDR shoulder)");
+        T.Ok(sh.Contains("burstE = time < t11.x ? c * c : pow(d, 1.5)") && sh.Contains("(time - (t11.x - BURST_CHARGE)) / BURST_CHARGE") && sh.Contains("1 - saturate((time - t11.x) / t11.y)") && sh.Contains("pow(max(1 - intro, 0), .6) * smoothstep(0, .15, intro)") && sh.Contains("b0.x * arrive + b0.y * burstE + b0.z * pow(max(exitD, 0), 1.2) * saturate(scatterExit * 6)"), "boost shader: arrive / burst / exit energy = LyricGlowEval.StateEnergy");
+        T.Ok(sh.Contains("energy * live * alphaBase") && sh.Contains("lerp(i.color.rgb, float3(1, 1, 1), EMIT_WHITE) * (HdrGain(i.dust2.w) * fillCover)") && sh.Contains("EMIT_FADE = " + LyricVisualParams.EmitFadeStart.ToString(".##", inv)) && sh.Contains("EMIT_WHITE = " + LyricVisualParams.EmitWhite.ToString(".##", inv)) && sh.Contains("STATE_SIZE = " + LyricVisualParams.StateDustMinSize.ToString(".###", inv)), "boost shader: the state energy is emitted additively from the glyph coverage (not dimmed by the exit alpha), constants = LyricVisualParams");
         T.Ok(sh.Contains("pe * (1 - ar * .55)") && sh.Contains("pe * (1 - bu * .5)") && sh.Contains("pe * (1 - ex * .5)") && sh.Contains("4 * ar * (1 - ar)") && sh.Contains("4 * ex * (1 - ex)") && sh.Contains("i.dust1.x <= 0"), "boost shader: state dust flows in on arrival, out on burst / exit (not doubled on a dissolving glyph)");
         int interpolators = System.Text.RegularExpressions.Regex.Matches(sh.Substring(sh.IndexOf("struct v2f"), sh.IndexOf("UNITY_VERTEX_OUTPUT_STEREO") - sh.IndexOf("struct v2f")), "TEXCOORD\\d").Count;
-        T.Ok(interpolators == 10 && sh.Contains("o.dust2 = float4(1 - intro, burst, b0.w, 0)"), "boost shader: " + interpolators + " texcoord interpolators (shader model 3.0 allows 10)");
+        T.Ok(interpolators == 10 && sh.Contains("o.dust2 = float4(1 - intro, burst, b0.w, glow.w)"), "boost shader: " + interpolators + " texcoord interpolators (shader model 3.0 allows 10)");
+    }
+
+    // ---- D3B-3.1 strong HDR: emitted state energy ----
+    static void StrongHdrTests()
+    {
+        var v = new LyricGpuVisual { style = 1 }; var c = new Color(.4f, .6f, 1, 1);
+        // the emission is independent of the body alpha: a glyph that is almost faded out still flashes
+        var faint = new Color(.4f, .6f, 1, .02f);
+        var lit = LyricGlowEval.Compose(v, faint, new LyricGlowState { coreGain = 1, emit = 4 }, 1, 0, 0, 0);
+        var dark = LyricGlowEval.Compose(v, faint, new LyricGlowState { coreGain = 1, emit = 0 }, 1, 0, 0, 0);
+        T.Ok(lit.r > 1.5f && lit.r > dark.r * 50 && lit.a <= 1 && dark.r < .05f, "strong hdr: emitted energy lights a nearly transparent glyph (a body gain would be dimmed to nothing)");
+        T.Ok(LyricGlowEval.Compose(v, c, new LyricGlowState { coreGain = 1, emit = 4 }, 0, 0, 0, 0).a == 0, "strong hdr: nothing is emitted where there is no glyph (no black quad, no glow plate)");
+        var tint = LyricGlowEval.Compose(v, c, new LyricGlowState { coreGain = 1, emit = 3 }, 1, 0, 0, 0);
+        T.Ok(tint.b > tint.r && tint.r > c.r * 3 * .99f - 1 && tint.b > 2.5f, "strong hdr: emission keeps the glyph's hue (tinted only partly towards white) and exceeds the Bloom threshold many times over");
+        // outline-only: emitted from the visible fill only
+        var ov = new LyricGpuVisual { style = 2, outlineWidth = .02f, fillOpacity = 0, outlineColor = new Color(0, 1, 0, 1) };
+        var ob = LyricGlowEval.Compose(ov, c, new LyricGlowState { coreGain = 1, emit = 3 }, 1, 0, 0, 1); var oi = LyricGlowEval.Compose(ov, c, new LyricGlowState { coreGain = 1, emit = 3 }, 1, 0, 0, 0);
+        T.Ok(ob.r > 1 && oi.r == 0 && oi.a == 0, "strong hdr: an outline-only line emits from the outline band, not from the empty fill");
+        // the emission is not dimmed by the exit: with the exit alpha at 10% the emitted light is still near its peak
+        var g = One(Boost(0), 1.6f); float tt = g.end + g.scatterTime * .3f;
+        var pose = LyricGpuEval.Evaluate(g, tt); float alpha = LyricGpuEval.Alpha(g, pose);
+        T.Ok(alpha < g.color.a * .8f && LyricGlowEval.Envelope(g, tt).emit > g.visual.exitBoost * g.color.a * .5f, "strong hdr: during the exit the body fades but the emitted light stays strong");
+        T.Ok(Near(LyricGlowEval.EmitFade(0), 1) && Near(LyricGlowEval.EmitFade(LyricVisualParams.EmitFadeStart), 1) && LyricGlowEval.EmitFade(1) == 0 && LyricGlowEval.EmitFade(.8f) > 0 && LyricGlowEval.EmitFade(.8f) < 1, "strong hdr: the emission holds until late in the exit, then fades to exactly 0");
+        // no pop at the start of the arrival, no leftover after the exit
+        T.Ok(LyricGlowEval.ArriveEnergy(0) == 0 && LyricGlowEval.ArriveEnergy(.08f) > 0 && LyricGlowEval.ArriveEnergy(1) == 0 && LyricGlowEval.ArriveEnergy(.3f) > LyricGlowEval.ArriveEnergy(.7f), "strong hdr: arrival energy eases in, then falls as the glyph assembles");
+        T.Ok(LyricGlowEval.Envelope(g, g.end + g.scatterTime).emit == 0 && LyricGlowEval.Envelope(g, g.end + g.scatterTime + 5).emit == 0, "strong hdr: nothing is emitted once the glyph is gone");
+        // hidden rule includes the emission
+        bool hiddenWhileLit = false; for (float t2 = g.start; t2 < g.end + g.scatterTime; t2 += .02f) if (LyricGlowEval.Envelope(g, t2).emit > .001f && LyricGlowEval.Hidden(g, LyricGpuEval.Evaluate(g, t2), t2)) hiddenWhileLit = true;
+        T.Ok(!hiddenWhileLit, "strong hdr: a glyph is never culled while it emits");
+        // levels: HDR range and sparkle strength are large enough for the reference Bloom (Threshold 1, Soft Knee 0.5)
+        T.Ok(LyricVisualParams.HdrKnee >= 6 && LyricVisualParams.HdrCap >= 10 && LyricVisualParams.SparkleGain >= 2.5f && LyricVisualParams.StateDustMinSize >= .03f && LyricVisualParams.FlashCore >= .9f, "strong hdr: shoulder starts at 6 (cap 10), sparkles and state dust are well above the Bloom threshold");
+        bool distinct = LyricGlowEval.HdrGain(4) < LyricGlowEval.HdrGain(6) && LyricGlowEval.HdrGain(6) < LyricGlowEval.HdrGain(8) && LyricGlowEval.HdrGain(8) < LyricGlowEval.HdrGain(12);
+        T.Ok(distinct && LyricGlowEval.HdrGain(8) - LyricGlowEval.HdrGain(6) > 1, "strong hdr: levels 4 / 6 / 8 / 12 stay clearly different after the shoulder");
+        // demo values
+        LyricPerformance perf; LyricSong song; LyricTypographySettings typo;
+        var settings = LyricHdrDemoData.Create("Yu Gothic", out perf, out song, out typo);
+        var r = LyricGpuLayout.Build(LyricPerformanceExportPlan.Create(perf), new Fake(), new LyricGpuBuildOptions { visual = settings, typography = typo });
+        T.Ok(r.glyphs.Where(x => x.line >= 1 && x.line <= 4).All(x => x.visual.core >= 2 && Math.Max(x.visual.arriveBoost, Math.Max(x.visual.burstBoost, x.visual.exitBoost)) >= 4), "strong hdr: the HDR demo lines start at core >= 2 with boosts of 4 or more");
     }
 
     public static void Run()
@@ -872,5 +911,6 @@ static class VisualTests
         BoostTests();
         HdrDemoTests();
         BoostShaderTextTests();
+        StrongHdrTests();
     }
 }

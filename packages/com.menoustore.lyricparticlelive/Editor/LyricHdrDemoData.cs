@@ -37,16 +37,16 @@ namespace LyricParticleLive
             var s = ScriptableObject.CreateInstance<LyricVisualSettings>();
             s.name = "HdrDemo_Visual"; s.performance = performance; s.typography = typography;
             // scene 1: the three words shine at three levels (static HDR core per character)
-            var levels = Base(0, 1.2f);
-            for (int i = 5; i <= 10; i++) levels.chars.Add(new LyricCharVisual { index = i, coreBoost = 1.2f });     // "Bright"
-            for (int i = 12; i <= 16; i++) levels.chars.Add(new LyricCharVisual { index = i, coreBoost = 2.8f });    // "Shine"
+            var levels = Base(0, 2f);
+            for (int i = 5; i <= 10; i++) levels.chars.Add(new LyricCharVisual { index = i, coreBoost = 1.5f });     // "Bright"
+            for (int i = 12; i <= 16; i++) levels.chars.Add(new LyricCharVisual { index = i, coreBoost = 4f });      // "Shine"
             s.lines.Add(levels);
-            var gather = Base(1, 1.6f); gather.arriveBoost = 2.5f; gather.flash = 1.8f; gather.flashSeconds = .6f; gather.stateDust = .5f; s.lines.Add(gather);
-            var burst = Base(2, 1.6f); burst.burstAt = .5f; burst.burstSeconds = .9f; burst.burstBoost = 3f; burst.stateDust = .5f; s.lines.Add(burst);
-            var scatter = Base(3, 1.6f); scatter.exitBoost = 2.5f; scatter.stateDust = .5f; s.lines.Add(scatter);
-            var melt = Base(4, 1.6f); melt.dissolve = 1f; melt.exitBoost = 2f; melt.sparkle = .2f; s.lines.Add(melt);
-            var shine = Base(5, 1.4f); shine.hasColor = true; shine.color = new Color(.85f, .85f, 1f); shine.sparkle = .15f; shine.arriveBoost = 1.5f; shine.exitBoost = 1.5f; shine.stateDust = .3f;
-            for (int i = 6; i <= 8; i++) shine.chars.Add(new LyricCharVisual { index = i, coreBoost = 1.8f, boostMultiplier = 2f, sparkleMultiplier = 2.5f, glowMultiplier = 1.5f });   // "on y" -> the emphasised word
+            var gather = Base(1, 2.2f); gather.arriveBoost = 4f; gather.flash = 2.5f; gather.flashSeconds = .6f; gather.stateDust = .5f; s.lines.Add(gather);
+            var burst = Base(2, 2.2f); burst.burstAt = .5f; burst.burstSeconds = .9f; burst.burstBoost = 6f; burst.stateDust = .6f; s.lines.Add(burst);
+            var scatter = Base(3, 2.2f); scatter.exitBoost = 5f; scatter.stateDust = .6f; s.lines.Add(scatter);
+            var melt = Base(4, 2.2f); melt.dissolve = 1f; melt.exitBoost = 4f; melt.sparkle = .25f; s.lines.Add(melt);
+            var shine = Base(5, 2f); shine.hasColor = true; shine.color = new Color(.85f, .85f, 1f); shine.sparkle = .15f; shine.arriveBoost = 3f; shine.exitBoost = 3f; shine.stateDust = .4f;
+            for (int i = 6; i <= 8; i++) shine.chars.Add(new LyricCharVisual { index = i, coreBoost = 2.5f, boostMultiplier = 2f, sparkleMultiplier = 2.5f, glowMultiplier = 1.5f });   // "on y" -> the emphasised word
             s.lines.Add(shine);
             return s;
         }

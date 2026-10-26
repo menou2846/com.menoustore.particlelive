@@ -67,7 +67,7 @@ namespace LyricParticleLive
         public float flash;                            // extra glow at the moment the glyph has appeared, settling to the static glow
         public float flashSeconds = .4f;               // settle time of the flash
         public float sparkle;                          // D3B-2: 0..1 amount of twinkling sparkles around / over the glyph (0 = none)
-        public float sparkleSize = .02f;               // em, radius of one sparkle
+        public float sparkleSize = .035f;              // em, radius of one sparkle
         public float sparkleSpeed = 1.2f;              // twinkles per second
         public float sparkleReach = .25f;              // em beyond the glyph rectangle where sparkles may appear (quad padding)
         public float dissolve;                         // D3B-2: 0..1 melt-away on exit instead of the tile scatter (0 = legacy exit), also scales the dust and the rim
@@ -127,7 +127,9 @@ namespace LyricParticleLive
         public const int NearTaps = 20;
         // D3B-2.1 (Bloom-first). Far cloud: a saved line keeps the legacy strength (farCloud = FarCloudLegacy -> FarMass); lines made by the menus / demos start at NewFarCloud (off),
         // because the wide part of the light is left to the world's Bloom. HDR: gains up to HdrKnee pass through, above it a soft shoulder (cap HdrCap) tames the white-out.
-        public const float FarCloudLegacy = -1, NewFarCloud = 0, WhiteHdr = .6f, FlashCore = .6f, HdrKnee = 4, HdrCap = 6, SparkleGain = 1.6f, SparkleTint = .55f, SparkleFarWeight = .25f, ProximityRadius = .05f;
+        public const float FarCloudLegacy = -1, NewFarCloud = 0, WhiteHdr = .6f, FlashCore = .9f, HdrKnee = 6, HdrCap = 10, SparkleGain = 2.6f, SparkleTint = .55f, SparkleFarWeight = .25f, ProximityRadius = .05f;
+        // D3B-3.1 (strong HDR): the state energy is emitted ADDITIVELY (it no longer fades with the glyph's alpha), tinted EmitWhite towards white; state dust has a minimum size.
+        public const float EmitWhite = .35f, EmitFadeStart = .55f, StateDustMinSize = .035f;
         public const float BurstCharge = .3f, MaxBoost = 8;      // seconds of pre-burst charge; D3B-3 boost range
         public const float OutlineSparkleReach = .15f;      // an Outline-only line keeps its sparkles close to the strokes (giant background words)
         // D3B-2 (shader twins: SPARK_CELL, SPARK_DENSITY, MIST_FREQ, DISS_FREQ)
@@ -242,7 +244,7 @@ namespace LyricParticleLive
     }
 
     // CPU reference of the glow part of GpuLyric.shader (vertex envelope + fragment composition). Same-named functions exist in the shader.
-    public struct LyricGlowState { public float glow, coreGain, flash, env; }   // env = glow window (fade-in x fade-out x alive x colour alpha), drives the sparkles
+    public struct LyricGlowState { public float glow, coreGain, flash, env, emit; }   // env = glow window (fade-in x fade-out x alive x colour alpha), drives the sparkles
 
     public static class LyricGlowEval
     {
@@ -266,7 +268,10 @@ namespace LyricParticleLive
             float live = songTime < g.end + g.scatterTime ? 1 : 0;
             float follow = DissolveFollow(g, songTime);   // D3B-2.1: the halo and sparkles shrink with the melting body
             s.glow = (v.glow * env + flash) * v.halo * live * g.color.a * follow;
-            s.coreGain = v.core + flash * LyricVisualParams.FlashCore + StateEnergy(g, time, intro);
+            s.coreGain = v.core + flash * LyricVisualParams.FlashCore;
+            // D3B-3.1: the state energy is light the glyph emits, not a gain on its body: it does not shrink with the entrance / exit alpha, and fades only over the last part of the exit
+            float exitT = Saturate((time - g.end) / g.scatterTime);
+            s.emit = StateEnergy(g, time, intro) * EmitFade(exitT) * live * g.color.a;
             s.flash = flash;
             s.env = env * live * g.color.a * follow;
             return s;
@@ -275,7 +280,8 @@ namespace LyricParticleLive
         // Is the glyph drawn at all? (legacy rule, plus a glow that outlives the fade of the glyph body)
         public static bool Hidden(LyricGpuGlyph g, LyricGpuPose pose, float songTime)
         {
-            return !(BodyAlpha(g, pose, songTime) > .0001f || Envelope(g, songTime).glow > .0001f || SparkleAmp(g, songTime) > .0001f);
+            var env = Envelope(g, songTime);
+            return !(BodyAlpha(g, pose, songTime) > .0001f || env.glow > .0001f || SparkleAmp(g, songTime) > .0001f || env.emit > .0001f);
         }
 
         // ---- D3B-2: sparkle / dissolve / mist (CPU twins of the shader functions of the same names) ----
@@ -297,14 +303,16 @@ namespace LyricParticleLive
         // D3B-3: HDR energy that follows the glyph's state (adds to the core gain). Arrive: strongest while the glyph is still gathering, gone when it has assembled.
         // Burst: charges up over BurstCharge before the burst starts, peaks as it starts and decays over its length. Exit: ramps up fast as the scatter / melt starts,
         // then decays to 0 at its end (so nothing is left over once the glyph is gone). All deterministic in the song time.
-        public static float ArriveEnergy(float intro) { return 1 - intro; }
+        static float Smooth01(float x) { float t = Saturate(x); return t * t * (3 - 2 * t); }
+        public static float ArriveEnergy(float intro) { return (float)Math.Pow(1 - intro, .6) * Smooth01(intro / .15f); }
+        public static float EmitFade(float exitT) { return 1 - Smooth01((exitT - LyricVisualParams.EmitFadeStart) / (1 - LyricVisualParams.EmitFadeStart)); }
         public static float BurstEnergy(float time, float start, float seconds)
         {
             if (!(seconds > 0)) return 0;
             if (time < start) { float c = Saturate((time - (start - LyricVisualParams.BurstCharge)) / LyricVisualParams.BurstCharge); return c * c; }
-            float d = 1 - Saturate((time - start) / seconds); return d * d;
+            float d = 1 - Saturate((time - start) / seconds); return (float)Math.Pow(d, 1.5);
         }
-        public static float ExitEnergy(float exitT) { float d = 1 - exitT; return d * d * Saturate(exitT * 8); }
+        public static float ExitEnergy(float exitT) { return (float)Math.Pow(Math.Max(0, 1 - exitT), 1.2) * Saturate(exitT * 6); }
         public static float StateEnergy(LyricGpuGlyph g, float time, float intro)
         {
             var v = g.visual;
@@ -453,10 +461,11 @@ namespace LyricParticleLive
             var body = new Vector3(glyphColor.r, glyphColor.g, glyphColor.b) * gain;
             body = Vector3.Lerp(body, new Vector3(white, white, white), v.coreWhite);
             if (outlined) body = Vector3.Lerp(body, new Vector3(v.outlineColor.r, v.outlineColor.g, v.outlineColor.b) * gain, band);
+            var emitRgb = Vector3.Lerp(new Vector3(glyphColor.r, glyphColor.g, glyphColor.b), new Vector3(1, 1, 1), LyricVisualParams.EmitWhite) * (HdrGain(s.emit) * fillCover);
             float fillA = fillCover * alpha;
             float haloA = v.NeedsHalo ? Mathf.Min(HaloMix(near, cloud, v.farCloud) * s.glow, 2) * (1 - fillCover) : 0;
-            var rgb = body * fillA + new Vector3(glyphColor.r, glyphColor.g, glyphColor.b) * haloA;
-            return new Color(rgb.x, rgb.y, rgb.z, Saturate(fillA + haloA * LyricVisualParams.HaloAlpha));
+            var rgb = body * fillA + new Vector3(glyphColor.r, glyphColor.g, glyphColor.b) * haloA + emitRgb;
+            return new Color(rgb.x, rgb.y, rgb.z, Saturate(fillA + haloA * LyricVisualParams.HaloAlpha + fillCover * Saturate(s.emit) * LyricVisualParams.HaloAlpha));
         }
     }
 
