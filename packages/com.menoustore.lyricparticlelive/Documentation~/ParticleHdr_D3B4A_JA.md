@@ -29,3 +29,12 @@
 
 ## 未検証（Unity実機が必要）
 Bloomの見た目、Shaderのコンパイル、VRChat上の表示、`Shape`の放射方向とScale、drift（World空間）の挙動。
+
+## D3B-4A.2：カーブ・Noise・高密度・形状
+- D3B-4A.1パッチ（Gather到着のAlpha: 0→.4@25%→1@80〜96%→0 / Size: 0.7→1.0）は、`LyricParticleHdr.ResolveAlpha/ResolveSize` の既定値として正式化。Exporterに直書きはしない。
+- Layerに `sizeKeys` / `alphaKeys` / `colorKeys`（空 = 従来）、`noiseStrength/Frequency/Scroll/Octaves/FadeOut`、`shape`（Sphere/Box）を追加。Gather/Burst/Dustの個別カーブは `GatherLook/BurstLook/DustLook`。
+- Colorキーは色相への乗算（0〜1）。HDR係数は従来どおりMaterialの `_HdrIntensity`。
+- NoiseはGatherで `noiseFadeOut` により寿命末尾でStrength→0（最終収束を壊さない）。Trails / Color by Speedは未実装。
+- `LyricParticleHdrPresets.Live(Density)` / `ApplyDensity`：5k/10k/30k/50kの目安、HDR係数 1.0/0.7/0.35/0.25。粒子数が増えてもSystem数・Burst数は増えない（1Burst当たりの粒子数で調整）。
+- Burst/Glowは `Box`（グリフ列に沿った薄い箱＋放射方向）。真の輪郭・タイル沿い発生は未実装（現行イベントは座標のみ。次Phaseで文字ink矩形/タイルメッシュをExport結果へ渡し、Mesh Shape化が必要）。
+- メニュー「高密度HDR粒子を比較出力」。

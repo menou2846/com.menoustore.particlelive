@@ -192,8 +192,17 @@ namespace LyricParticleLive
                 throw new InvalidOperationException("Particle System「" + window.systemName + "」に設定したBurstが " + emission.burstCount + " 個に打ち切られました（予定 " + bursts.Length + " 個）。");
 
             var shape = ps.shape;
-            shape.enabled = true; shape.shapeType = ParticleSystemShapeType.Sphere; shape.radius = 1;
-            shape.radiusThickness = layer.style == LyricParticleStyle.Gather ? 0f : 1f;   // Gather starts on the shell
+            shape.enabled = true;
+            if (layer.shape == LyricParticleShape.Box)
+            {
+                // A thin box over the glyph row (the Transform scale gives its half extents); the direction is blended to radial from the box centre.
+                shape.shapeType = ParticleSystemShapeType.Box; shape.scale = new Vector3(2, 2, 2); shape.sphericalDirectionAmount = 1f;
+            }
+            else
+            {
+                shape.shapeType = ParticleSystemShapeType.Sphere; shape.radius = 1;
+                shape.radiusThickness = layer.style == LyricParticleStyle.Gather ? 0f : 1f;   // Gather starts on the shell
+            }
 
             if (layer.drift.sqrMagnitude > 0)
             {
@@ -202,23 +211,33 @@ namespace LyricParticleLive
                 drift.x = new ParticleSystem.MinMaxCurve(layer.drift.x); drift.y = new ParticleSystem.MinMaxCurve(layer.drift.y); drift.z = new ParticleSystem.MinMaxCurve(layer.drift.z);
             }
 
+            // Colour / alpha / size over lifetime come from LyricParticleHdr.Resolve* (the layer's own keys, else the previous defaults including the
+            // D3B-4A.1 arrival curves). The colour keys are RGB multipliers on the layer hue; the HDR factor stays in the material.
             var colors = ps.colorOverLifetime;
             colors.enabled = true;
+            var colorKeys = LyricParticleHdr.ResolveColor(layer); var alphaKeys = LyricParticleHdr.ResolveAlpha(layer);
             var gradient = new Gradient();
-            // D3B-4A.1: particles that fly in to a glyph get brighter on the way and are brightest when they land (the old fade-out hid the arrival).
-            bool arrive = layer.style == LyricParticleStyle.Gather && layer.timing == LyricParticleTiming.ArriveAtAssembled;
-            gradient.SetKeys(new[] { new GradientColorKey(Color.white, 0), new GradientColorKey(Color.white, 1) },
-                arrive ? new[] { new GradientAlphaKey(0, 0), new GradientAlphaKey(.4f, .25f), new GradientAlphaKey(1, .8f), new GradientAlphaKey(1, .96f), new GradientAlphaKey(0, 1) }
-                       : new[] { new GradientAlphaKey(0, 0), new GradientAlphaKey(1, .15f), new GradientAlphaKey(0, 1) });
+            var gc = new GradientColorKey[colorKeys.Count]; for (int i = 0; i < gc.Length; i++) gc[i] = new GradientColorKey(colorKeys[i].color, colorKeys[i].time);
+            var ga = new GradientAlphaKey[alphaKeys.Count]; for (int i = 0; i < ga.Length; i++) ga[i] = new GradientAlphaKey(alphaKeys[i].value, alphaKeys[i].time);
+            gradient.SetKeys(gc, ga);
             colors.color = new ParticleSystem.MinMaxGradient(gradient);
 
-            if (layer.style == LyricParticleStyle.Sparks || layer.style == LyricParticleStyle.Flash || layer.style == LyricParticleStyle.Gather)
+            bool smooth;
+            var sizeKeys = LyricParticleHdr.ResolveSize(layer, out smooth);
+            if (sizeKeys != null)
             {
                 var size = ps.sizeOverLifetime;
                 size.enabled = true;
-                size.size = new ParticleSystem.MinMaxCurve(1f, layer.style == LyricParticleStyle.Flash
-                    ? new AnimationCurve(new Keyframe(0, 0), new Keyframe(.25f, 1), new Keyframe(1, 0))
-                    : arrive ? AnimationCurve.Linear(0, .7f, 1, 1f) : AnimationCurve.Linear(0, 1, 1, .2f));
+                size.size = new ParticleSystem.MinMaxCurve(1f, BuildCurve(sizeKeys, smooth));
+            }
+
+            if (layer.noiseStrength > 0)
+            {
+                var noise = ps.noise;
+                noise.enabled = true; noise.separateAxes = false;
+                noise.strength = new ParticleSystem.MinMaxCurve(layer.noiseStrength, BuildCurve(LyricParticleHdr.NoiseKeys(layer), false));   // falls to 0 at the end: a Gather still lands exactly
+                noise.frequency = layer.noiseFrequency; noise.scrollSpeed = new ParticleSystem.MinMaxCurve(layer.noiseScroll);
+                noise.octaveCount = layer.noiseOctaves; noise.quality = ParticleSystemNoiseQuality.Medium;
             }
 
             var renderer = go.GetComponent<ParticleSystemRenderer>();
@@ -230,6 +249,24 @@ namespace LyricParticleLive
 
             go.SetActive(false);
             return bursts.Length;
+        }
+
+        // Keys -> AnimationCurve. smooth = flat tangents (the old Flash curve); otherwise exact piecewise linear (each key gets the slopes of its two segments).
+        static AnimationCurve BuildCurve(List<LyricParticleKey> keys, bool smooth)
+        {
+            var frames = new Keyframe[keys.Count];
+            for (int i = 0; i < frames.Length; i++)
+            {
+                float inSlope = 0, outSlope = 0;
+                if (!smooth)
+                {
+                    if (i > 0 && keys[i].time > keys[i - 1].time) inSlope = (keys[i].value - keys[i - 1].value) / (keys[i].time - keys[i - 1].time);
+                    if (i + 1 < frames.Length && keys[i + 1].time > keys[i].time) outSlope = (keys[i + 1].value - keys[i].value) / (keys[i + 1].time - keys[i].time);
+                    if (i == 0) inSlope = outSlope; if (i == frames.Length - 1) outSlope = inSlope;
+                }
+                frames[i] = new Keyframe(keys[i].time, keys[i].value, inSlope, outSlope);
+            }
+            return new AnimationCurve(frames);
         }
 
         static void BakeClip(string clipPath, LyricFusionPlan plan)

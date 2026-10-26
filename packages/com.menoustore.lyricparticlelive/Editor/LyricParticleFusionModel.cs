@@ -73,6 +73,30 @@ namespace LyricParticleLive
         ArriveAtAssembled    // the particles are timed so that they END at the glyph's Assembled time (burst = Assembled - lifetime, never before the Appear event)
     }
 
+    // Shape of the region the particles of a window start in (D3B-4A.2). Sphere = B2 / D3B-4A (default). Box = a thin box over the glyph row
+    // with the direction blended to radial, so a burst leaves the whole line instead of one point.
+    public enum LyricParticleShape
+    {
+        Sphere,
+        Box
+    }
+
+    // Keys of the Size / Alpha curves over the particle's normalised lifetime (0..1). Plain numbers so they edit in the Inspector and survive Clone.
+    [Serializable]
+    public struct LyricParticleKey
+    {
+        public float time, value;
+        public LyricParticleKey(float time, float value) { this.time = time; this.value = value; }
+    }
+
+    [Serializable]
+    public struct LyricParticleColorKey
+    {
+        public float time;
+        public Color color;
+        public LyricParticleColorKey(float time, Color color) { this.time = time; this.color = color; }
+    }
+
     // One particle look bound to one lyric event kind. Values are plain numbers so they can be edited in the Inspector.
     [Serializable]
     public class LyricParticleLayer
@@ -99,8 +123,25 @@ namespace LyricParticleLive
         public LyricParticleTiming timing = LyricParticleTiming.Event;
         public float maxSpan;                  // m; 0 = off. A Particle System window is closed when its bursts would spread wider than this, so the particles stay near their glyphs
         public Vector3 drift;                  // m/s, constant extra velocity in the output's space (zero = off): gives sparks a direction
+        // D3B-4A.2. Empty lists / 0 = the previous behaviour (see LyricParticleHdr.ResolveSize / ResolveAlpha / ResolveColor).
+        public List<LyricParticleKey> sizeKeys = new List<LyricParticleKey>();         // size multiplier over lifetime
+        public List<LyricParticleKey> alphaKeys = new List<LyricParticleKey>();        // alpha over lifetime
+        public List<LyricParticleColorKey> colorKeys = new List<LyricParticleColorKey>();   // RGB over lifetime (multiplies the layer colour; the HDR factor stays in the material)
+        public LyricParticleShape shape = LyricParticleShape.Sphere;
+        public float noiseStrength;            // 0 = off. Unity Noise Module strength (m)
+        public float noiseFrequency = .5f;     // Noise Module frequency (low = large slow wobble)
+        public float noiseScroll;              // Noise Module scroll speed
+        public int noiseOctaves = 1;           // 1..3 (more = finer detail on top)
+        public float noiseFadeOut;             // 0..1: over the last part of the lifetime the noise strength falls to 0 (Gather keeps its final convergence)
 
-        public LyricParticleLayer Copy() { return (LyricParticleLayer)MemberwiseClone(); }
+        public LyricParticleLayer Copy()
+        {
+            var c = (LyricParticleLayer)MemberwiseClone();
+            c.sizeKeys = sizeKeys == null ? new List<LyricParticleKey>() : new List<LyricParticleKey>(sizeKeys);
+            c.alphaKeys = alphaKeys == null ? new List<LyricParticleKey>() : new List<LyricParticleKey>(alphaKeys);
+            c.colorKeys = colorKeys == null ? new List<LyricParticleColorKey>() : new List<LyricParticleColorKey>(colorKeys);
+            return c;
+        }
     }
 
     // The three V1 looks. Each returns fresh layers (never shared), so a preset can be copied into a settings asset and edited freely.

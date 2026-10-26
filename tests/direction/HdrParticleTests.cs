@@ -219,6 +219,131 @@ static class HdrParticleTests
         T.Ok(!File.ReadAllText(Pkg + "Shaders/ParticleHdr.shader").Contains("_SongTime"), "compat: the particle shader has no _SongTime / Animator coupling");
     }
 
+
+    // ---- D3B-4A.2 --------------------------------------------------------------------------------------------------------------------
+
+    static void CurveTests()
+    {
+        Func<LyricParticleLayer, List<LyricParticleKey>> size = l => { bool sm; return LyricParticleHdr.ResolveSize(l, out sm); };
+        // D3B-4A.1 arrival curves are the default of an arrival Gather (and only of it)
+        var arrive = new LyricParticleLayer { style = LyricParticleStyle.Gather, timing = LyricParticleTiming.ArriveAtAssembled };
+        var a = LyricParticleHdr.ResolveAlpha(arrive);
+        T.Ok(a.Count == 5 && Near(LyricParticleHdr.EvalKeys(a, 0), 0) && Near(LyricParticleHdr.EvalKeys(a, .25f), .4f) && Near(LyricParticleHdr.EvalKeys(a, .8f), 1) && Near(LyricParticleHdr.EvalKeys(a, .96f), 1) && Near(LyricParticleHdr.EvalKeys(a, 1), 0), "curve: arrival Gather alpha is the D3B-4A.1 curve (0, .4@25%, 1@80..96%, 0)");
+        var sz = size(arrive);
+        T.Ok(Near(LyricParticleHdr.EvalKeys(sz, 0), .7f) && Near(LyricParticleHdr.EvalKeys(sz, 1), 1f) && Near(LyricParticleHdr.EvalKeys(sz, .5f), .85f), "curve: arrival Gather size grows 0.7 -> 1.0 (no shrink before landing)");
+        var legacyGather = new LyricParticleLayer { style = LyricParticleStyle.Gather };
+        T.Ok(Near(LyricParticleHdr.EvalKeys(size(legacyGather), 1), .2f) && Near(LyricParticleHdr.EvalKeys(LyricParticleHdr.ResolveAlpha(legacyGather), .15f), 1) && Near(LyricParticleHdr.EvalKeys(LyricParticleHdr.ResolveAlpha(legacyGather), 1), 0), "compat: a non-arrival Gather keeps the B2 curves");
+        T.Ok(size(new LyricParticleLayer { style = LyricParticleStyle.Dust }) == null && size(new LyricParticleLayer { style = LyricParticleStyle.Sparks }).Count == 2, "compat: Dust has no size module; Sparks keep 1 -> 0.2");
+        bool smooth; LyricParticleHdr.ResolveSize(new LyricParticleLayer { style = LyricParticleStyle.Flash }, out smooth);
+        T.Ok(smooth, "compat: the Flash curve keeps its flat tangents");
+        // own keys win and interpolate / hold ends
+        var own = new LyricParticleLayer { style = LyricParticleStyle.Dust };
+        own.sizeKeys.Add(new LyricParticleKey(.2f, .5f)); own.sizeKeys.Add(new LyricParticleKey(.6f, 1f)); own.sizeKeys.Add(new LyricParticleKey(1, 0));
+        T.Ok(Near(LyricParticleHdr.EvalKeys(own.sizeKeys, 0), .5f) && Near(LyricParticleHdr.EvalKeys(own.sizeKeys, .4f), .75f) && Near(LyricParticleHdr.EvalKeys(own.sizeKeys, 1), 0) && size(own).Count == 3, "curve: own size keys interpolate linearly and hold the end values");
+        var g = new LyricParticleLayer { colorKeys = { new LyricParticleColorKey(0, new Color(1, 0, 0, 1)), new LyricParticleColorKey(1, new Color(0, 0, 1, 1)) } };
+        var mid = LyricParticleHdr.EvalColor(g.colorKeys, .5f);
+        T.Ok(Near(mid.r, .5f) && Near(mid.b, .5f) && LyricParticleHdr.EvalColor(g.colorKeys, 0).r == 1 && LyricParticleHdr.EvalColor(g.colorKeys, 1).b == 1, "gradient: colour keys interpolate and hit the end points");
+        T.Ok(LyricParticleHdr.ResolveColor(new LyricParticleLayer()).Count == 2 && LyricParticleHdr.EvalColor(LyricParticleHdr.ResolveColor(new LyricParticleLayer()), .3f).g == 1, "compat: no colour keys = constant white");
+
+        // colour curve x HDR: the material factor multiplies the (gradient x alpha) vertex colour; the end of life is black, the middle exceeds 1
+        foreach (var l in new[] { LyricParticleHdrPresets.Live(LyricParticleHdrPresets.Density.Standard5k)[0], LyricParticleHdrPresets.Live(LyricParticleHdrPresets.Density.Standard5k)[2] })
+        {
+            var end = LyricParticleHdr.Output(LyricParticleHdr.LifeColor(l, true, 1f), l.hdr, 0f);
+            var start = LyricParticleHdr.Output(LyricParticleHdr.LifeColor(l, true, 0f), l.hdr, 0f);
+            var peak = LyricParticleHdr.Output(LyricParticleHdr.LifeColor(l, true, .9f > .5f && l.style == LyricParticleStyle.Gather ? .9f : .12f), l.hdr, 0f);
+            T.Ok(end.r == 0 && end.g == 0 && end.b == 0 && start.r == 0 && Math.Max(peak.r, Math.Max(peak.g, peak.b)) > 1f, "gradient x hdr: " + l.name + " starts and ends black and is HDR (> 1) at its brightest");
+        }
+        var more = LyricParticleHdr.Output(LyricParticleHdr.LifeColor(LyricParticleHdrPresets.Live(LyricParticleHdrPresets.Density.Standard5k)[0], true, .9f), 8f, 0f);
+        var less = LyricParticleHdr.Output(LyricParticleHdr.LifeColor(LyricParticleHdrPresets.Live(LyricParticleHdrPresets.Density.Standard5k)[0], true, .9f), 2f, 0f);
+        T.Ok(Near(more.g / less.g, 4f), "gradient x hdr: the intensity still scales the RGB of a gradient-tinted particle");
+        // Gather: pale at birth, brightest hue at landing; Burst: white -> cyan/violet -> dark
+        var gl = LyricParticleHdrPresets.Live(LyricParticleHdrPresets.Density.Standard5k)[0]; var bl = LyricParticleHdrPresets.Live(LyricParticleHdrPresets.Density.Standard5k)[2];
+        Func<Color, float> lum = c => c.r + c.g + c.b;
+        T.Ok(lum(LyricParticleHdr.EvalColor(gl.colorKeys, 1)) > lum(LyricParticleHdr.EvalColor(gl.colorKeys, 0)) && LyricParticleHdr.EvalKeys(gl.alphaKeys, .96f) == 1 && LyricParticleHdr.EvalKeys(gl.alphaKeys, 1) == 0, "look: Gather gets brighter toward landing and is only transparent at the very end");
+        var burstMid = LyricParticleHdr.EvalColor(bl.colorKeys, .75f);
+        T.Ok(lum(LyricParticleHdr.EvalColor(bl.colorKeys, 0)) == 3f && lum(LyricParticleHdr.EvalColor(bl.colorKeys, 1)) < lum(burstMid) && burstMid.b > burstMid.r, "look: Burst starts white, goes cyan / violet, ends dark");
+        T.Ok(LyricParticleHdr.EvalKeys(bl.sizeKeys, 0) < .2f && LyricParticleHdr.EvalKeys(bl.sizeKeys, .12f) == 1f && LyricParticleHdr.EvalKeys(bl.sizeKeys, .6f) < 1f && LyricParticleHdr.EvalKeys(bl.sizeKeys, 1) == 0, "look: Burst is tiny, swells, thins while flying, vanishes");
+        var gs = gl.sizeKeys; var du = LyricParticleHdrPresets.Live(LyricParticleHdrPresets.Density.Standard5k)[5];
+        T.Ok(LyricParticleHdr.EvalKeys(gs, 0) < 1f && LyricParticleHdr.EvalKeys(gs, .9f) == 1f && LyricParticleHdr.EvalKeys(gs, .97f) == 1f && LyricParticleHdr.EvalKeys(gs, 1) < .2f, "look: Gather starts small, is full size until just before landing, then vanishes quickly");
+        T.Ok(Enumerable.Range(0, 11).All(i => LyricParticleHdr.EvalKeys(du.sizeKeys, i / 10f) <= 1f) && du.sizeKeys.Count > 0 && size(du) != null && du.size <= .02f, "look: Dust stays small");
+        // validation
+        var s = Settings(LyricParticleHdrPresets.Live(LyricParticleHdrPresets.Density.Standard5k).ToArray());
+        T.Ok(s.Validate().Count == 0, "validate: the Live presets are valid");
+        Func<Action<LyricParticleLayer>, int> bad = f => { var l = LyricParticleHdrPresets.Live(LyricParticleHdrPresets.Density.Standard5k)[0]; f(l); return Settings(l).Validate().Count; };
+        T.Ok(bad(l => l.noiseStrength = 3f) == 1 && bad(l => l.noiseFrequency = 0) == 1 && bad(l => l.noiseOctaves = 4) == 1 && bad(l => l.noiseFadeOut = 1.5f) == 1 && bad(l => l.noiseScroll = -1) == 1, "validate: noise settings are range checked");
+        T.Ok(bad(l => l.alphaKeys.Add(new LyricParticleKey(.5f, 1))) == 1 && bad(l => l.sizeKeys[0] = new LyricParticleKey(0, -1)) == 1 && bad(l => l.colorKeys[0] = new LyricParticleColorKey(0, new Color(2, 0, 0, 1))) == 1 && bad(l => { for (int i = 0; i < 9; i++) l.sizeKeys.Add(new LyricParticleKey(1, 1)); }) >= 1, "validate: unsorted keys, negative size, RGB above 1 and more than 8 keys are refused");
+        // Clone keeps independent key lists
+        var cl = s.Clone(); cl.layers[0].sizeKeys.Clear();
+        T.Ok(s.layers[0].sizeKeys.Count > 0 && cl.layers[0].colorKeys.Count == s.layers[0].colorKeys.Count, "settings: Clone copies the key lists");
+    }
+
+    static void NoiseAndShapeTests()
+    {
+        var live = LyricParticleHdrPresets.Live(LyricParticleHdrPresets.Density.Standard5k);
+        var gather = live[0]; var burst = live[2];
+        var nk = LyricParticleHdr.NoiseKeys(gather);
+        T.Ok(Near(LyricParticleHdr.EvalKeys(nk, 0), 1) && Near(LyricParticleHdr.EvalKeys(nk, .7f), 1) && LyricParticleHdr.EvalKeys(nk, 1) == 0 && LyricParticleHdr.EvalKeys(nk, .9f) < 1, "noise: Gather noise fades to exactly 0 at the end (the final convergence is not disturbed)");
+        T.Ok(LyricParticleHdr.EvalKeys(LyricParticleHdr.NoiseKeys(burst), 1) == 1 && burst.noiseStrength > gather.noiseStrength, "noise: Burst keeps its noise to the end and is stronger than Gather");
+        T.Ok(gather.noiseStrength > 0 && gather.noiseStrength <= .05f && gather.noiseOctaves >= 2, "noise: Gather is weak, with a fine octave on top");
+        var legacy = LyricParticleFusionSettings.CreateDefault();
+        T.Ok(legacy.layers.All(l => l.noiseStrength == 0 && l.shape == LyricParticleShape.Sphere && l.sizeKeys.Count == 0 && l.alphaKeys.Count == 0 && l.colorKeys.Count == 0), "compat: default layers have no noise, Sphere shape and no custom keys");
+
+        // arrival still converges: speed x lifetime = radius, direction inward, lands at Assembled, even with the new look
+        var ev = new List<LyricGpuEvent>(); Glyph(ev, 0, 0, 1.0f, .5f, 0f);
+        var plan = LyricFusionPlanner.Plan(ev, Settings(gather), 10f, Names);
+        var w = plan.emitters[0].windows[0];
+        var scale = LyricParticleHdr.WindowScale(w, gather);
+        T.Ok(LyricParticleHdr.StartSpeed(w, gather) < 0 && Near(-LyricParticleHdr.StartSpeed(w, gather) * gather.lifetime, scale.x) && Near(w.bursts[0].absolute + gather.lifetime, Math.Max(1.5f, 1.0f + gather.lifetime)) && w.bursts[0].position.z == 0, "gather: inward speed, lands at Assembled, anchored on the glyph");
+
+        // burst: shape and direction
+        T.Ok(burst.shape == LyricParticleShape.Box && burst.style == LyricParticleStyle.Sparks && burst.stretch && burst.speed > 0, "burst: sparks leave a box over the glyph row, stretched along the velocity");
+        var win = new LyricFusionWindow { halfExtent = new Vector3(.3f, .1f, .5f) };
+        var bs = LyricParticleHdr.WindowScale(win, burst);
+        T.Ok(bs.x == .3f && bs.y == .1f && bs.z <= .04f + 1e-6f, "burst: the Box region is thin in depth (the glyph row), not a sphere");
+        T.Ok(LyricParticleHdr.StartSpeed(win, burst) == burst.speed, "burst: outward speed unchanged");
+        // burst positions: a burst of a glyph is placed at the glyph, inside its window region
+        var ev2 = new List<LyricGpuEvent>();
+        for (int i = 0; i < 12; i++) Glyph(ev2, 0, i, 1f, .3f, i * .1f, 5f);
+        var pb = LyricFusionPlanner.Plan(ev2, Settings(burst), 20f, Names);
+        T.Ok(pb.IsValid && pb.burstsTotal == 12 && pb.emitters.SelectMany(e => e.windows).All(x => x.bursts.Count <= 8 && x.bursts.All(b => Math.Abs(b.position.x - x.center.x) <= x.halfExtent.x + 1e-4f && Near(b.absolute, 5f))), "burst: positions inside their window, fired at ScatterStart, no loss");
+        string ex = File.ReadAllText(Pkg + "Editor/LyricParticleFusionExporter.cs");
+        T.Ok(ex.Contains("LyricParticleHdr.ResolveAlpha(layer)") && ex.Contains("LyricParticleHdr.ResolveSize(layer, out smooth)") && ex.Contains("LyricParticleHdr.NoiseKeys(layer)") && !ex.Contains("bool arrive =") && ex.Contains("sphericalDirectionAmount"), "exporter: curves / noise come from the shared functions (the D3B-4A.1 patch is not implemented twice)");
+    }
+
+    static void DensityTests()
+    {
+        var ev = new List<LyricGpuEvent>();
+        for (int i = 0; i < 40; i++) Glyph(ev, 0, i, 1f + i * .05f, .4f, i * .1f, 6f + i * .01f);
+        var peaks = new int[4]; var hdr = new float[4]; var systems = new int[4]; var bursts = new int[4];
+        for (int d = 0; d < 4; d++)
+        {
+            var s = LyricParticleFusionSettings.CreateDefault();
+            LyricParticleHdrPresets.ApplyDensity(s, (LyricParticleHdrPresets.Density)d);
+            var plan = LyricFusionPlanner.Plan(ev, s, 20f, Names);
+            T.Ok(plan.IsValid && plan.maxBurstsPerSystem <= 8 && plan.burstsTotal == plan.eventsMatched - plan.eventsOmitted && LyricFusionPlanner.FindBurstLimitViolation(plan) == null, "density " + d + ": plans without error, <= 8 bursts per system, no lost event");
+            peaks[d] = plan.peakParticlesGlobal; systems[d] = plan.systemCount; bursts[d] = plan.burstsTotal; hdr[d] = s.layers[0].hdr;
+            T.Ok(s.layers.All(l => l.count >= 1 && l.count <= 500) && s.Validate().Count == 0, "density " + d + ": per-burst counts within the 500 limit, settings valid");
+        }
+        T.Ok(peaks[0] < peaks[1] && peaks[1] < peaks[2] && peaks[2] < peaks[3], "density: the peak particle count grows with the preset");
+        T.Ok(systems[0] == systems[1] && systems[1] == systems[2] && systems[2] == systems[3] && bursts[0] == bursts[3], "density: more particles do not mean more Particle Systems or Bursts");
+        T.Ok(hdr[0] > hdr[1] && hdr[1] > hdr[2] && hdr[2] > hdr[3] && Near(hdr[1] / hdr[0], .7f) && Near(hdr[2] / hdr[0], .35f) && Near(hdr[3] / hdr[0], .25f), "density: the HDR factor falls 1.0 / 0.7 / 0.35 / 0.25 against the first preset");
+        // light sum: count x hdr stays in a band, so the white-out does not scale with the particle count
+        var sums = Enumerable.Range(0, 4).Select(d => LyricParticleHdrPresets.Live((LyricParticleHdrPresets.Density)d)[2]).Select(l => l.count * l.hdr).ToArray();
+        T.Ok(sums[3] / sums[0] <= 2.6f && sums[3] / sums[0] < 10f / 3, "density: 10x the particles gives about 2.5x the total light (count x hdr), not 10x");
+        // the guide is a guide: not forced, and the 5,000 preset is the smallest limit
+        var big = LyricParticleFusionSettings.CreateDefault(); LyricParticleHdrPresets.ApplyDensity(big, LyricParticleHdrPresets.Density.Huge50k);
+        T.Ok(big.maxParticlesTotal >= 150000 && LyricParticleHdrPresets.DensityPeakGuide[3] == 50000 && LyricParticleHdrPresets.DensityPeakGuide[0] == 5000, "density: the limits are raised for the large presets; guide values 5k / 10k / 30k / 50k");
+        // budget presets still work on top and nothing is thinned automatically by the density preset itself
+        var s5 = LyricParticleFusionSettings.CreateDefault(); LyricParticleHdrPresets.ApplyDensity(s5, LyricParticleHdrPresets.Density.High10k);
+        var full = LyricFusionPlanner.Plan(ev, s5, 20f, Names);
+        var light = s5.Clone(); LyricParticleBudgets.Apply(light, LyricParticleBudgetPreset.Light);
+        var pl = LyricFusionPlanner.Plan(ev, light, 20f, Names);
+        T.Ok(full.eventsOmitted == 0 && pl.eventsOmitted > 0 && pl.burstsTotal < full.burstsTotal, "density: Full omits nothing; Light is still the user's explicit choice");
+        // report / forecast numbers exist for the dense plan
+        var rep = LyricFusionReport.From(full, new LyricGpuMetrics { renderers = 1, materials = 1, animationBindings = 2, animationKeyframes = 4, assetFiles = 5 });
+        T.Ok(rep.gpuRenderers == 1 && rep.particleSystems == full.systemCount && rep.bursts == full.burstsTotal && rep.peakParticlesGlobal == full.peakParticlesGlobal && rep.materials == 1 + full.particleMaterials, "report: system / burst / peak / material counts stay available");
+    }
+
     public static void Run()
     {
         OutputTests();
@@ -227,5 +352,8 @@ static class HdrParticleTests
         BurstTests();
         LimitAndBudgetTests();
         CompatTests();
+        CurveTests();
+        NoiseAndShapeTests();
+        DensityTests();
     }
 }

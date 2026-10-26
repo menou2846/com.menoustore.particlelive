@@ -126,6 +126,7 @@ namespace LyricParticleLive
                 if (!Enum.IsDefined(typeof(LyricParticleTiming), l.timing)) errors.Add(p + "不明なタイミングです。");
                 if (!Finite(l.maxSpan) || l.maxSpan < 0 || l.maxSpan > 20) errors.Add(p + "Max Spanは0〜20mにしてください。");
                 if (!Finite(l.drift.x + l.drift.y + l.drift.z) || l.drift.magnitude > 5) errors.Add(p + "Driftは大きさ5m/s以下にしてください。");
+                LyricParticleHdr.ValidateLook(l, p, errors);
             }
             return errors;
         }

@@ -66,11 +66,131 @@ namespace LyricParticleLive
             return key != null && key.StartsWith("hdr", StringComparison.Ordinal) && int.TryParse(key.Substring(3), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out v) ? v / 100f : 0f;
         }
 
+        // ---- D3B-4A.2: curves over the particle lifetime --------------------------------------------------------------------------------
+
+        public const int MaxKeys = 8;   // Unity's Gradient holds at most 8 colour and 8 alpha keys
+
+        static List<LyricParticleKey> K(params float[] tv)
+        {
+            var l = new List<LyricParticleKey>();
+            for (int i = 0; i + 1 < tv.Length; i += 2) l.Add(new LyricParticleKey(tv[i], tv[i + 1]));
+            return l;
+        }
+
+        static bool Arrives(LyricParticleLayer l) { return l.style == LyricParticleStyle.Gather && l.timing == LyricParticleTiming.ArriveAtAssembled; }
+
+        // Alpha over lifetime. Own keys win; otherwise D3B-4A.1 (local Unity-verified) for arrival Gather: rises early, stays 1 from 80% to 96% so the
+        // landing is seen, then vanishes at the very end; every other layer keeps the B2 fade (0 -> 1 at 15% -> 0).
+        public static List<LyricParticleKey> ResolveAlpha(LyricParticleLayer layer)
+        {
+            if (layer.alphaKeys != null && layer.alphaKeys.Count > 0) return layer.alphaKeys;
+            return Arrives(layer) ? K(0, 0, .25f, .4f, .8f, 1, .96f, 1, 1, 0) : K(0, 0, .15f, 1, 1, 0);
+        }
+
+        // Size multiplier over lifetime, or null when the Size over Lifetime module stays off (Dust / Flash-less B2 layers). `smooth` = the old
+        // Flash curve (flat tangents); everything else is piecewise linear. Arrival Gather (D3B-4A.1): 0.7 -> 1.0, it never shrinks before landing.
+        public static List<LyricParticleKey> ResolveSize(LyricParticleLayer layer, out bool smooth)
+        {
+            smooth = false;
+            if (layer.sizeKeys != null && layer.sizeKeys.Count > 0) return layer.sizeKeys;
+            if (layer.style == LyricParticleStyle.Flash) { smooth = true; return K(0, 0, .25f, 1, 1, 0); }
+            if (Arrives(layer)) return K(0, .7f, 1, 1f);
+            if (layer.style == LyricParticleStyle.Sparks || layer.style == LyricParticleStyle.Gather) return K(0, 1, 1, .2f);
+            return null;
+        }
+
+        public static List<LyricParticleColorKey> ResolveColor(LyricParticleLayer layer)
+        {
+            if (layer.colorKeys != null && layer.colorKeys.Count > 0) return layer.colorKeys;
+            return new List<LyricParticleColorKey> { new LyricParticleColorKey(0, Color.white), new LyricParticleColorKey(1, Color.white) };
+        }
+
+        // Piecewise linear value at t (end keys are held outside their range).
+        public static float EvalKeys(IList<LyricParticleKey> keys, float t)
+        {
+            if (keys == null || keys.Count == 0) return 1f;
+            if (t <= keys[0].time) return keys[0].value;
+            for (int i = 1; i < keys.Count; i++)
+                if (t <= keys[i].time)
+                {
+                    float span = keys[i].time - keys[i - 1].time;
+                    return span <= 0 ? keys[i].value : Mathf.Lerp(keys[i - 1].value, keys[i].value, (t - keys[i - 1].time) / span);
+                }
+            return keys[keys.Count - 1].value;
+        }
+
+        public static Color EvalColor(IList<LyricParticleColorKey> keys, float t)
+        {
+            if (keys == null || keys.Count == 0) return Color.white;
+            if (t <= keys[0].time) return keys[0].color;
+            for (int i = 1; i < keys.Count; i++)
+                if (t <= keys[i].time)
+                {
+                    float span = keys[i].time - keys[i - 1].time, u = span <= 0 ? 1 : (t - keys[i - 1].time) / span;
+                    var a = keys[i - 1].color; var b = keys[i].color;
+                    return new Color(Mathf.Lerp(a.r, b.r, u), Mathf.Lerp(a.g, b.g, u), Mathf.Lerp(a.b, b.b, u), 1f);
+                }
+            return keys[keys.Count - 1].color;
+        }
+
+        // The vertex colour (before the HDR multiply) of a particle at normalised age t: hue x colour gradient, alpha from the alpha curve.
+        public static Color LifeColor(LyricParticleLayer layer, bool hdrPath, float t)
+        {
+            var start = StartColor(layer, hdrPath); var tint = EvalColor(ResolveColor(layer), t);
+            return new Color(start.r * tint.r, start.g * tint.g, start.b * tint.b, start.a * Mathf.Clamp01(EvalKeys(ResolveAlpha(layer), t)));
+        }
+
+        // Noise strength multiplier over lifetime: 1 until (1 - noiseFadeOut), then linearly to 0 at the end (so an arrival lands exactly).
+        public static List<LyricParticleKey> NoiseKeys(LyricParticleLayer layer)
+        {
+            float f = Mathf.Clamp01(layer.noiseFadeOut);
+            return f <= 0 ? K(0, 1, 1, 1) : K(0, 1, 1 - f, 1, 1, 0);
+        }
+
+        public static void ValidateLook(LyricParticleLayer l, string p, List<string> errors)
+        {
+            CheckKeys(l.sizeKeys, "サイズカーブ", 0, 4, p, errors);
+            CheckKeys(l.alphaKeys, "アルファカーブ", 0, 1, p, errors);
+            if (l.colorKeys != null && l.colorKeys.Count > 0)
+            {
+                if (l.colorKeys.Count > MaxKeys) errors.Add(p + "カラーキーは" + MaxKeys + "個までです。");
+                float prev = -1;
+                foreach (var k in l.colorKeys)
+                {
+                    if (!Fin(k.time) || k.time < 0 || k.time > 1 || k.time < prev) { errors.Add(p + "カラーキーの時刻は0〜1で昇順にしてください。"); break; }
+                    if (!Fin(k.color.r + k.color.g + k.color.b) || k.color.r < 0 || k.color.g < 0 || k.color.b < 0 || k.color.r > 1 || k.color.g > 1 || k.color.b > 1) { errors.Add(p + "カラーキーのRGBは0〜1にしてください（明るさはHDR強度で上げます）。"); break; }
+                    prev = k.time;
+                }
+            }
+            if (!Enum.IsDefined(typeof(LyricParticleShape), l.shape)) errors.Add(p + "不明な発生形状です。");
+            if (!Fin(l.noiseStrength) || l.noiseStrength < 0 || l.noiseStrength > 2) errors.Add(p + "Noise Strengthは0〜2にしてください。");
+            if (!Fin(l.noiseFrequency) || l.noiseFrequency < .01f || l.noiseFrequency > 10) errors.Add(p + "Noise Frequencyは0.01〜10にしてください。");
+            if (!Fin(l.noiseScroll) || l.noiseScroll < 0 || l.noiseScroll > 5) errors.Add(p + "Noise Scrollは0〜5にしてください。");
+            if (l.noiseOctaves < 1 || l.noiseOctaves > 3) errors.Add(p + "Noise Octavesは1〜3にしてください。");
+            if (!Fin(l.noiseFadeOut) || l.noiseFadeOut < 0 || l.noiseFadeOut > 1) errors.Add(p + "Noise Fade Outは0〜1にしてください。");
+        }
+
+        static bool Fin(float f) { return !float.IsNaN(f) && !float.IsInfinity(f); }
+
+        static void CheckKeys(List<LyricParticleKey> keys, string what, float min, float max, string p, List<string> errors)
+        {
+            if (keys == null || keys.Count == 0) return;
+            if (keys.Count > MaxKeys) { errors.Add(p + what + "のキーは" + MaxKeys + "個までです。"); return; }
+            float prev = -1;
+            foreach (var k in keys)
+            {
+                if (!Fin(k.time) || k.time < 0 || k.time > 1 || k.time < prev) { errors.Add(p + what + "の時刻は0〜1で昇順にしてください。"); return; }
+                if (!Fin(k.value) || k.value < min || k.value > max) { errors.Add(p + what + "の値は" + min + "〜" + max + "にしてください。"); return; }
+                prev = k.time;
+            }
+        }
+
         // ---- arrival (Gather that ends on the glyph) ----------------------------------------------------------------------------------
 
         // Arrival windows use a sphere (all semi-axes equal) so that the radial start velocity points exactly at the centre; the radius is the largest semi-axis.
         public static Vector3 WindowScale(LyricFusionWindow w, LyricParticleLayer layer)
         {
+            if (layer.shape == LyricParticleShape.Box && layer.timing != LyricParticleTiming.ArriveAtAssembled) return new Vector3(w.halfExtent.x, w.halfExtent.y, Mathf.Min(w.halfExtent.z, .04f));   // thin box over the glyph row
             if (layer.timing != LyricParticleTiming.ArriveAtAssembled) return w.halfExtent;
             float r = Mathf.Max(w.halfExtent.x, Mathf.Max(w.halfExtent.y, w.halfExtent.z));
             return new Vector3(r, r, r);
@@ -117,6 +237,84 @@ namespace LyricParticleLive
                 new LyricParticleLayer { name = "HdrRebuildPop", trigger = LyricGpuEventKind.RebuildEnd, style = LyricParticleStyle.Flash, hdr = 5f, color = new Color(1f, .97f, .9f, 1f),
                     count = 1, size = .18f, sizeVariation = .3f, lifetime = .4f, lifetimeVariation = 0, spread = .6f }
             };
+        }
+
+        // ---- D3B-4A.2: independent Size / Color curves and noise per look, and the density presets -----------------------------------------
+
+        static void Keys(List<LyricParticleKey> l, params float[] tv) { for (int i = 0; i + 1 < tv.Length; i += 2) l.Add(new LyricParticleKey(tv[i], tv[i + 1])); }
+        static LyricParticleColorKey C(float t, float r, float g, float b) { return new LyricParticleColorKey(t, new Color(r, g, b, 1)); }
+
+        // Gather: small, grows on the way, clearly visible to the very end, gone quickly. Pale cyan / violet -> bright. Weak noise that fades out before landing.
+        public static void GatherLook(LyricParticleLayer l)
+        {
+            l.sizeKeys.Clear(); Keys(l.sizeKeys, 0, .6f, .9f, 1f, .97f, 1f, 1, .1f);
+            l.alphaKeys.Clear(); Keys(l.alphaKeys, 0, 0, .25f, .4f, .8f, 1f, .96f, 1f, 1, 0);   // the D3B-4A.1 alpha curve
+            l.colorKeys.Clear(); l.colorKeys.Add(C(0, .6f, .68f, 1f)); l.colorKeys.Add(C(.7f, .72f, .9f, 1f)); l.colorKeys.Add(C(1, .88f, 1f, 1f));
+            l.noiseStrength = .03f; l.noiseFrequency = .6f; l.noiseOctaves = 2; l.noiseFadeOut = .3f;
+        }
+
+        // Burst: tiny and white at birth, swells briefly, thins while flying, fades out through cyan / lilac to dark. A little more noise than Gather.
+        public static void BurstLook(LyricParticleLayer l)
+        {
+            l.sizeKeys.Clear(); Keys(l.sizeKeys, 0, .15f, .12f, 1f, .6f, .5f, 1, 0);
+            l.alphaKeys.Clear(); Keys(l.alphaKeys, 0, 0, .04f, 1f, .7f, .8f, 1, 0);
+            l.colorKeys.Clear(); l.colorKeys.Add(C(0, 1f, 1f, 1f)); l.colorKeys.Add(C(.4f, .6f, .95f, 1f)); l.colorKeys.Add(C(.75f, .8f, .7f, 1f)); l.colorKeys.Add(C(1, .35f, .3f, .6f));
+            l.noiseStrength = .06f; l.noiseFrequency = .8f; l.noiseOctaves = 2; l.noiseFadeOut = 0;
+        }
+
+        // Dust: stays small, changes softly white -> blue -> violet, no big blob and no long tail.
+        public static void DustLook(LyricParticleLayer l)
+        {
+            l.sizeKeys.Clear(); Keys(l.sizeKeys, 0, .4f, .35f, 1f, 1, .3f);
+            l.alphaKeys.Clear(); Keys(l.alphaKeys, 0, 0, .2f, .8f, .7f, .6f, 1, 0);
+            l.colorKeys.Clear(); l.colorKeys.Add(C(0, 1f, 1f, 1f)); l.colorKeys.Add(C(.5f, .7f, .85f, 1f)); l.colorKeys.Add(C(1, .65f, .55f, 1f));
+            l.noiseStrength = .04f; l.noiseFrequency = .35f; l.noiseScroll = .1f; l.noiseOctaves = 1; l.noiseFadeOut = 0;
+        }
+
+        // Same-count presets of D3B-4A with the new looks applied (their counts / sizes are unchanged).
+        public static List<LyricParticleLayer> ArrivalLooked() { var l = Arrival(); GatherLook(l[0]); return l; }
+        public static List<LyricParticleLayer> BurstLooked() { var l = Burst(); BurstLook(l[0]); BurstLook(l[1]); l[1].noiseStrength = .03f; return l; }
+
+        // Simultaneous-alive-particle guide of the density presets and the HDR factor that keeps the sum from blowing out (local Unity guide values of
+        // D3B-4A.1; the final choice is made on the next real render). Count multiplier x the base counts below.
+        public enum Density { Standard5k, High10k, Large30k, Huge50k }
+        public static readonly float[] DensityHdrScale = { 1f, .7f, .35f, .25f };
+        public static readonly int[] DensityCountScale = { 1, 2, 6, 10 };
+        public static readonly int[] DensityPeakGuide = { 5000, 10000, 30000, 50000 };
+
+        // Dense live look: tiny HDR particles, every layer with its own curves. Base counts are tuned for the Standard (about 5,000 alive) preset and
+        // multiplied for the others (per-burst count stays within the 500 limit of the settings). Nothing is thinned: the budget presets still apply on top.
+        public static List<LyricParticleLayer> Live(Density density)
+        {
+            int d = (int)density; float hdr = DensityHdrScale[d]; int m = DensityCountScale[d];
+            var arrive = new LyricParticleLayer { name = "LiveArrive", trigger = LyricGpuEventKind.Appear, style = LyricParticleStyle.Gather, anchor = LyricParticleAnchor.Assembled,
+                timing = LyricParticleTiming.ArriveAtAssembled, maxSpan = .45f, hdr = 4f * hdr, color = new Color(.8f, .95f, 1f, 1f), count = 24 * m, size = .010f, sizeVariation = .5f,
+                lifetime = .8f, lifetimeVariation = 0, spread = 1.1f };
+            GatherLook(arrive);
+            var twinkle = new LyricParticleLayer { name = "LiveTwinkle", trigger = LyricGpuEventKind.Assembled, style = LyricParticleStyle.Flash, anchor = LyricParticleAnchor.Assembled,
+                maxSpan = .45f, hdr = 6f * hdr, color = new Color(.95f, .9f, 1f, 1f), count = 3 * m, size = .05f, sizeVariation = .4f, lifetime = .35f, lifetimeVariation = 0, spread = .5f };
+            var sparkle = new LyricParticleLayer { name = "LiveSparkle", trigger = LyricGpuEventKind.ScatterStart, style = LyricParticleStyle.Sparks, shape = LyricParticleShape.Box, maxSpan = .45f,
+                hdr = 5f * hdr, color = new Color(.9f, 1f, 1f, 1f), count = 48 * m, size = .007f, sizeVariation = .5f, lifetime = .9f, lifetimeVariation = .4f, speed = 1.3f, spread = .5f,
+                gravity = -.06f, stretch = true, drift = new Vector3(0, .12f, 0) };
+            BurstLook(sparkle);
+            var glow = new LyricParticleLayer { name = "LiveGlow", trigger = LyricGpuEventKind.ScatterStart, style = LyricParticleStyle.Dust, shape = LyricParticleShape.Box, maxSpan = .45f,
+                hdr = 3f * hdr, color = new Color(.8f, .72f, 1f, 1f), count = 12 * m, size = .03f, sizeVariation = .4f, lifetime = 1.1f, lifetimeVariation = .3f, speed = .3f, spread = .5f, gravity = -.03f };
+            BurstLook(glow); glow.noiseStrength = .03f;
+            var pop = new LyricParticleLayer { name = "LivePop", trigger = LyricGpuEventKind.RebuildEnd, style = LyricParticleStyle.Flash, hdr = 5f * hdr, color = new Color(1f, .97f, .9f, 1f),
+                count = 6 * m, size = .06f, sizeVariation = .3f, lifetime = .4f, lifetimeVariation = 0, spread = .6f };
+            var dust = new LyricParticleLayer { name = "LiveDust", trigger = LyricGpuEventKind.Appear, style = LyricParticleStyle.Dust, anchor = LyricParticleAnchor.Assembled, maxSpan = .45f,
+                hdr = 2f * hdr, color = new Color(.85f, .92f, 1f, 1f), count = 8 * m, size = .009f, sizeVariation = .5f, lifetime = 1.4f, lifetimeVariation = .4f, speed = .06f, spread = 1.2f, gravity = -.02f };
+            DustLook(dust);
+            return new List<LyricParticleLayer> { arrive, twinkle, sparkle, glow, pop, dust };
+        }
+
+        // Settings for a density preset: the layers above plus particle limits that fit the guide (the defaults of 3000 would refuse them).
+        // Budget presets (Full / Balanced / Light) are NOT applied here; the layers are never thinned by this call.
+        public static void ApplyDensity(LyricParticleFusionSettings s, Density density)
+        {
+            s.layers.Clear(); s.layers.AddRange(Live(density));
+            s.maxParticlesTotal = Math.Max(s.maxParticlesTotal, DensityPeakGuide[(int)density] * 3);
+            s.maxBurstsTotal = Math.Max(s.maxBurstsTotal, 20000);
         }
 
         public static List<LyricParticleLayer> Layers(LyricParticleHdrDemo demo)
