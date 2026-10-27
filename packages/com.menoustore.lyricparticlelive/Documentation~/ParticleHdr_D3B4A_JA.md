@@ -42,7 +42,7 @@ Bloomの見た目、Shaderのコンパイル、VRChat上の表示、`Shape`の�
 ## D3B-4B Phase 1：文字ink沿い発生（Ink Mesh）
 - 正本：グリフアトラスのαチャンネル（GpuLyric.shaderが乗算する値と同じ）＋ `LyricGpuGlyphMetrics` のUV矩形 ＋ GPU分割タイル（div×div、タイルごとのscatter seed）＋ `LyricGpuEval` の姿勢。
 - `LyricInkSampler.Sample`：ink上だけに決定的に点を置く（空白・穴には出ない）。位置はイベント時刻の姿勢で求め、向きは該当タイルのscatter方向。
-- ウィンドウ（Particle System）ごとに、その窓の文字のink点だけを頂点にしたMeshを焼く（Points / 法線 = タイル方向）。Shapeは Mesh / Vertex。Gatherは `normalOffset = inkRadius` で法線方向に離れた所から逆向きに飛び、寿命の終わりにink点へ着地する。
+- ウィンドウ（Particle System）ごとに、その窓の文字のink点だけを頂点にしたMeshを焼く（Triangles（頂点を参照するだけ。Pointsは頂点0発生になるため不可）/ 法線 = タイル方向）。Shapeは Mesh / Vertex。Gatherは `normalOffset = inkRadius` で法線方向に離れた所から逆向きに飛び、寿命の終わりにink点へ着地する。
 - 共有Systemの制約：1つのMesh Shapeは1つのMeshを持つため、窓の中の各Burstを特定の文字へは割り当てられない。窓内の文字は `inkTimeTolerance` 以内の同時刻イベントに限り（Plannerが窓を分割）、時間ずれはReportの最大スキューで計測する。
 - 長尺：Systemと同数のMeshが必要（粒子数には依存しない）。次Phaseで ShapeModule.position の階段アニメーションによる1 System複数文字化、または文字種テンプレートMeshの共有を検討する。
 - 使い方：`LyricParticleHdrPresets.ApplyInkDensity`、メニュー「文字形状（Ink）HDR粒子デモを出力」。

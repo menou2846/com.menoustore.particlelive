@@ -113,7 +113,8 @@ namespace LyricParticleLive
         }
 
         // D3B-4B: one Mesh asset per ink window. Vertices = the ink points of every glyph that has a burst in the window (relative to the window centre),
-        // normals = the tile scatter directions, Points topology (Vertex emission needs no triangles). A missing glyph is an error, not a silent gap.
+        // normals = the tile scatter directions, Triangles topology over the same vertices (Unity's Vertex emission ignores a Points-topology mesh and starts
+        // every particle at vertex 0). The Mesh stays readable. A missing glyph is an error, not a silent gap.
         static Dictionary<string, Mesh> CreateInkMeshes(LyricGpuExportResult gpu, LyricFusionPlan plan)
         {
             if (gpu.layout == null || gpu.inkAtlas == null) throw new InvalidOperationException("Ink発生にはGPU文字のレイアウトとアトラスが必要です（keepInkAtlas）。");
@@ -132,8 +133,7 @@ namespace LyricParticleLive
                     if (cloud.Count == 0) throw new InvalidOperationException("Particle System「" + window.systemName + "」のInk点が0個です（インクのない文字だけが対象になっています）。");
                     var mesh = new Mesh { name = window.systemName + "_Ink", indexFormat = cloud.Count > 65535 ? UnityEngine.Rendering.IndexFormat.UInt32 : UnityEngine.Rendering.IndexFormat.UInt16 };
                     mesh.vertices = cloud.positions; mesh.normals = cloud.normals;
-                    var indices = new int[cloud.Count]; for (int i = 0; i < indices.Length; i++) indices[i] = i;
-                    mesh.SetIndices(indices, MeshTopology.Points, 0);
+                    mesh.SetIndices(LyricInkSampler.TriangleIndices(cloud.Count), MeshTopology.Triangles, 0);
                     mesh.UploadMeshData(false);
                     AssetDatabase.CreateAsset(mesh, folder + "/" + window.systemName + "_Ink.asset");
                     meshes[window.systemName] = mesh;
@@ -356,7 +356,7 @@ namespace LyricParticleLive
                 {
                     report.maxParticlesSetOnSystems += ps.main.maxParticles; report.burstsReadBack += ps.emission.burstCount;
                     var sm = ps.shape;
-                    if (sm.enabled && sm.shapeType == ParticleSystemShapeType.Mesh && sm.mesh) { report.inkVertices += sm.mesh.vertexCount; report.inkMeshes++; }
+                    if (sm.enabled && sm.shapeType == ParticleSystemShapeType.Mesh && sm.mesh) { report.inkVertices += sm.mesh.vertexCount; report.inkMeshes++; report.inkSystems++; }
                 }
             }
             report.emitterGroups = r.plan.emitters.Count; report.peakParticlesGlobal = r.plan.peakParticlesGlobal; report.bursts = r.plan.burstsTotal;

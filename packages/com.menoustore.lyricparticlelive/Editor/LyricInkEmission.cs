@@ -119,6 +119,17 @@ namespace LyricParticleLive
             return result;
         }
 
+        // Triangle index list for the ink Mesh. Unity's Mesh Shape / Vertex emission does not use a Points-topology mesh (every particle starts at vertex 0,
+        // measured in Unity 2022.3.22f1), so the vertices are referenced by Triangles. The list is padded to a multiple of 3 by wrapping around to
+        // existing vertices: no vertex is added, none is left out, and the emission stays per vertex (the triangle area is not used).
+        public static int[] TriangleIndices(int vertexCount)
+        {
+            if (vertexCount <= 0) return new int[0];
+            var idx = new int[(vertexCount + 2) / 3 * 3];
+            for (int i = 0; i < idx.Length; i++) idx[i] = i % vertexCount;
+            return idx;
+        }
+
         static int Gcd(int a, int b) { while (b != 0) { int t = a % b; a = b; b = t; } return a; }
 
         // The cloud of one Particle System window: the points of every glyph that has a burst in it, relative to the window centre.

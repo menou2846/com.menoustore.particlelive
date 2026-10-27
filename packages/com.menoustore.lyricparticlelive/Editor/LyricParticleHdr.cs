@@ -321,6 +321,8 @@ namespace LyricParticleLive
                 {
                     l.shape = LyricParticleShape.InkMesh; l.inkPoints = l.name == "LiveGlow" ? 48 : 96;
                     l.inkTimeTolerance = l.name == "LiveArrive" ? .08f : .05f; l.inkRadius = .1f; l.spread = .5f;
+                    // Noise displaces a landing particle and the offset does not fade out (measured: ~0.045 m mean landing error at 0.03); off until a position correction exists.
+                    if (l.name == "LiveArrive") l.noiseStrength = 0f;
                 }
             return layers;
         }

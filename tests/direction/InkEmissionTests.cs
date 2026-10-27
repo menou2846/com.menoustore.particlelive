@@ -198,10 +198,45 @@ static class InkEmissionTests
         Console.WriteLine("ink PoC (" + layout.glyphs.Count + " glyphs): systems " + results[0][0] + ", ink systems " + results[0][1] + ", mesh vertices " + results[0][2] + ", peak particles 5k preset " + results[0][3] + " / 50k preset " + results[1][3]);
         // sources
         string ex = File.ReadAllText(Pkg + "Editor/LyricParticleFusionExporter.cs");
-        T.Ok(ex.Contains("ParticleSystemMeshShapeType.Vertex") && ex.Contains("MeshTopology.Points") && ex.Contains("shape.normalOffset") && ex.Contains("keepInkAtlas = true"), "exporter: Vertex mesh emission, point topology, normal offset, atlas kept only for ink layers");
+        T.Ok(ex.Contains("ParticleSystemMeshShapeType.Vertex") && ex.Contains("MeshTopology.Triangles") && !ex.Contains("MeshTopology.Points") && ex.Contains("shape.normalOffset") && ex.Contains("keepInkAtlas = true"), "exporter: Vertex mesh emission, Triangles topology, normal offset, atlas kept only for ink layers");
         string gx = File.ReadAllText(Pkg + "Editor/LyricGpuExporter.cs");
         T.Ok(gx.Contains("options.keepInkAtlas") && !File.ReadAllText(Pkg + "Shaders/GpuLyric.shader").Contains("keepInkAtlas"), "gpu exporter: the atlas is returned only on request; GpuLyric.shader untouched");
         T.Ok(!File.ReadAllText(Pkg + "Editor/LyricInkEmission.cs").Contains("MonoBehaviour"), "ink: no runtime script");
+    }
+
+
+    static void TriangleTests()
+    {
+        foreach (int n in new[] { 1, 2, 3, 4, 8, 48, 96, 97, 98, 1024 })
+        {
+            var idx = LyricInkSampler.TriangleIndices(n);
+            bool inRange = idx.All(i => i >= 0 && i < n), multiple = idx.Length % 3 == 0 && idx.Length >= n && idx.Length < n + 3;
+            bool allUsed = Enumerable.Range(0, n).All(v => idx.Contains(v));
+            bool sequential = Enumerable.Range(0, n).All(v => idx[v] == v);   // the first n entries are the vertices in order: nothing is skipped or reordered
+            T.Ok(inRange && multiple && allUsed && sequential, "triangles: " + n + " vertices -> " + idx.Length + " indices, all in range, every vertex referenced");
+        }
+        T.Ok(LyricInkSampler.TriangleIndices(0).Length == 0, "triangles: no vertices, no indices");
+        T.Ok(LyricInkSampler.TriangleIndices(96).Length == 96 && LyricInkSampler.TriangleIndices(48).Length == 48, "triangles: 96 / 48 points need no padding");
+        // the cloud itself (positions / normals / count) is what it was: only the index list is new
+        var layout = Layout(); var atlas = Ring();
+        var g = layout.glyphs.First(x => x.metrics.hasImage);
+        foreach (int pts in new[] { 8, 97, 96, 48 })
+        {
+            var a = LyricInkSampler.Sample(g, atlas, pts, g.end); var b = LyricInkSampler.Sample(g, atlas, pts, g.end);
+            T.Ok(a.Count == pts && a.Select(p => p.position.x).SequenceEqual(b.Select(p => p.position.x)), "triangles: " + pts + " ink points are still sampled exactly and deterministically");
+        }
+        var live = LyricParticleHdrPresets.LiveInk(LyricParticleHdrPresets.Density.Standard5k);
+        var plain = LyricParticleHdrPresets.Live(LyricParticleHdrPresets.Density.Standard5k);
+        T.Ok(live.First(l => l.name == "LiveArrive").noiseStrength == 0f && plain.First(l => l.name == "LiveArrive").noiseStrength > 0f, "noise: LiveInk Gather is noise-free by default; the normal Live Gather keeps its noise");
+        T.Ok(live.Where(l => l.name != "LiveArrive").Zip(plain.Where(l => l.name != "LiveArrive"), (x, y) => x.noiseStrength == y.noiseStrength && x.noiseFrequency == y.noiseFrequency && x.noiseFadeOut == y.noiseFadeOut).All(v => v), "noise: every other LiveInk layer keeps the Live noise");
+        T.Ok(new LyricParticleLayer().noiseStrength == 0f && LyricParticleFusionSettings.CreateDefault().layers.All(l => l.noiseStrength == 0f), "noise: Legacy / default layers are unchanged");
+        live[0].noiseStrength = .03f;
+        var s = LyricParticleFusionSettings.CreateDefault(); s.layers.Clear(); s.layers.Add(live[0]);
+        T.Ok(s.Validate().Count == 0, "noise: the user can still set a Noise on the Ink Gather");
+        string ex = File.ReadAllText(Pkg + "Editor/LyricParticleFusionExporter.cs");
+        T.Ok(ex.Contains("report.inkSystems++") && ex.Contains("LyricInkSampler.TriangleIndices(cloud.Count)") && ex.Contains("mesh.UploadMeshData(false)"), "exporter: the measured report counts ink systems; indices from TriangleIndices; the Mesh stays readable");
+        var rep = new LyricFusionReport { measured = true, inkSystems = 56, inkVertices = 12480, inkMeshes = 56 };
+        T.Ok(rep.Format().Contains("Ink Mesh発生のParticle System\t56") && rep.Format().Contains("12480"), "report: the ink system count is printed");
     }
 
     public static void Run()
@@ -210,5 +245,6 @@ static class InkEmissionTests
         EventMappingTests();
         GatherTests();
         CompatAndScaleTests();
+        TriangleTests();
     }
 }
