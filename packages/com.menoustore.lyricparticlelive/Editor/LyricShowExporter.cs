@@ -64,11 +64,12 @@ namespace LyricParticleLive
 
                 if (!string.IsNullOrEmpty(showJson)) { result.showJsonPath = folder + "/AiDirectorShow.json"; File.WriteAllText(result.showJsonPath, showJson); }
                 result.reportPath = folder + "/ShowExportReport.txt";
-                File.WriteAllText(result.reportPath, LyricShowExportPlan.ReportText(check, summary));
-                File.WriteAllText(folder + "/SHOW_SETUP.txt", SetupText(summary));
-                AssetDatabase.SaveAssets(); AssetDatabase.Refresh();
                 result.warnings.AddRange(check.Warnings);
                 RenameOutput(result, check.PrefabName);
+                folder = result.folder;  // keep failure cleanup aimed at the renamed output folder
+                File.WriteAllText(result.reportPath, LyricShowExportPlan.ReportText(check, summary));
+                File.WriteAllText(result.folder + "/SHOW_SETUP.txt", SetupText(summary));
+                AssetDatabase.SaveAssets(); AssetDatabase.Refresh();
                 return result;
             }
             catch
