@@ -51,3 +51,8 @@ Bloomの見た目、Shaderのコンパイル、VRChat上の表示、`Shape`の�
 - 粒子の寿命は固定なので、Appear〜Assembledの間隔が寿命より短いと、着地はAssembledより遅れる（バーストはAppearより前に出せないため）。
 - `LiveInk` の `LiveArrive` の既定寿命を 0.35 秒にした（52文字デモの間隔 0.35 / 0.5 / 0.6 秒で全イベントが時刻通りに着地することをローカルUnityで確認）。曲ごとの万能値ではない。
 - Plannerが到着レイヤーごとに「最短Appear〜Assembled間隔 / 遅延イベント数 / 最大遅延」を計測し、Reportと警告（レイヤー名・寿命・最短間隔を含む）に出す。寿命は自動では短縮しない。Assembled欠落は件数を警告し、発生時刻はトリガーのままにする。
+
+## D3B-4B Phase 1.3B：LiveInk Gather（C15）
+- `LiveInk` の `LiveArrive` のみ：size .013 / count 48 / hdr 6 / inkRadius .15 / stretch（Standard）。寿命 .35・Noise OFF・InkMeshは維持。
+- 密度プリセットは倍率を維持（hdr × DensityHdrScale、count × DensityCountScale。Huge50kのGatherは480/イベントで上限500以内）。通常の `Live()` とLegacyは不変。
+- 残課題（次Phase）：1窓内の異なる文字のInk点の混在／近接画面で見える数個の白い丸い光（発生源未特定）／Gatherが整列した流線でなくランダム方向の筋に見える／96点/グリフへの発生点集中／長尺でのParticle System・Mesh増大／VRChat実機の見た目と負荷は未確認。

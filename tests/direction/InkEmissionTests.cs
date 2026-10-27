@@ -257,7 +257,7 @@ static class InkEmissionTests
     {
         // LiveInk default
         var live = LyricParticleHdrPresets.LiveInk(LyricParticleHdrPresets.Density.Standard5k).First(x => x.name == "LiveArrive");
-        T.Ok(Near(live.lifetime, .35f) && live.lifetimeVariation == 0 && Near(live.inkRadius, .1f) && live.noiseStrength == 0, "timing: LiveInk Gather lifetime .35 s, no variation, radius .1 m, noise off");
+        T.Ok(Near(live.lifetime, .35f) && live.lifetimeVariation == 0 && Near(live.inkRadius, .15f) && live.noiseStrength == 0, "timing: LiveInk Gather lifetime .35 s, no variation, radius .15 m (C15), noise off");
         T.Ok(Near(LyricParticleHdrPresets.Live(LyricParticleHdrPresets.Density.Standard5k).First(x => x.name == "LiveArrive").lifetime, .8f), "timing: the normal Live Gather keeps .8 s");
         T.Ok(Near(LyricParticleHdrPresets.LiveInk(LyricParticleHdrPresets.Density.Standard5k).First(x => x.name == "LiveSparkle").lifetime, .9f), "timing: Burst is unchanged");
         T.Ok(Near(-LyricParticleHdr.StartSpeed(new LyricFusionWindow(), live) * live.lifetime, live.inkRadius), "timing: speed x lifetime = inkRadius for the new lifetime (same StartSpeed)");
@@ -340,6 +340,57 @@ static class InkEmissionTests
         T.Ok(legacy.arrival.Count == 0 && legacy.arrivalLate == 0 && legacy.arrivalMinGap < 0 && !LyricFusionReport.From(legacy, new LyricGpuMetrics { renderers = 1, materials = 1, assetFiles = 5 }).Format().Contains("到着チェック"), "compat: legacy settings have no arrival check and an unchanged report");
     }
 
+
+    static void C15Tests()
+    {
+        var D = LyricParticleHdrPresets.Density.Standard5k;
+        Func<LyricParticleHdrPresets.Density, LyricParticleLayer> arriveOf = d => LyricParticleHdrPresets.LiveInk(d).First(x => x.name == "LiveArrive");
+        var c = arriveOf(D);
+        T.Ok(Near(c.size, .013f) && c.count == 48 && Near(c.hdr, 6f) && Near(c.inkRadius, .15f) && c.stretch, "c15: Standard LiveArrive = size .013 / count 48 / hdr 6 / inkRadius .15 / stretch");
+        T.Ok(Near(c.lifetime, .35f) && c.lifetimeVariation == 0 && c.noiseStrength == 0 && c.shape == LyricParticleShape.InkMesh && c.style == LyricParticleStyle.Gather && c.timing == LyricParticleTiming.ArriveAtAssembled, "c15: lifetime .35, no variation, noise off, InkMesh Gather with arrival timing kept");
+        // density multipliers
+        var names = new[] { LyricParticleHdrPresets.Density.Standard5k, LyricParticleHdrPresets.Density.High10k, LyricParticleHdrPresets.Density.Large30k, LyricParticleHdrPresets.Density.Huge50k };
+        for (int i = 0; i < 4; i++)
+        {
+            var a = arriveOf(names[i]);
+            T.Ok(a.count == 48 * LyricParticleHdrPresets.DensityCountScale[i] && Near(a.hdr, 6f * LyricParticleHdrPresets.DensityHdrScale[i]) && Near(a.size, .013f) && Near(a.inkRadius, .15f), "c15: " + names[i] + " keeps its count x" + LyricParticleHdrPresets.DensityCountScale[i] + " and hdr x" + LyricParticleHdrPresets.DensityHdrScale[i] + " (hdr " + a.hdr.ToString("0.##") + ", count " + a.count + ")");
+        }
+        T.Ok(arriveOf(LyricParticleHdrPresets.Density.High10k).hdr < 6f && arriveOf(LyricParticleHdrPresets.Density.Huge50k).hdr < arriveOf(LyricParticleHdrPresets.Density.Large30k).hdr, "c15: higher densities do not get the fixed HDR 6");
+        T.Ok(names.All(d => LyricParticleHdrPresets.LiveInk(d).All(l => l.count >= 1 && l.count <= 500)) && arriveOf(LyricParticleHdrPresets.Density.Huge50k).count == 480, "c15: every layer of every density stays within 500 per event (Huge50k Gather = 480)");
+        T.Ok(names.All(d => { var s = LyricParticleFusionSettings.CreateDefault(); LyricParticleHdrPresets.ApplyInkDensity(s, d); return s.Validate().Count == 0; }), "c15: all density presets validate");
+        // arrival timing and landing unchanged: speed x lifetime = inkRadius (now .15), burst + lifetime = Assembled on the demo
+        T.Ok(Near(-LyricParticleHdr.StartSpeed(new LyricFusionWindow(), c) * c.lifetime, .15f), "c15: the inward speed follows the new radius (landing point unchanged)");
+        var layout = Layout(); var events = LyricGpuEvents.Build(layout.glyphs);
+        var s1 = LyricParticleFusionSettings.CreateDefault(); s1.layers.Clear(); s1.layers.Add(c);
+        var p1 = LyricFusionPlanner.Plan(events, s1, layout.duration, Names);
+        T.Ok(p1.IsValid && p1.arrivalLate == 0 && Near(p1.arrivalMinGap, .35f, 2e-3f) && p1.emitters.SelectMany(e => e.windows).SelectMany(w => w.bursts).All(b => Near(b.absolute + c.lifetime, b.inkTime, 2e-3f)), "c15: arrival times are unchanged (no late event, planned landing = Assembled)");
+        // untouched layers: LiveInk vs Live
+        var ink = LyricParticleHdrPresets.LiveInk(D); var live = LyricParticleHdrPresets.Live(D);
+        foreach (var n in new[] { "LiveSparkle", "LiveGlow", "LiveTwinkle", "LivePop", "LiveDust" })
+        {
+            var x = ink.First(l => l.name == n); var y = live.First(l => l.name == n);
+            bool same = x.count == y.count && Near(x.size, y.size) && Near(x.hdr, y.hdr) && Near(x.lifetime, y.lifetime) && x.stretch == y.stretch && Near(x.noiseStrength, y.noiseStrength) && x.sizeKeys.Count == y.sizeKeys.Count && x.colorKeys.Count == y.colorKeys.Count;
+            T.Ok(same, "c15: " + n + " is unchanged (count " + x.count + ", size " + x.size.ToString("0.###") + ", hdr " + x.hdr.ToString("0.##") + ")");
+        }
+        var la = live.First(l => l.name == "LiveArrive");
+        T.Ok(la.count == 24 && Near(la.size, .010f) && Near(la.hdr, 4f) && Near(la.lifetime, .8f) && la.shape == LyricParticleShape.Sphere && !la.stretch, "c15: the normal Live Gather keeps its values (24 / .010 / hdr 4 / .8 s / sphere)");
+        T.Ok(LyricParticleHdrPresets.Live(LyricParticleHdrPresets.Density.Huge50k).First(l => l.name == "LiveArrive").count == 240 && LyricParticleFusionSettings.CreateDefault().layers.All(l => l.hdr == 0 && l.shape == LyricParticleShape.Sphere && !l.stretch || l.stretch), "c15: Live / Legacy defaults unchanged");
+        var gather = LyricParticleHdrPresets.ArrivalLooked()[0];
+        T.Ok(gather.count == 5 && !gather.stretch, "c15: the D3B-4A presets are unchanged");
+
+        // peak: whole-plan peak vs Arrive-only peak vs total emitted
+        var oldArrive = arriveOf(D); oldArrive.count = 24;
+        Func<List<LyricParticleLayer>, LyricFusionPlan> plan = ls => { var s = LyricParticleFusionSettings.CreateDefault(); s.layers.Clear(); s.layers.AddRange(ls); s.maxParticlesTotal = 1000000; return LyricFusionPlanner.Plan(events, s, layout.duration, Names); };
+        Func<LyricFusionPlan, int> emitted = p => p.emitters.Sum(e => e.windows.Sum(w => w.bursts.Sum(b => b.count)));
+        var allNew = plan(ink); var allOld = plan(ink.Select(l => l.name == "LiveArrive" ? oldArrive : l).ToList());
+        var arrNew = plan(new List<LyricParticleLayer> { c }); var arrOld = plan(new List<LyricParticleLayer> { oldArrive });
+        T.Ok(arrNew.peakParticlesGlobal > arrOld.peakParticlesGlobal && Near(arrNew.peakParticlesGlobal / (float)arrOld.peakParticlesGlobal, 2f, .05f), "peak: the Arrive-only peak doubles with count 24 -> 48 (" + arrOld.peakParticlesGlobal + " -> " + arrNew.peakParticlesGlobal + ")");
+        T.Ok(emitted(allNew) - emitted(allOld) == 24 * arrNew.burstsTotal && allNew.burstsTotal == allOld.burstsTotal, "peak: total emitted grows by exactly 24 per Arrive burst (" + emitted(allOld) + " -> " + emitted(allNew) + "), burst count unchanged");
+        T.Ok(allNew.peakParticlesGlobal >= allOld.peakParticlesGlobal && allNew.peakParticlesGlobal >= arrNew.peakParticlesGlobal, "peak: the whole-plan peak is at least the Arrive-only peak (" + allOld.peakParticlesGlobal + " -> " + allNew.peakParticlesGlobal + ")");
+        T.Ok(allNew.systemCount == allOld.systemCount && allNew.inkVertices == allOld.inkVertices && allNew.maxBurstsPerSystem <= 8, "c15: Particle System count, Mesh vertices and the 8-burst limit are unchanged");
+        Console.WriteLine("c15 peaks: arrive-only " + arrOld.peakParticlesGlobal + " -> " + arrNew.peakParticlesGlobal + ", whole plan " + allOld.peakParticlesGlobal + " -> " + allNew.peakParticlesGlobal + ", emitted " + emitted(allOld) + " -> " + emitted(allNew));
+    }
+
     public static void Run()
     {
         SamplerTests();
@@ -348,5 +399,6 @@ static class InkEmissionTests
         CompatAndScaleTests();
         TriangleTests();
         ArrivalTimingTests();
+        C15Tests();
     }
 }

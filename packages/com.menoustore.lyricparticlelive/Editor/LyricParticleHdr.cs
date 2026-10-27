@@ -323,6 +323,9 @@ namespace LyricParticleLive
                     l.inkTimeTolerance = l.name == "LiveArrive" ? .08f : .05f; l.inkRadius = .1f; l.spread = .5f;
                     // Noise displaces a landing particle and the offset does not fade out (measured: ~0.045 m mean landing error at 0.03); off until a position correction exists.
                     if (l.name == "LiveArrive") { l.noiseStrength = 0f; l.lifetime = .35f; }   // .35 s: the lifetime verified on the 52-glyph demo, where Appear -> Assembled is 0.35 / 0.5 / 0.6 s (every landing on time). Not a universal value: the plan checks it per song.
+                    // C15 (local Unity, D3B-4B 1.3A): finer, brighter, stretched Gather that starts further out. Standard = size .013 / count 48 / hdr 6 / radius .15;
+                    // the density presets keep their multipliers (hdr x DensityHdrScale, count x DensityCountScale: Huge50k = 480 per event, within the 500 limit).
+                    if (l.name == "LiveArrive") { l.size = .013f; l.count = 48 * DensityCountScale[(int)density]; l.hdr = 6f * DensityHdrScale[(int)density]; l.inkRadius = .15f; l.stretch = true; }
                 }
             return layers;
         }
