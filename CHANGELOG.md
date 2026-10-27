@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- AI Director V2 Phase 1: 統合演出JSON（`lyricparticlelive.show/1`）のデータモデル・検証・適用予定値の生成・プロンプト生成を追加(Editorコードのみ。UI・適用・Prefab出力は次Phase)。mood/1・direction/1・既存の保存形式は変更なし。詳細は `Documentation~/AiDirectorV2_ShowPlan_JA.md`
+
 ## [2.0.0-beta.1] - 2026-10-24
 
 検証用ベータ版。VCCで「プレリリースを表示」をONにすると導入できます。安定版は 1.0.1 のままです。
