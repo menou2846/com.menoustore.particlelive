@@ -32,6 +32,12 @@ namespace LyricParticleLive
             var exportPlan = LyricPerformanceExportPlan.Create(performance);
             if (!exportPlan.IsValid) throw new InvalidOperationException(string.Join("\n", exportPlan.errors.ToArray()));
 
+            bool needsInk = settings.layers.Exists(l => l != null && l.enabled && l.count > 0 && l.shape == LyricParticleShape.InkMesh);
+            if (needsInk)
+            {
+                var o = gpuOptions ?? new LyricGpuBuildOptions();
+                gpuOptions = new LyricGpuBuildOptions { divisions = o.divisions, grouping = o.grouping, rebuildAtFraction = o.rebuildAtFraction, rebuildSeconds = o.rebuildSeconds, typography = o.typography, visual = o.visual, keepInkAtlas = true };
+            }
             LyricGpuExportResult gpu = LyricGpuExporter.Export(performance, baseFolder, gpuOptions);
             try
             {
@@ -51,7 +57,8 @@ namespace LyricParticleLive
                 {
                     EditorUtility.DisplayProgressBar("Particle Fusionを焼き込み", "Particle Systemを作成しています", .5f);
                     var materials = CreateMaterials(gpu.folder, plan);
-                    burstsSet = BakePrefab(gpu.prefabPath, plan, materials);
+                    var inkMeshes = plan.inkSystems > 0 ? CreateInkMeshes(gpu, plan) : new Dictionary<string, Mesh>();
+                    burstsSet = BakePrefab(gpu.prefabPath, plan, materials, inkMeshes);
                     BakeClip(gpu.clipPath, plan);
                 }
                 result.manifestPath = gpu.folder + "/ParticleFusionManifest.json";
@@ -105,6 +112,36 @@ namespace LyricParticleLive
             return materials;
         }
 
+        // D3B-4B: one Mesh asset per ink window. Vertices = the ink points of every glyph that has a burst in the window (relative to the window centre),
+        // normals = the tile scatter directions, Points topology (Vertex emission needs no triangles). A missing glyph is an error, not a silent gap.
+        static Dictionary<string, Mesh> CreateInkMeshes(LyricGpuExportResult gpu, LyricFusionPlan plan)
+        {
+            if (gpu.layout == null || gpu.inkAtlas == null) throw new InvalidOperationException("Ink発生にはGPU文字のレイアウトとアトラスが必要です（keepInkAtlas）。");
+            var glyphs = new Dictionary<string, LyricGpuGlyph>();
+            foreach (var g in gpu.layout.glyphs) glyphs[LyricInkSampler.GlyphKey(g)] = g;
+            string folder = gpu.folder + "/InkMeshes";
+            AssetDatabase.CreateFolder(gpu.folder, "InkMeshes");
+            var meshes = new Dictionary<string, Mesh>(); var errors = new List<string>();
+            foreach (var emitter in plan.emitters)
+            {
+                if (emitter.layer.shape != LyricParticleShape.InkMesh) continue;
+                foreach (var window in emitter.windows)
+                {
+                    var cloud = LyricInkSampler.BuildCloud(window, emitter.layer, glyphs, gpu.inkAtlas, errors);
+                    if (errors.Count > 0) throw new InvalidOperationException(string.Join("\n", errors.ToArray()));
+                    if (cloud.Count == 0) throw new InvalidOperationException("Particle System「" + window.systemName + "」のInk点が0個です（インクのない文字だけが対象になっています）。");
+                    var mesh = new Mesh { name = window.systemName + "_Ink", indexFormat = cloud.Count > 65535 ? UnityEngine.Rendering.IndexFormat.UInt32 : UnityEngine.Rendering.IndexFormat.UInt16 };
+                    mesh.vertices = cloud.positions; mesh.normals = cloud.normals;
+                    var indices = new int[cloud.Count]; for (int i = 0; i < indices.Length; i++) indices[i] = i;
+                    mesh.SetIndices(indices, MeshTopology.Points, 0);
+                    mesh.UploadMeshData(false);
+                    AssetDatabase.CreateAsset(mesh, folder + "/" + window.systemName + "_Ink.asset");
+                    meshes[window.systemName] = mesh;
+                }
+            }
+            return meshes;
+        }
+
         static Texture2D CreateTexture(string folder)
         {
             var tex = new Texture2D(64, 64, TextureFormat.RGBA32, false, false) { name = "ParticleDot" };
@@ -139,7 +176,7 @@ namespace LyricParticleLive
             return material;
         }
 
-        static int BakePrefab(string prefabPath, LyricFusionPlan plan, Dictionary<string, Material> materials)
+        static int BakePrefab(string prefabPath, LyricFusionPlan plan, Dictionary<string, Material> materials, Dictionary<string, Mesh> inkMeshes)
         {
             int set = 0;
             var root = PrefabUtility.LoadPrefabContents(prefabPath);
@@ -147,7 +184,7 @@ namespace LyricParticleLive
             {
                 foreach (var emitter in plan.emitters)
                     foreach (var window in emitter.windows)
-                        set += CreateSystem(root.transform, emitter.layer, window, materials);
+                        set += CreateSystem(root.transform, emitter.layer, window, materials, inkMeshes);
                 bool success;
                 var saved = PrefabUtility.SaveAsPrefabAsset(root, prefabPath, out success);
                 if (!success || !saved) throw new IOException("Prefabを保存できませんでした：" + prefabPath);
@@ -158,7 +195,7 @@ namespace LyricParticleLive
 
         // One window = one ParticleSystem. Static: region (position + semi-axes as a unit sphere scaled by the Transform), burst list, look.
         // The system is saved INACTIVE; the output clip switches it on exactly at the window start (the system then counts from its own time 0).
-        static int CreateSystem(Transform parent, LyricParticleLayer layer, LyricFusionWindow window, Dictionary<string, Material> materials)
+        static int CreateSystem(Transform parent, LyricParticleLayer layer, LyricFusionWindow window, Dictionary<string, Material> materials, Dictionary<string, Mesh> inkMeshes)
         {
             var go = new GameObject(window.systemName);
             go.transform.SetParent(parent, false);
@@ -193,7 +230,16 @@ namespace LyricParticleLive
 
             var shape = ps.shape;
             shape.enabled = true;
-            if (layer.shape == LyricParticleShape.Box)
+            if (layer.shape == LyricParticleShape.InkMesh)
+            {
+                // Vertex emission from the baked ink points; the direction is the vertex normal (the tile scatter direction). Gather: start inkRadius out along the
+                // normal (normalOffset) and fly back against it, so the particle lands on the ink point at the end of its lifetime.
+                shape.shapeType = ParticleSystemShapeType.Mesh; shape.meshShapeType = ParticleSystemMeshShapeType.Vertex;
+                shape.mesh = inkMeshes[window.systemName]; shape.useMeshColors = false; shape.alignToDirection = false;
+                shape.scale = Vector3.one; shape.sphericalDirectionAmount = 0f;
+                shape.normalOffset = layer.style == LyricParticleStyle.Gather ? layer.inkRadius : 0f;
+            }
+            else if (layer.shape == LyricParticleShape.Box)
             {
                 // A thin box over the glyph row (the Transform scale gives its half extents); the direction is blended to radial from the box centre.
                 shape.shapeType = ParticleSystemShapeType.Box; shape.scale = new Vector3(2, 2, 2); shape.sphericalDirectionAmount = 1f;
@@ -305,7 +351,13 @@ namespace LyricParticleLive
                 foreach (var renderer in renderers) foreach (var m in renderer.sharedMaterials) if (m) materials.Add(m);
                 report.materials = materials.Count;
                 report.burstsReadBack = 0;
-                foreach (var ps in systems) { report.maxParticlesSetOnSystems += ps.main.maxParticles; report.burstsReadBack += ps.emission.burstCount; }
+                report.inkVertices = 0;
+                foreach (var ps in systems)
+                {
+                    report.maxParticlesSetOnSystems += ps.main.maxParticles; report.burstsReadBack += ps.emission.burstCount;
+                    var sm = ps.shape;
+                    if (sm.enabled && sm.shapeType == ParticleSystemShapeType.Mesh && sm.mesh) { report.inkVertices += sm.mesh.vertexCount; report.inkMeshes++; }
+                }
             }
             report.emitterGroups = r.plan.emitters.Count; report.peakParticlesGlobal = r.plan.peakParticlesGlobal; report.bursts = r.plan.burstsTotal;
             report.maxBurstsPerSystem = r.plan.maxBurstsPerSystem; report.eventsMatched = r.plan.eventsMatched;

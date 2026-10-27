@@ -127,6 +127,9 @@ namespace LyricParticleLive
                 if (!Finite(l.maxSpan) || l.maxSpan < 0 || l.maxSpan > 20) errors.Add(p + "Max Spanは0〜20mにしてください。");
                 if (!Finite(l.drift.x + l.drift.y + l.drift.z) || l.drift.magnitude > 5) errors.Add(p + "Driftは大きさ5m/s以下にしてください。");
                 LyricParticleHdr.ValidateLook(l, p, errors);
+                if (l.inkPoints < 8 || l.inkPoints > 1024) errors.Add(p + "Ink Pointsは8〜1024にしてください。");
+                if (!Finite(l.inkTimeTolerance) || l.inkTimeTolerance < 0 || l.inkTimeTolerance > 1) errors.Add(p + "Ink Time Toleranceは0〜1秒にしてください。");
+                if (!Finite(l.inkRadius) || l.inkRadius < 0 || l.inkRadius > 2) errors.Add(p + "Ink Radiusは0〜2mにしてください。");
             }
             return errors;
         }

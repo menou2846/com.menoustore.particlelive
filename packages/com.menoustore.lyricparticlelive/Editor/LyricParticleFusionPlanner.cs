@@ -29,6 +29,8 @@ namespace LyricParticleLive
         public int count;
         public int line, character;   // the lyric glyph this burst belongs to (identity of the source event)
         public Vector3 position;      // D3B-4A: where the source event is (the window region is built from these; a Particle System burst itself has no position)
+        public int track;             // D3B-4B: plan track of the glyph (with line / character it identifies the glyph in the layout)
+        public float inkTime;         // D3B-4B: the moment whose glyph pose places the ink points (= the event time; for an arrival the Assembled time)
     }
 
     public sealed class LyricFusionWindow
@@ -77,6 +79,9 @@ namespace LyricParticleLive
         public readonly List<LyricFusionEmitter> emitters = new List<LyricFusionEmitter>();
         public readonly List<string> errors = new List<string>();
         public readonly List<string> warnings = new List<string>();
+        public readonly Dictionary<string, float> assembledAt = new Dictionary<string, float>();   // glyph key -> Assembled time (arrival landing time)
+        public int inkSystems, inkGlyphSlots, inkVertices;            // D3B-4B: windows with an ink Mesh, and the sum of their glyph counts (Mesh vertices = slots x inkPoints)
+        public float inkMaxSkew;                         // D3B-4B: largest time spread (s) between the glyphs sharing one ink window
         public readonly List<LyricFusionStat> layerStats = new List<LyricFusionStat>();
         public readonly List<LyricFusionStat> trackStats = new List<LyricFusionStat>();
         public LyricParticleBudgetPreset preset;
@@ -157,7 +162,7 @@ namespace LyricParticleLive
             foreach (var e in unique)
             {
                 string gk = e.planTrack + "|" + e.line + "|" + e.character;
-                if (e.kind == LyricGpuEventKind.Assembled) { assembled[gk] = e.position; assembledTime[gk] = e.time; }
+                if (e.kind == LyricGpuEventKind.Assembled) { assembled[gk] = e.position; assembledTime[gk] = e.time; plan.assembledAt[gk] = e.time; }
                 else if (e.kind == LyricGpuEventKind.Appear) appearTime[gk] = e.time;
             }
 
@@ -256,6 +261,13 @@ namespace LyricParticleLive
             return Mathf.Max(0f, t);
         }
 
+        // The moment whose pose places the ink points of a burst: the Assembled time for an arrival (the particles land when the glyph is complete), else the event time.
+        static float InkTime(LyricParticleLayer layer, LyricGpuEvent e, LyricFusionPlan plan)
+        {
+            float at;
+            return layer.timing == LyricParticleTiming.ArriveAtAssembled && plan.assembledAt.TryGetValue(e.planTrack + "|" + e.line + "|" + e.character, out at) ? at : e.time;
+        }
+
         static LyricFusionStat TrackStat(LyricFusionPlan plan, int track, IList<string> trackNames)
         {
             foreach (var t in plan.trackStats) if (t.index == track) return t;
@@ -314,6 +326,7 @@ namespace LyricParticleLive
                     var nlo = new Vector3(Mathf.Min(lo.x, p.x), Mathf.Min(lo.y, p.y), Mathf.Min(lo.z, p.z));
                     var nhi = new Vector3(Mathf.Max(hi.x, p.x), Mathf.Max(hi.y, p.y), Mathf.Max(hi.z, p.z));
                     if (maxSpan > 0 && (nhi.x - nlo.x > maxSpan || nhi.y - nlo.y > maxSpan || nhi.z - nlo.z > maxSpan)) break;
+                    if (emitter.layer.shape == LyricParticleShape.InkMesh && cluster[i + n].time - cluster[i].time > emitter.layer.inkTimeTolerance + 1e-4f) break;   // one Mesh serves one moment
                     lo = nlo; hi = nhi; n++;
                 }
                 var chunk = cluster.GetRange(i, n);
@@ -329,11 +342,17 @@ namespace LyricParticleLive
             foreach (var e in events)
             {
                 if (e.time >= w.end - Eps) { plan.eventsOutOfRange++; continue; }   // would burst after the emitter is switched off
-                w.bursts.Add(new LyricFusionBurst { time = e.time - w.start, absolute = e.time, count = emitter.particlesPerBurst, line = e.line, character = e.character, position = e.position });
+                w.bursts.Add(new LyricFusionBurst { time = e.time - w.start, absolute = e.time, count = emitter.particlesPerBurst, line = e.line, character = e.character, position = e.position, track = e.planTrack, inkTime = InkTime(emitter.layer, e, plan) });
                 lo = new Vector3(Mathf.Min(lo.x, e.position.x), Mathf.Min(lo.y, e.position.y), Mathf.Min(lo.z, e.position.z));
                 hi = new Vector3(Mathf.Max(hi.x, e.position.x), Mathf.Max(hi.y, e.position.y), Mathf.Max(hi.z, e.position.z));
             }
             if (w.bursts.Count == 0) return;
+            if (emitter.layer.shape == LyricParticleShape.InkMesh)
+            {
+                float lo2 = float.MaxValue, hi2 = -float.MaxValue; var glyphKeys = new HashSet<string>();
+                foreach (var b in w.bursts) { lo2 = Mathf.Min(lo2, b.inkTime); hi2 = Mathf.Max(hi2, b.inkTime); glyphKeys.Add(b.track + "|" + b.line + "|" + b.character); }
+                plan.inkSystems++; plan.inkGlyphSlots += glyphKeys.Count; plan.inkVertices += glyphKeys.Count * emitter.layer.inkPoints; plan.inkMaxSkew = Mathf.Max(plan.inkMaxSkew, hi2 - lo2);
+            }
             w.hdrIntensity = LyricParticleHdr.WindowIntensity(emitter.layer, s.accents, w.bursts);
             float pad = s.regionPadding * emitter.layer.spread;
             w.center = new Vector3((lo.x + hi.x) / 2, (lo.y + hi.y) / 2, (lo.z + hi.z) / 2);
@@ -454,6 +473,7 @@ namespace LyricParticleLive
     public sealed class LyricFusionReport
     {
         public bool measured;
+        public int inkSystems, inkVertices = -1, inkMeshes;      // D3B-4B: windows emitting from an ink Mesh / Mesh vertices (set after baking) / Mesh assets
         public int hdrSystems;                              // D3B-4A: Particle Systems that use the HDR shader
         public int particleSystems, gpuRenderers, particleRenderers, rendererTotal, materials, animationBindings, animationKeyframes;
         public int emitterGroups, peakParticlesGlobal, maxParticlesSetOnSystems, bursts, eventsTotal, eventsMatched, eventsOmitted, eventsUsed, assetFiles, maxBurstsPerSystem;
@@ -474,7 +494,8 @@ namespace LyricParticleLive
             r.materials = gpu.materials + plan.particleMaterials;                              // one per distinct HDR intensity, plus one shared legacy material
             r.animationBindings = gpu.animationBindings + plan.systemCount;                 // one m_IsActive curve per ParticleSystem
             r.animationKeyframes = gpu.animationKeyframes + LyricFusionPlanner.KeyframeCount(plan);
-            r.assetFiles = gpu.assetFiles + (plan.systemCount > 0 ? 2 + plan.particleMaterials : 1);   // + particle texture, materials, manifest (or manifest only)
+            r.inkSystems = plan.inkSystems; r.inkVertices = plan.inkVertices;
+            r.assetFiles = gpu.assetFiles + (plan.systemCount > 0 ? 2 + plan.particleMaterials + plan.inkSystems : 1);   // + particle texture, materials, manifest (or manifest only)
             r.hdrSystems = plan.hdrSystems;
             return r;
         }
@@ -485,6 +506,7 @@ namespace LyricParticleLive
             sb.Append("Particle Fusion V1 " + (measured ? "（実測）" : "（算出）") + "\n");
             Row(sb, "Particle System数（活動窓ごとに1個）", particleSystems); Row(sb, "  エミッターグループ数（レイヤー×トラック/行）", emitterGroups);
             Row(sb, "Renderer総数（GPU文字 + 粒子）", rendererTotal); Row(sb, "  うちGPU文字MeshRenderer", gpuRenderers); Row(sb, "  うちParticleSystemRenderer", particleRenderers);
+            Row(sb, "Ink Mesh発生のParticle System", inkSystems); Row(sb, "  Inkメッシュ頂点数（" + (measured ? "読み戻し" : "算出") + "）", inkVertices, "未算出");
             Row(sb, "Material数", materials); Row(sb, "  うちHDR粒子シェーダーを使うParticle System", hdrSystems);
             Row(sb, "Animation Binding数", animationBindings); Row(sb, "キーフレーム数", animationKeyframes);
             Row(sb, "最大同時粒子数（全体の見込み）", peakParticlesGlobal); Row(sb, "各システムのmaxParticles合計（上限設定の和）", maxParticlesSetOnSystems);

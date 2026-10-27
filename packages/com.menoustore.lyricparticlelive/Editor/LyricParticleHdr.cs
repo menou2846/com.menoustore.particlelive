@@ -190,6 +190,7 @@ namespace LyricParticleLive
         // Arrival windows use a sphere (all semi-axes equal) so that the radial start velocity points exactly at the centre; the radius is the largest semi-axis.
         public static Vector3 WindowScale(LyricFusionWindow w, LyricParticleLayer layer)
         {
+            if (layer.shape == LyricParticleShape.InkMesh) return new Vector3(1, 1, 1);   // the Mesh is baked in world scale around the window centre
             if (layer.shape == LyricParticleShape.Box && layer.timing != LyricParticleTiming.ArriveAtAssembled) return new Vector3(w.halfExtent.x, w.halfExtent.y, Mathf.Min(w.halfExtent.z, .04f));   // thin box over the glyph row
             if (layer.timing != LyricParticleTiming.ArriveAtAssembled) return w.halfExtent;
             float r = Mathf.Max(w.halfExtent.x, Mathf.Max(w.halfExtent.y, w.halfExtent.z));
@@ -199,6 +200,8 @@ namespace LyricParticleLive
         // Inward speed (m/s) that carries a shell particle to the centre in exactly `lifetime` seconds. Other layers keep their own speed.
         public static float StartSpeed(LyricFusionWindow w, LyricParticleLayer layer)
         {
+            if (layer.style == LyricParticleStyle.Gather && layer.shape == LyricParticleShape.InkMesh)
+                return -(layer.timing == LyricParticleTiming.ArriveAtAssembled ? layer.inkRadius / Mathf.Max(.01f, layer.lifetime) : layer.speed);   // starts inkRadius out along the normal, lands on the ink point
             if (layer.style == LyricParticleStyle.Gather)
                 return -(layer.timing == LyricParticleTiming.ArriveAtAssembled ? WindowScale(w, layer).x / Mathf.Max(.01f, layer.lifetime) : layer.speed);
             return layer.speed;
@@ -306,6 +309,26 @@ namespace LyricParticleLive
                 hdr = 2f * hdr, color = new Color(.85f, .92f, 1f, 1f), count = 8 * m, size = .009f, sizeVariation = .5f, lifetime = 1.4f, lifetimeVariation = .4f, speed = .06f, spread = 1.2f, gravity = -.02f };
             DustLook(dust);
             return new List<LyricParticleLayer> { arrive, twinkle, sparkle, glow, pop, dust };
+        }
+
+        // D3B-4B: the Live look with the Gather landing and the Burst / Glow start on the real ink of the glyphs (Mesh per window). Everything else is
+        // unchanged, so Size / Colour / Noise / density work as before. Twinkle / Pop / Dust keep their point or area emission.
+        public static List<LyricParticleLayer> LiveInk(Density density)
+        {
+            var layers = Live(density);
+            foreach (var l in layers)
+                if (l.name == "LiveArrive" || l.name == "LiveSparkle" || l.name == "LiveGlow")
+                {
+                    l.shape = LyricParticleShape.InkMesh; l.inkPoints = l.name == "LiveGlow" ? 48 : 96;
+                    l.inkTimeTolerance = l.name == "LiveArrive" ? .08f : .05f; l.inkRadius = .1f; l.spread = .5f;
+                }
+            return layers;
+        }
+
+        public static void ApplyInkDensity(LyricParticleFusionSettings s, Density density)
+        {
+            ApplyDensity(s, density);
+            s.layers.Clear(); s.layers.AddRange(LiveInk(density));
         }
 
         // Settings for a density preset: the layers above plus particle limits that fit the guide (the defaults of 3000 would refuse them).

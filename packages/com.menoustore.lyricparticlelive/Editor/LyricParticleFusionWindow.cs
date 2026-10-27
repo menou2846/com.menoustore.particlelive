@@ -119,6 +119,32 @@ namespace LyricParticleLive
             });
         }
 
+        // D3B-4B Phase 1: the short GPU demo with the Burst start and the Gather landing on the real ink of the glyphs.
+        [MenuItem("Meno Tools/Lyric Particle Live/Particle Fusion/文字形状（Ink）HDR粒子デモを出力", false, 155)]
+        static void GenerateInkDemo()
+        {
+            var window = GetWindow<LyricParticleFusionWindow>("Particle Fusion V1");
+            window.Run(delegate
+            {
+                EnsureFolder(BaseFolder);
+                string demo = AssetDatabase.GenerateUniqueAssetPath(BaseFolder + "/InkDemo");
+                AssetDatabase.CreateFolder(BaseFolder, Path.GetFileName(demo));
+                var installed = Font.GetOSInstalledFontNames();
+                string font = FontCandidates.FirstOrDefault(f => installed.Contains(f));
+                if (font == null) throw new InvalidOperationException("日本語表示できるOSフォントが見つかりません（" + string.Join(" / ", FontCandidates) + "）。");
+                LyricSong english, japanese;
+                var performance = LyricGpuDemoData.Create(font, out english, out japanese);
+                AssetDatabase.CreateAsset(english, demo + "/GpuDemo_EN.asset");
+                AssetDatabase.CreateAsset(japanese, demo + "/GpuDemo_JA.asset");
+                AssetDatabase.CreateAsset(performance, demo + "/GpuDemo.asset");
+                var settings = LyricParticleFusionSettings.CreateDefault();
+                LyricParticleHdrPresets.ApplyInkDensity(settings, LyricParticleHdrPresets.Density.Standard5k);
+                AssetDatabase.CreateAsset(settings, demo + "/ParticleFusionSettings.asset");
+                window.performance = performance; window.settings = settings; window.settingsEditor = null;
+                window.DoExport(demo);
+            });
+        }
+
         [MenuItem("Meno Tools/Lyric Particle Live/Particle Fusion/設定アセットを新規作成（既定の3演出）", false, 152)]
         static void CreateSettings()
         {

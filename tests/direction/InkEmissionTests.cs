@@ -1,0 +1,214 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using LyricParticleLive;
+using UnityEngine;
+
+// D3B-4B Phase 1: emission from the real ink of the glyphs. Pure logic only (sampling, pose, tile directions, event <-> glyph mapping, window split, counts).
+// Mesh shape emission, rendering and the look are NOT covered: no Unity in this environment.
+static class InkEmissionTests
+{
+    const string Pkg = "../../packages/com.menoustore.lyricparticlelive/";
+    static readonly string[] Names = { "Original_EN", "Translation_JA" };
+
+    // Every glyph shows the whole atlas: a ring (ink between radius .25 and .45 of the atlas, hole in the middle, blank corners).
+    sealed class RingFonts : ILyricGpuFontSource
+    {
+        public bool TryGet(int t, int l, char c, out LyricGpuGlyphMetrics m)
+        {
+            m = new LyricGpuGlyphMetrics { advance = 40, minX = 3, maxX = 37, minY = -6, maxY = 38, hasImage = !char.IsWhiteSpace(c),
+                uvBottomLeft = new Vector2(0, 0), uvBottomRight = new Vector2(1, 0), uvTopLeft = new Vector2(0, 1), uvTopRight = new Vector2(1, 1) };
+            return true;
+        }
+    }
+
+    static LyricInkAtlas Ring()
+    {
+        const int n = 128; var a = new byte[n * n];
+        for (int y = 0; y < n; y++)
+            for (int x = 0; x < n; x++)
+            {
+                float dx = (x + .5f) / n - .5f, dy = (y + .5f) / n - .5f, r = (float)Math.Sqrt(dx * dx + dy * dy);
+                a[y * n + x] = (byte)(r >= .25f && r <= .45f ? 255 : 0);
+            }
+        return new LyricInkAtlas(n, n, a);
+    }
+
+    static LyricGpuLayoutResult Layout()
+    {
+        LyricSong en, ja;
+        var perf = LyricGpuDemoData.Create("Yu Gothic", out en, out ja);
+        var plan = LyricPerformanceExportPlan.Create(perf);
+        return LyricGpuLayout.Build(plan, new RingFonts(), new LyricGpuBuildOptions { rebuildAtFraction = LyricGpuDemoData.RebuildAtFraction, rebuildSeconds = LyricGpuDemoData.RebuildSeconds });
+    }
+
+    static bool Near(float a, float b, float tol = 1e-4f) { return Math.Abs(a - b) <= tol * Math.Max(1, Math.Max(Math.Abs(a), Math.Abs(b))); }
+
+    static LyricParticleLayer InkBurst()
+    {
+        var l = LyricParticleHdrPresets.LiveInk(LyricParticleHdrPresets.Density.Standard5k).First(x => x.name == "LiveSparkle");
+        return l;
+    }
+
+    static void SamplerTests()
+    {
+        var layout = Layout(); var atlas = Ring();
+        var g = layout.glyphs.First(x => x.metrics.hasImage);
+        var pts = LyricInkSampler.Sample(g, atlas, 200, g.end);
+        T.Ok(pts.Count == 200, "ink: exactly the requested number of points");
+        // every point's atlas position is on the ring: invert the quad mapping through the pose-free route (assembled pose, no rotation) is covered below; here use tiles + uv
+        var again = LyricInkSampler.Sample(g, atlas, 200, g.end);
+        T.Ok(pts.Zip(again, (a, b) => a.position.x == b.position.x && a.position.y == b.position.y && a.tile == b.tile).All(x => x), "ink: sampling is deterministic");
+        // coverage under every point: recompute its (x, y) from the position (no rotation / scale animation at the scatter start of the demo)
+        var pose = LyricGpuEval.Evaluate(g, g.end);
+        T.Ok(Near(pose.scale, 1) && pose.euler.x == g.rotation.x && pose.euler.y == g.rotation.y && pose.euler.z == g.rotation.z, "ink: test glyph has the plain assembled pose at its ScatterStart");
+        Func<LyricInkPoint, Vector2> uvOf = p =>
+        {
+            var local = p.position; local = (local - g.trackOffset) * (1f / g.trackScale) - pose.position;
+            var inv = LyricGpuEval.RotateEuler(new Vector3(0, 0, 0), local);
+            float x = inv.x / (g.scale.x * pose.scale) / g.meshW + .5f, y = inv.y / (g.scale.y * pose.scale) / g.meshH + .5f;
+            return LyricInkSampler.Uv(g.metrics, x, y);
+        };
+        if (g.rotation.sqrMagnitude < 1e-6f)
+        {
+            T.Ok(pts.All(p => atlas.Sample(uvOf(p)) > .2f), "ink: every point lies on the ink");
+            T.Ok(pts.All(p => { var uv = uvOf(p); float r = (float)Math.Sqrt((uv.x - .5f) * (uv.x - .5f) + (uv.y - .5f) * (uv.y - .5f)); return r > .23f && r < .47f; }), "ink: none in the hole of the ring or in the blank corners");
+        }
+        else T.Ok(true, "ink: (rotated test glyph, geometric check skipped)");
+        // position follows the pose: the points surround the glyph's own position (within its quad)
+        var centre = g.trackOffset + pose.position * g.trackScale;
+        float reach = (float)Math.Sqrt(g.meshW * g.meshW * g.scale.x * g.scale.x + g.meshH * g.meshH * g.scale.y * g.scale.y) * g.trackScale;
+        T.Ok(pts.All(p => (p.position - centre).magnitude <= reach), "ink: points are on the glyph at the event time, not at the origin or the window");
+        // spread: the points cover the ring on both sides of the glyph centre (not clumped)
+        T.Ok(pts.Any(p => p.position.x < centre.x) && pts.Any(p => p.position.x > centre.x) && pts.Any(p => p.position.y < centre.y) && pts.Any(p => p.position.y > centre.y), "ink: points spread over the whole glyph");
+        T.Ok(pts.Select(p => p.tile).Distinct().Count() >= 12, "ink: points cover many different tiles");
+
+        // tiles and directions match the GPU mesh
+        var group = layout.groups.First(x => x.glyphs.Contains(g));
+        int baseVertex = 0; foreach (var gg in group.glyphs) { if (gg == g) break; baseVertex += gg.div * gg.div * 4; }
+        var seeds = LyricInkSampler.TileSeeds(g);
+        bool same = true;
+        for (int t = 0; t < seeds.Length; t++) { var s = group.seeds[baseVertex + t * 4]; if (!Near(s.x, seeds[t].x) || !Near(s.y, seeds[t].y) || !Near(s.z, seeds[t].z)) same = false; }
+        T.Ok(same && seeds.Length == g.div * g.div, "tile: the tile scatter seeds equal the seeds in the GPU mesh");
+        T.Ok(pts.All(p => { var d = LyricGpuEval.RotateEuler(pose.euler, seeds[p.tile]).normalized; return Near(d.x, p.direction.x) && Near(d.y, p.direction.y) && Near(d.z, p.direction.z) && Near(p.direction.magnitude, 1f); }), "tile: each point's direction is its tile's scatter direction");
+        var cx = group.centerAndId[baseVertex + pts[0].tile * 4];
+        var tcx = ((pts[0].tile % g.div + .5f) / g.div - .5f) * g.QuadW; var tcy = ((pts[0].tile / g.div + .5f) / g.div - .5f) * g.QuadH;
+        T.Ok(Near(cx.x, tcx) && Near(cx.y, tcy) && cx.z == g.idInGroup, "tile: the tile index of a point is the GPU mesh tile (centre and glyph id match)");
+
+        // blank glyphs never emit
+        var blank = layout.glyphs.FirstOrDefault(x => !x.metrics.hasImage);
+        T.Ok(blank == null || LyricInkSampler.Sample(blank, atlas, 50, blank.end).Count == 0, "ink: a glyph without image emits nothing");
+        var empty = new LyricInkAtlas(4, 4, new byte[16]);
+        T.Ok(LyricInkSampler.Sample(g, empty, 50, g.end).Count == 0, "ink: an empty ink mask emits nothing (no fallback to the rectangle)");
+        // fewer ink cells than points still gives the count, with new jitter each round
+        T.Ok(LyricInkSampler.Sample(g, atlas, 1000, g.end).Count == 1000, "ink: more points than ink cells repeats cells with new jitter");
+    }
+
+    static void EventMappingTests()
+    {
+        var layout = Layout(); var atlas = Ring();
+        var events = LyricGpuEvents.Build(layout.glyphs);
+        var burst = InkBurst(); burst.enabled = true;
+        var settings = LyricParticleFusionSettings.CreateDefault(); settings.layers.Clear(); settings.layers.Add(burst);
+        var plan = LyricFusionPlanner.Plan(events, settings, layout.duration, Names);
+        T.Ok(plan.IsValid && plan.inkSystems == plan.systemCount && plan.inkSystems > 0, "plan: every window of an ink layer is an ink window");
+        int scatterEvents = events.Count(e => e.kind == LyricGpuEventKind.ScatterStart);
+        T.Ok(plan.burstsTotal == scatterEvents && plan.eventsOmitted == 0, "plan: one burst per ScatterStart event, none lost (" + scatterEvents + " glyph events)");
+        T.Ok(plan.maxBurstsPerSystem <= 8 && plan.inkMaxSkew <= burst.inkTimeTolerance + 1e-3f, "plan: <= 8 bursts per system, glyphs of one window are within the time tolerance (max skew " + plan.inkMaxSkew.ToString("0.000") + " s)");
+        T.Ok(plan.systemCount < scatterEvents, "plan: glyphs share Particle Systems (" + plan.systemCount + " systems for " + scatterEvents + " glyphs)");
+        var glyphs = layout.glyphs.ToDictionary(LyricInkSampler.GlyphKey, g => g);
+        var errors = new List<string>(); int totalPoints = 0, glyphSlots = 0;
+        foreach (var w in plan.emitters.SelectMany(e => e.windows))
+        {
+            var cloud = LyricInkSampler.BuildCloud(w, burst, glyphs, atlas, errors);
+            var keys = w.bursts.Select(b => b.track + "|" + b.line + "|" + b.character).Distinct().ToList();
+            glyphSlots += keys.Count; totalPoints += cloud.Count;
+            // identity: the cloud has exactly the glyphs of the window's bursts, every point belongs to one of them and lies on THAT glyph at the burst time
+            bool ids = cloud.glyphs.SequenceEqual(keys);
+            bool placed = true;
+            for (int i = 0; i < cloud.Count; i++)
+            {
+                var g = glyphs[cloud.glyphs[cloud.glyphOfPoint[i]]];
+                var pose = LyricGpuEval.Evaluate(g, w.bursts.First(b => b.track + "|" + b.line + "|" + b.character == cloud.glyphs[cloud.glyphOfPoint[i]]).inkTime);
+                var c = g.trackOffset + pose.position * g.trackScale;
+                float reach = (float)Math.Sqrt(g.meshW * g.meshW * g.scale.x * g.scale.x + g.meshH * g.meshH * g.scale.y * g.scale.y) * g.trackScale * 1.6f;
+                if (((cloud.positions[i] + w.center) - c).magnitude > reach) placed = false;
+            }
+            T.Ok(ids && placed && cloud.Count == keys.Count * burst.inkPoints && cloud.normals.All(n => Near(n.magnitude, 1f)), "mapping: window " + w.systemName + " holds the ink of its own glyphs only, at the right place");
+        }
+        T.Ok(errors.Count == 0 && glyphSlots == plan.inkGlyphSlots && plan.inkVertices == totalPoints, "mapping: plan counts (glyph slots / mesh vertices) equal what is baked");
+        // a burst for a glyph that is not in the layout is an error
+        var w0 = plan.emitters[0].windows[0];
+        var bad = LyricInkSampler.BuildCloud(w0, burst, new Dictionary<string, LyricGpuGlyph>(), atlas, errors);
+        T.Ok(errors.Count > 0 && bad.Count == 0, "mapping: a missing glyph is reported, never silently skipped");
+        // time: window start + burst time = event time (the _SongTime sync is unchanged)
+        T.Ok(plan.emitters.SelectMany(e => e.windows).All(w => w.bursts.All(b => Math.Abs(w.start + b.time - b.absolute) < 1e-4f && Math.Abs(b.inkTime - b.absolute) < 1e-4f)), "sync: window start + burst time = event time = ink pose time for a burst");
+    }
+
+    static void GatherTests()
+    {
+        var layout = Layout(); var events = LyricGpuEvents.Build(layout.glyphs);
+        var arrive = LyricParticleHdrPresets.LiveInk(LyricParticleHdrPresets.Density.Standard5k).First(x => x.name == "LiveArrive");
+        var settings = LyricParticleFusionSettings.CreateDefault(); settings.layers.Clear(); settings.layers.Add(arrive);
+        var plan = LyricFusionPlanner.Plan(events, settings, layout.duration, Names);
+        T.Ok(plan.IsValid && plan.inkSystems > 0 && plan.burstsTotal == events.Count(e => e.kind == LyricGpuEventKind.Appear), "gather: one ink burst per glyph");
+        var assembled = events.Where(e => e.kind == LyricGpuEventKind.Assembled).ToDictionary(e => e.planTrack + "|" + e.line + "|" + e.character, e => e.time);
+        var appear = events.Where(e => e.kind == LyricGpuEventKind.Appear).ToDictionary(e => e.planTrack + "|" + e.line + "|" + e.character, e => e.time);
+        bool lands = true, poseAtLanding = true;
+        foreach (var b in plan.emitters.SelectMany(e => e.windows).SelectMany(w => w.bursts))
+        {
+            string k = b.track + "|" + b.line + "|" + b.character;
+            float land = Math.Max(assembled[k], appear[k] + arrive.lifetime);   // never before the Appear event (D3B-4A rule): the landing is then later than Assembled
+            if (Math.Abs(b.absolute + arrive.lifetime - land) > 1e-3f && b.absolute > appear[k] + 1e-4f) lands = false;
+            if (Math.Abs(b.inkTime - assembled[k]) > 1e-4f) poseAtLanding = false;
+        }
+        T.Ok(lands, "gather: the particles end at the Assembled time (or as soon as the lifetime allows after Appear)");
+        T.Ok(poseAtLanding, "gather: the ink points are taken at the Assembled pose (where the glyph is when the light lands)");
+        var w1 = plan.emitters[0].windows[0];
+        T.Ok(Near(LyricParticleHdr.StartSpeed(w1, arrive) * arrive.lifetime, -arrive.inkRadius) && LyricParticleHdr.WindowScale(w1, arrive).x == 1f && LyricParticleHdr.WindowScale(w1, arrive).z == 1f, "gather: flies inkRadius inwards along the normal in exactly its lifetime; the Mesh is not scaled");
+        T.Ok(plan.inkMaxSkew <= arrive.inkTimeTolerance + .2f, "gather: ink pose times of a window stay close (skew " + plan.inkMaxSkew.ToString("0.000") + " s)");
+    }
+
+    static void CompatAndScaleTests()
+    {
+        var layout = Layout(); var events = LyricGpuEvents.Build(layout.glyphs);
+        var legacy = LyricFusionPlanner.Plan(events, LyricParticleFusionSettings.CreateDefault(), layout.duration, Names);
+        T.Ok(legacy.inkSystems == 0 && legacy.inkVertices == 0 && legacy.IsValid, "compat: default settings have no ink window");
+        var rep = LyricFusionReport.From(legacy, new LyricGpuMetrics { renderers = 1, materials = 1, animationBindings = 2, animationKeyframes = 4, assetFiles = 5 });
+        T.Ok(rep.assetFiles == 5 + 2 + legacy.particleMaterials && !rep.Format().Contains("Ink Mesh発生のParticle System\t1"), "compat: legacy asset count unchanged");
+        var defaults = new LyricParticleLayer();
+        T.Ok(defaults.shape == LyricParticleShape.Sphere && defaults.inkPoints == 96 && LyricParticleHdr.WindowScale(new LyricFusionWindow { halfExtent = new Vector3(.2f, .3f, .4f) }, defaults).z == .4f, "compat: a default layer is not ink");
+        // the Live look without ink is unchanged by this phase
+        T.Ok(LyricParticleHdrPresets.Live(LyricParticleHdrPresets.Density.Standard5k).All(l => l.shape != LyricParticleShape.InkMesh), "compat: Live(Density) is unchanged");
+        // validation
+        Func<Action<LyricParticleLayer>, int> bad = f => { var l = InkBurst(); f(l); var s = LyricParticleFusionSettings.CreateDefault(); s.layers.Clear(); s.layers.Add(l); return s.Validate().Count; };
+        T.Ok(bad(l => { }) == 0 && bad(l => l.inkPoints = 4) == 1 && bad(l => l.inkPoints = 5000) == 1 && bad(l => l.inkTimeTolerance = -1) == 1 && bad(l => l.inkRadius = 5) == 1, "validate: ink settings are range checked");
+
+        // scalability: Particle System count and Mesh size vs particle count. Particles per burst change nothing about systems / vertices.
+        var results = new List<int[]>();
+        foreach (var density in new[] { LyricParticleHdrPresets.Density.Standard5k, LyricParticleHdrPresets.Density.Huge50k })
+        {
+            var s = LyricParticleFusionSettings.CreateDefault(); LyricParticleHdrPresets.ApplyInkDensity(s, density);
+            var p = LyricFusionPlanner.Plan(events, s, layout.duration, Names);
+            T.Ok(p.IsValid && p.maxBurstsPerSystem <= 8 && p.burstsTotal == p.eventsMatched - p.eventsOmitted, "scale: " + density + " plans without error, no lost event");
+            results.Add(new[] { p.systemCount, p.inkSystems, p.inkVertices, p.peakParticlesGlobal });
+        }
+        T.Ok(results[0][0] == results[1][0] && results[0][2] == results[1][2] && results[1][3] > results[0][3], "scale: 10x the particles = same Particle System and Mesh vertex counts");
+        Console.WriteLine("ink PoC (" + layout.glyphs.Count + " glyphs): systems " + results[0][0] + ", ink systems " + results[0][1] + ", mesh vertices " + results[0][2] + ", peak particles 5k preset " + results[0][3] + " / 50k preset " + results[1][3]);
+        // sources
+        string ex = File.ReadAllText(Pkg + "Editor/LyricParticleFusionExporter.cs");
+        T.Ok(ex.Contains("ParticleSystemMeshShapeType.Vertex") && ex.Contains("MeshTopology.Points") && ex.Contains("shape.normalOffset") && ex.Contains("keepInkAtlas = true"), "exporter: Vertex mesh emission, point topology, normal offset, atlas kept only for ink layers");
+        string gx = File.ReadAllText(Pkg + "Editor/LyricGpuExporter.cs");
+        T.Ok(gx.Contains("options.keepInkAtlas") && !File.ReadAllText(Pkg + "Shaders/GpuLyric.shader").Contains("keepInkAtlas"), "gpu exporter: the atlas is returned only on request; GpuLyric.shader untouched");
+        T.Ok(!File.ReadAllText(Pkg + "Editor/LyricInkEmission.cs").Contains("MonoBehaviour"), "ink: no runtime script");
+    }
+
+    public static void Run()
+    {
+        SamplerTests();
+        EventMappingTests();
+        GatherTests();
+        CompatAndScaleTests();
+    }
+}

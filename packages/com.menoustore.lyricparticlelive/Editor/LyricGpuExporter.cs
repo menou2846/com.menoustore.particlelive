@@ -14,6 +14,8 @@ namespace LyricParticleLive
     {
         public string folder, prefabPath, clipPath, controllerPath, eventsPath, reportPath;
         public LyricGpuMetrics gpu, legacyEstimate;
+        public LyricGpuLayoutResult layout;     // D3B-4B: only with LyricGpuBuildOptions.keepInkAtlas
+        public LyricInkAtlas inkAtlas;          // D3B-4B: atlas alpha (the ink coverage the shader uses), only with keepInkAtlas
         public readonly List<string> warnings = new List<string>();
     }
 
@@ -98,6 +100,7 @@ namespace LyricParticleLive
 
                 var result = new LyricGpuExportResult { folder = folder, prefabPath = prefabPath, clipPath = clipPath, controllerPath = controllerPath, eventsPath = eventsPath, reportPath = folder + "/GpuReport.txt" };
                 result.warnings.AddRange(layout.warnings);
+                if (options != null && options.keepInkAtlas) { result.layout = layout; result.inkAtlas = LyricInkAtlasReader.FromTexture(build.atlas); }
                 result.gpu = LyricGpuMetrics.Gpu(layout);
                 result.legacyEstimate = LyricGpuMetrics.LegacyEstimate(build.plan, layout);
                 File.WriteAllText(result.reportPath, ReportText(result, build));
