@@ -153,6 +153,8 @@ namespace LyricParticleLive
         void OnGUI()
         {
             mainScroll = EditorGUILayout.BeginScrollView(mainScroll);
+            EditorGUILayout.HelpBox("この画面は mood/1（曲・歌詞の分析）の互換機能です。曲全体の演出を一括で作る正式な導線は「統合制作（show/1）」です。", MessageType.Warning);
+            if (GUILayout.Button("統合制作（show/1）を開く")) LyricShowWindow.Open();
             EditorGUILayout.HelpBox("曲の雰囲気・歌詞の意味と感情・時間帯ごとの変化を、外部のAI（Geminiなど）に分析してもらい、その結果JSONからアバター周りの3D空間リリックと粒子（Particle Fusion）の演出を提案します。このツールはAIに接続せず、音源も読み取りません。プロンプトのコピーと、JSONの貼り付けは手動です。適用前にプレビューと差分を確認でき、適用はUndoできます。", MessageType.None);
 
             EditorGUI.BeginChangeCheck();

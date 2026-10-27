@@ -9,7 +9,7 @@ using UnityEngine;
 // Unity-dependent parts (windows, Undo, applying, Prefab output) are not part of Phase 1 and not covered here.
 static class ShowTests
 {
-    sealed class Rig
+    internal sealed class Rig
     {
         public LyricPerformance Perf; public LyricSong En, Ja;
         public LyricTypographySettings Typo; public LyricVisualSettings Vis; public LyricParticleFusionSettings Fusion; public LyricSpatialFxSettings Spatial;
@@ -26,7 +26,7 @@ static class ShowTests
         return s;
     }
 
-    static Rig MakeRig()
+    internal static Rig MakeRig()
     {
         var r = new Rig();
         r.En = Song("en", "Hello World", "Shine on us"); r.Ja = Song("ja", "こんにちは世界", "光の向こうへ");
@@ -41,7 +41,7 @@ static class ShowTests
     }
 
     // The reference document: every section, two tracks, line + character level values.
-    static string Valid(Rig r)
+    internal static string Valid(Rig r)
     {
         return @"{""schema"":""lyricparticlelive.show/1"",""notes"":""n"",""source"":{""kind"":""external-ai"",""name"":""test""},
 ""tracks"":[
@@ -57,14 +57,14 @@ static class ShowTests
   {""effect"":""ripple"",""anchor"":""absolute"",""start"":2,""duration"":3}]}}";
     }
 
-    static ShowDoc Doc(string json)
+    internal static ShowDoc Doc(string json)
     {
         var p = LyricShowSchema.Parse(json);
         if (!p.Ok) throw new Exception("test JSON invalid: " + string.Join(" / ", p.Errors.ToArray()));
         return p.Doc;
     }
     static bool Rejects(string json, string contains) { var p = LyricShowSchema.Parse(json); return !p.Ok && p.Errors.Any(e => e.Contains(contains)); }
-    static string V(string json, string find, string replace)
+    internal static string V(string json, string find, string replace)
     {
         if (!json.Contains(find)) throw new Exception("test bug, not in json: " + find);
         return json.Replace(find, replace);

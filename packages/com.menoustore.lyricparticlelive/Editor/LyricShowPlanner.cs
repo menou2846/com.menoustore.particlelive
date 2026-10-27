@@ -19,11 +19,16 @@ namespace LyricParticleLive
         public LyricVisualSettings Visual;               // null = likewise
         public LyricParticleFusionSettings Fusion;       // required when the document has a particles section
         public LyricSpatialFxSettings Spatial;           // null = likewise
+        // Phase 2 (all optional; used by LyricShowCompose):
+        public HashSet<int> SelectedTracks;              // null = every track. Items for other tracks are skipped with a warning, never applied
+        public Dictionary<LyricSong, DirectionDoc> BaseDirections;   // direction/1 documents applied BEFORE the show's own (mood/1); the explicit ones are merged on top
+        public LyricParticleFusionSettings OriginalFusion;           // Fusion above already contains the mood/1 changes; differences are listed against this
     }
 
     public sealed class ShowChange
     {
         public string Area, Scope, Field, Before, After;     // Area: direction | typography | visual | particles | spatialFx
+        public string Source = "explicit";                   // Phase 2: explicit (show/1) | mood (mood/1 only) | override (show/1 replaced a mood/1 value)
     }
 
     public sealed class ShowDirectionPlan { public int Track; public string Label; public LyricSong Song; public DirectionPlan Plan; }
@@ -34,6 +39,7 @@ namespace LyricParticleLive
         public readonly List<string> Errors = new List<string>(), Warnings = new List<string>();
         public readonly List<ShowChange> Changes = new List<ShowChange>();
         public readonly List<ShowDirectionPlan> Directions = new List<ShowDirectionPlan>();
+        public readonly Dictionary<LyricSong, DirectionDoc> MergedDirections = new Dictionary<LyricSong, DirectionDoc>();   // the document each song is applied with (mood/1 first, show/1 on top)
         public LyricTypographySettings Typography;       // planned values (a clone; the target is untouched). null when the document has no typography section
         public LyricVisualSettings Visual;
         public LyricParticleFusionSettings Fusion;
@@ -71,6 +77,7 @@ namespace LyricParticleLive
             }
             float duration = t.Performance.Duration;
 
+            mask = t.SelectedTracks;
             try
             {
                 PlanDirections(plan, t, doc, tracks);
@@ -80,6 +87,7 @@ namespace LyricParticleLive
                 if (doc.HasSpatial) PlanSpatial(plan, t, doc, tracks, duration);
             }
             catch (Exception ex) { plan.Errors.Add("内部エラー: " + ex.Message); }
+            finally { mask = null; }
             if (plan.Errors.Count > 0) plan.Changes.Clear();
             return plan;
         }
@@ -88,10 +96,13 @@ namespace LyricParticleLive
         static string TrackLabel(TrackRef r) { return "トラック" + r.Index + "「" + r.Track.name + "」"; }
         static string Preview(string s) { s = s ?? ""; return s.Length > 12 ? s.Substring(0, 12) + "…" : s; }
 
+        [ThreadStatic] static HashSet<int> mask;
+
         static TrackRef Track(ShowPlan plan, Dictionary<int, TrackRef> tracks, int index, string path)
         {
             TrackRef r;
             if (!tracks.TryGetValue(index, out r)) { plan.Errors.Add(path + ": トラック " + index + " は存在しないか、LyricSongがありません（有効なトラック: " + (tracks.Count == 0 ? "なし" : string.Join(", ", tracks.Keys.Select(k => k.ToString()).ToArray())) + "）。"); return null; }
+            if (mask != null && !mask.Contains(index)) { plan.Warnings.Add(path + ": " + TrackLabel(r) + " は適用対象に選ばれていないため、この指定は適用しません。"); return null; }
             if (!r.Track.enabled) plan.Warnings.Add(path + ": " + TrackLabel(r) + " は無効です。設定は保存されますが出力されません。");
             return r;
         }
@@ -157,6 +168,36 @@ namespace LyricParticleLive
             fi.SetValue(target, value);
         }
 
+        // `over` on top of `under`: per field the later value wins, everything else of both is kept (applying them one after the other gives the same result).
+        public static DirectionDoc MergeDirection(DirectionDoc under, DirectionDoc over)
+        {
+            var d = new DirectionDoc { Notes = over.Notes ?? under.Notes, InfoLineCount = over.InfoLineCount >= 0 ? over.InfoLineCount : under.InfoLineCount };
+            d.Common = MergeOps(under.Common, over.Common);
+            var lines = new Dictionary<int, DirectionLine>();
+            foreach (var src in new[] { under, over })
+                foreach (var l in src.Lines)
+                {
+                    DirectionLine m;
+                    if (!lines.TryGetValue(l.Index, out m)) { m = new DirectionLine { Index = l.Index, Text = l.Text }; lines[l.Index] = m; d.Lines.Add(m); }
+                    m.Ops = MergeOps(m.Ops, l.Ops);
+                    foreach (var c in l.Chars)
+                    {
+                        var mc = m.Chars.FirstOrDefault(x => x.Index == c.Index);
+                        if (mc == null) { mc = new DirectionChar { Index = c.Index, Char = c.Char }; m.Chars.Add(mc); }
+                        mc.Ops = MergeOps(mc.Ops, c.Ops);
+                    }
+                }
+            return d;
+        }
+
+        static List<DirectionOp> MergeOps(List<DirectionOp> under, List<DirectionOp> over)
+        {
+            var result = new List<DirectionOp>();
+            foreach (var o in under) if (!over.Any(x => x.Field.Name == o.Field.Name)) result.Add(o);
+            result.AddRange(over);
+            return result;
+        }
+
         // ---------- direction/1 per track ----------
         static void PlanDirections(ShowPlan plan, ShowTargets t, ShowDoc doc, Dictionary<int, TrackRef> tracks)
         {
@@ -170,7 +211,10 @@ namespace LyricParticleLive
                 int other;
                 if (songs.TryGetValue(r.Track.song, out other)) { plan.Errors.Add(path + ": トラック " + other + " と同じLyricSongです。演出は曲に保存されるため、別々には指定できません。"); continue; }
                 songs[r.Track.song] = b.Track;
-                var dp = LyricDirectionPlanner.Plan(r.Track.song, b.Direction);
+                DirectionDoc baseDoc = null;
+                if (t.BaseDirections != null) t.BaseDirections.TryGetValue(r.Track.song, out baseDoc);
+                var dp = LyricDirectionPlanner.Plan(r.Track.song, baseDoc == null ? b.Direction : MergeDirection(baseDoc, b.Direction));
+                plan.MergedDirections[r.Track.song] = dp.Doc;
                 foreach (string e in dp.Errors) plan.Errors.Add(path + ".direction: " + e);
                 foreach (string w in dp.Warnings) plan.Warnings.Add(path + ".direction: " + w);
                 plan.Directions.Add(new ShowDirectionPlan { Track = b.Track, Label = TrackLabel(r), Song = r.Track.song, Plan = dp });
@@ -325,6 +369,7 @@ namespace LyricParticleLive
             foreach (string e in s.Validate()) plan.Errors.Add("particles: " + e);
 
             // differences
+            if (t.OriginalFusion != null) orig = t.OriginalFusion;
             DiffFields(plan, "particles", "全体", orig, s);
             foreach (var l in s.layers)
             {
@@ -352,7 +397,7 @@ namespace LyricParticleLive
             if (t.Spatial == null) plan.Warnings.Add("spatialFx: Spatial FX設定が未指定です。適用時に新規作成が必要です。");
             var result = new List<LyricSpatialFxEvent>();
             var fresh = new List<LyricSpatialFxEvent>();
-            var keys = new HashSet<string>(); var ordinals = new Dictionary<string, int>();
+            var keys = new HashSet<string>(); var skipped = new HashSet<string>(); var ordinals = new Dictionary<string, int>();
             for (int n = 0; n < doc.Spatial.Count; n++)
             {
                 var e = doc.Spatial[n]; string path = "spatialFx.events[" + n + "]";
@@ -371,14 +416,15 @@ namespace LyricParticleLive
                         default: Set(ev, op.Name, op); break;
                     }
                 }
-                if (ev.anchor != LyricSpatialFxAnchor.Absolute)
-                {
-                    TrackRef r; ok = Line(plan, tracks, ev.trackIndex, ev.lineIndex, null, path, out r) != null;
-                }
-                if (!ok) continue;
                 string group = LyricSpatialFxParams.IdOf(type) + "|" + ev.anchor + "|" + ev.trackIndex + ":" + ev.lineIndex + "|" + F(ev.start);
                 int ord; ordinals.TryGetValue(group, out ord); ordinals[group] = ord + 1;
                 ev.aiKey = SpatialKeyPrefix + group + "|#" + ord;
+                if (ev.anchor != LyricSpatialFxAnchor.Absolute)
+                {
+                    TrackRef r; ok = Line(plan, tracks, ev.trackIndex, ev.lineIndex, null, path, out r) != null;
+                    if (!ok && mask != null && !mask.Contains(ev.trackIndex)) skipped.Add(ev.aiKey);   // not selected: an earlier event of this key stays as it is
+                }
+                if (!ok) continue;
                 ev.label = string.IsNullOrEmpty(e.Label) ? "AI演出 " + LyricSpatialFxParams.IdOf(type) + " " + F(ev.start) + "秒" : e.Label;
                 keys.Add(ev.aiKey); fresh.Add(ev);
             }
@@ -388,6 +434,7 @@ namespace LyricParticleLive
             {
                 if (ex != null && !string.IsNullOrEmpty(ex.aiKey) && ex.aiKey.StartsWith(SpatialKeyPrefix, StringComparison.Ordinal))
                 {
+                    if (skipped.Contains(ex.aiKey)) { result.Add(ex); continue; }
                     if (keys.Contains(ex.aiKey)) continue;   // replaced below
                     plan.Changes.Add(new ShowChange { Area = "spatialFx", Scope = "「" + ex.label + "」", Field = "（削除）", Before = LyricMoodSpatialFx.Describe(ex), After = "—" });
                     continue;                                 // an earlier show document's event that this one no longer lists
