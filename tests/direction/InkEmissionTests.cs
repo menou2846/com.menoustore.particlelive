@@ -239,6 +239,107 @@ static class InkEmissionTests
         T.Ok(rep.Format().Contains("Ink Mesh発生のParticle System\t56") && rep.Format().Contains("12480"), "report: the ink system count is printed");
     }
 
+
+    static LyricGpuEvent Ev(LyricGpuEventKind k, int track, int line, int ch, float time, float x = 0)
+    {
+        return new LyricGpuEvent { kind = k, planTrack = track, line = line, character = ch, time = time, position = new Vector3(x, 0, 0), glyph = -1 };
+    }
+
+    static LyricFusionPlan PlanArrive(List<LyricGpuEvent> ev, float lifetime)
+    {
+        var l = LyricParticleHdrPresets.LiveInk(LyricParticleHdrPresets.Density.Standard5k).First(x => x.name == "LiveArrive");
+        l.lifetime = lifetime;
+        var s = LyricParticleFusionSettings.CreateDefault(); s.layers.Clear(); s.layers.Add(l);
+        return LyricFusionPlanner.Plan(ev, s, 30f, Names);
+    }
+
+    static void ArrivalTimingTests()
+    {
+        // LiveInk default
+        var live = LyricParticleHdrPresets.LiveInk(LyricParticleHdrPresets.Density.Standard5k).First(x => x.name == "LiveArrive");
+        T.Ok(Near(live.lifetime, .35f) && live.lifetimeVariation == 0 && Near(live.inkRadius, .1f) && live.noiseStrength == 0, "timing: LiveInk Gather lifetime .35 s, no variation, radius .1 m, noise off");
+        T.Ok(Near(LyricParticleHdrPresets.Live(LyricParticleHdrPresets.Density.Standard5k).First(x => x.name == "LiveArrive").lifetime, .8f), "timing: the normal Live Gather keeps .8 s");
+        T.Ok(Near(LyricParticleHdrPresets.LiveInk(LyricParticleHdrPresets.Density.Standard5k).First(x => x.name == "LiveSparkle").lifetime, .9f), "timing: Burst is unchanged");
+        T.Ok(Near(-LyricParticleHdr.StartSpeed(new LyricFusionWindow(), live) * live.lifetime, live.inkRadius), "timing: speed x lifetime = inkRadius for the new lifetime (same StartSpeed)");
+
+        // gaps .35 / .5 / .6
+        var ev = new List<LyricGpuEvent>();
+        float[] gaps = { .35f, .5f, .6f };
+        for (int i = 0; i < 3; i++)
+        {
+            ev.Add(Ev(LyricGpuEventKind.Appear, 0, 0, i, 1f + i * 2, i * .3f)); ev.Add(Ev(LyricGpuEventKind.Assembled, 0, 0, i, 1f + i * 2 + gaps[i], i * .3f));
+        }
+        var ok = PlanArrive(ev, .35f);
+        T.Ok(ok.IsValid && ok.arrivalLate == 0 && ok.arrivalMaxDelay == 0 && Near(ok.arrivalMinGap, .35f) && ok.arrival.Count == 1 && ok.arrival[0].checkedEvents == 3 && !ok.warnings.Any(w => w.Contains("到着遅延")), "timing: lifetime .35 s lands every glyph on time (min gap .35)");
+        foreach (var w in ok.emitters.SelectMany(e => e.windows))
+            foreach (var b in w.bursts)
+            {
+                float assembled = b.inkTime;
+                T.Ok(Near(b.absolute + .35f, assembled, 2e-3f), "timing: planned burst + lifetime = Assembled (" + b.character + ")");
+            }
+        var late = PlanArrive(ev, .8f);
+        // delays: appear + .8 - assembled = .8 - gap -> .45 / .3 / .2
+        T.Ok(late.arrivalLate == 3 && Near(late.arrivalMaxDelay, .45f, 2e-3f) && Near(late.arrivalMinGap, .35f), "timing: lifetime .8 s is detected as late (3 events, max delay .45 s)");
+        var warn = late.warnings.FirstOrDefault(w => w.Contains("到着遅延"));
+        T.Ok(warn != null && warn.Contains("LiveArrive") && warn.Contains("0.8") && warn.Contains("0.35") && warn.Contains("3 / 3") && warn.Contains("0.45"), "timing: the warning names the layer, lifetime, shortest gap, late count and max delay");
+        // the planned burst still never precedes Appear, and the numbers equal the plan
+        var lateBursts = late.emitters.SelectMany(e => e.windows).SelectMany(w => w.bursts).OrderBy(b => b.absolute).ToList();
+        T.Ok(Near(lateBursts[0].absolute, 1f, 2e-3f) && Near(lateBursts[0].absolute + .8f - lateBursts[0].inkTime, .45f, 2e-3f), "timing: the reported delay equals planned landing minus Assembled");
+        // report
+        var rep = LyricFusionReport.From(late, new LyricGpuMetrics { renderers = 1, materials = 1, animationBindings = 2, animationKeyframes = 4, assetFiles = 5 });
+        var text = rep.Format();
+        T.Ok(rep.arrivalLate == 3 && text.Contains("到着チェック") && text.Contains("遅延イベント 3") && text.Contains("最短Appear〜Assembled 0.35秒"), "timing: the report carries min gap, late count and max delay");
+        T.Ok(!LyricFusionReport.From(ok, new LyricGpuMetrics { renderers = 1, materials = 1, assetFiles = 5 }).Format().Contains("遅延イベント 1"), "timing: no false positive");
+
+        // shorter than the lifetime: gap .1 with lifetime .35 is late by .25 (not hidden); gap 0 is late by the whole lifetime
+        var tiny = new List<LyricGpuEvent> { Ev(LyricGpuEventKind.Appear, 0, 0, 0, 2f), Ev(LyricGpuEventKind.Assembled, 0, 0, 0, 2.1f), Ev(LyricGpuEventKind.Appear, 0, 0, 1, 5f), Ev(LyricGpuEventKind.Assembled, 0, 0, 1, 5f) };
+        var tp = PlanArrive(tiny, .35f);
+        T.Ok(tp.arrivalLate == 2 && Near(tp.arrivalMaxDelay, .35f, 2e-3f) && Near(tp.arrivalMinGap, 0f), "timing: .1 s and 0 s gaps are reported late (not auto-shortened), no exception");
+        T.Ok(tp.emitters.SelectMany(e => e.windows).SelectMany(w => w.bursts).All(b => Near(b.absolute, b.inkTime - (b.inkTime - b.absolute)) && b.absolute >= 2f - 1e-3f), "timing: bursts are not moved before the Appear event");
+        T.Ok(Near(tp.emitters[0].layer.lifetime, .35f), "timing: the lifetime is never shortened automatically");
+
+        // missing events
+        var noAsm = new List<LyricGpuEvent> { Ev(LyricGpuEventKind.Appear, 0, 0, 0, 2f) };
+        var pa = PlanArrive(noAsm, .35f);
+        T.Ok(pa.IsValid && pa.burstsTotal == 1 && Near(pa.emitters[0].windows[0].bursts[0].absolute, 2f) && pa.arrival[0].noAssembled == 1 && pa.arrivalLate == 0 && pa.warnings.Any(w => w.Contains("到着確認不可")), "timing: without Assembled the trigger time is kept and counted");
+        var noApp = new List<LyricGpuEvent> { Ev(LyricGpuEventKind.Appear, 0, 0, 5, 9f), Ev(LyricGpuEventKind.Assembled, 0, 0, 0, 3f) };
+        var pn = PlanArrive(noApp, .35f);
+        T.Ok(pn.IsValid && pn.burstsTotal == 1, "timing: an Assembled without Appear plans nothing and does not fail");
+        var onlyAsm = new List<LyricGpuEvent> { Ev(LyricGpuEventKind.Appear, 0, 0, 0, 3f), Ev(LyricGpuEventKind.Assembled, 0, 0, 0, 3.6f) };
+        // Appear present but removed from the glyph key lookup is covered by the layer trigger = Assembled variant: no Appear for that glyph
+        var l2 = LyricParticleHdrPresets.LiveInk(LyricParticleHdrPresets.Density.Standard5k).First(x => x.name == "LiveArrive"); l2.trigger = LyricGpuEventKind.Assembled;
+        var s2 = LyricParticleFusionSettings.CreateDefault(); s2.layers.Clear(); s2.layers.Add(l2);
+        var p2 = LyricFusionPlanner.Plan(new List<LyricGpuEvent> { Ev(LyricGpuEventKind.Assembled, 0, 0, 0, 3.6f) }, s2, 30f, Names);
+        T.Ok(p2.IsValid && p2.arrivalLate == 0 && Near(p2.emitters[0].windows[0].bursts[0].absolute + .35f, 3.6f, 2e-3f) && p2.arrivalMinGap < 0, "timing: Appear missing: on time from Assembled - lifetime, gap unknown");
+
+        // several tracks: stats are per layer over all tracks, bursts keep their own track
+        var multi = new List<LyricGpuEvent>();
+        for (int t = 0; t < 2; t++)
+        {
+            multi.Add(Ev(LyricGpuEventKind.Appear, t, 0, 0, 1f)); multi.Add(Ev(LyricGpuEventKind.Assembled, t, 0, 0, t == 0 ? 1.35f : 1.5f));
+        }
+        var pm = PlanArrive(multi, .35f);
+        T.Ok(pm.arrivalLate == 0 && Near(pm.arrivalMinGap, .35f) && pm.arrival[0].checkedEvents == 2 && pm.emitters.SelectMany(e => e.windows).SelectMany(w => w.bursts).Select(b => b.track).Distinct().Count() == 2, "timing: two tracks are checked together, each burst keeps its track");
+        var pm2 = PlanArrive(multi, .45f);
+        T.Ok(pm2.arrivalLate == 1 && Near(pm2.arrivalMaxDelay, .1f, 2e-3f), "timing: only the track with the short gap is late");
+
+        // the 52-glyph demo: .35 s is on time where the gaps allow it; the report numbers equal a direct recomputation from the events
+        var layout = Layout(); var events = LyricGpuEvents.Build(layout.glyphs);
+        var dp = PlanArrive(events, .35f);
+        var appear = events.Where(e => e.kind == LyricGpuEventKind.Appear).ToDictionary(e => e.planTrack + "|" + e.line + "|" + e.character, e => e.time);
+        var asm = events.Where(e => e.kind == LyricGpuEventKind.Assembled).ToDictionary(e => e.planTrack + "|" + e.line + "|" + e.character, e => e.time);
+        float minGap = appear.Keys.Where(asm.ContainsKey).Min(k => Math.Max(0f, asm[k] - appear[k]));
+        int lateCount = appear.Keys.Count(k => asm.ContainsKey(k) && Math.Max(asm[k] - .35f, appear[k]) + .35f - asm[k] > 2e-3f);
+        T.Ok(dp.IsValid && Near(dp.arrivalMinGap, minGap, 2e-3f) && dp.arrivalLate == lateCount && dp.arrival[0].checkedEvents == appear.Count, "timing: the 52-glyph demo report equals a direct recomputation (min gap " + minGap.ToString("0.###") + ", late " + lateCount + ")");
+        T.Ok(minGap >= .35f - 2e-3f ? dp.arrivalLate == 0 : true, "timing: if every demo gap is >= .35 s there is no late event");
+        var dl = PlanArrive(events, .8f);
+        T.Ok(dl.arrivalLate >= dp.arrivalLate && (minGap >= .8f || dl.arrivalLate > 0), "timing: .8 s on the same demo reports the late landings");
+        Console.WriteLine("arrival demo: min gap " + minGap.ToString("0.###") + " s, late at .35 s: " + dp.arrivalLate + ", late at .8 s: " + dl.arrivalLate + " (max " + dl.arrivalMaxDelay.ToString("0.###") + " s)");
+        // legacy / non arrival layers carry no arrival stats
+        var legacy = LyricFusionPlanner.Plan(events, LyricParticleFusionSettings.CreateDefault(), layout.duration, Names);
+        T.Ok(legacy.arrival.Count == 0 && legacy.arrivalLate == 0 && legacy.arrivalMinGap < 0 && !LyricFusionReport.From(legacy, new LyricGpuMetrics { renderers = 1, materials = 1, assetFiles = 5 }).Format().Contains("到着チェック"), "compat: legacy settings have no arrival check and an unchanged report");
+    }
+
     public static void Run()
     {
         SamplerTests();
@@ -246,5 +347,6 @@ static class InkEmissionTests
         GatherTests();
         CompatAndScaleTests();
         TriangleTests();
+        ArrivalTimingTests();
     }
 }

@@ -73,8 +73,22 @@ namespace LyricParticleLive
         public int matched, omitted, used;
     }
 
+    // D3B-4B Phase 1.2: landing check of one ArriveAtAssembled layer. A particle lives `lifetime`, so it can only land on time when Appear -> Assembled is at least that long.
+    public sealed class LyricFusionArrival
+    {
+        public string layer;
+        public float lifetime;
+        public int checkedEvents, late, noAssembled;
+        public float minGap = float.MaxValue;     // shortest Appear -> Assembled interval among the checked events (s); MaxValue = none had both events
+        public float maxDelay;                    // largest (planned landing - Assembled) in seconds
+        public const float Tolerance = 2e-3f;     // float noise; anything above this is a real delay
+        public bool HasGap { get { return minGap != float.MaxValue; } }
+    }
+
     public sealed class LyricFusionPlan
     {
+        public readonly List<LyricFusionArrival> arrival = new List<LyricFusionArrival>();
+        public int arrivalLate; public float arrivalMaxDelay, arrivalMinGap = -1;   // totals over all arrival layers (arrivalMinGap -1 = nothing to compare)
         public float duration;
         public readonly List<LyricFusionEmitter> emitters = new List<LyricFusionEmitter>();
         public readonly List<string> errors = new List<string>();
@@ -197,6 +211,7 @@ namespace LyricParticleLive
                     trackStat.matched++;
                     if (!keep[i]) { layerStat.omitted++; trackStat.omitted++; plan.eventsOmitted++; continue; }
                     layerStat.used++; trackStat.used++;
+                    if (layer.timing == LyricParticleTiming.ArriveAtAssembled) CheckArrival(plan, layer, e, assembledTime, appearTime);
                     string key = settings.grouping == LyricParticleGrouping.PerLayer ? "" : settings.grouping == LyricParticleGrouping.PerTrack ? e.planTrack.ToString("D3") : e.planTrack.ToString("D3") + "_" + e.line.ToString("D3");
                     List<LyricGpuEvent> list;
                     if (!groups.TryGetValue(key, out list)) { list = new List<LyricGpuEvent>(); groups[key] = list; order.Add(key); }
@@ -234,6 +249,7 @@ namespace LyricParticleLive
             var materialKeys = new HashSet<string>();
             foreach (var em in plan.emitters) foreach (var w in em.windows) { materialKeys.Add(w.MaterialKey); if (w.hdrIntensity > 0) plan.hdrSystems++; }
             plan.particleMaterials = materialKeys.Count;
+            FinishArrival(plan);
             plan.trackStats.Sort(delegate (LyricFusionStat a, LyricFusionStat b) { return a.index.CompareTo(b.index); });
             if (plan.maxBurstsPerSystem > LyricFusionLimits.MaxBurstsPerSystem) plan.errors.Add("内部エラー：1つのParticle Systemのバースト数（" + plan.maxBurstsPerSystem + "）がUnityの上限（" + LyricFusionLimits.MaxBurstsPerSystem + "）を超えています。");
             if (plan.eventsMatched - plan.eventsOmitted != plan.burstsTotal) plan.errors.Add("内部エラー：粒子演出の対象イベント " + plan.eventsMatched + " 件のうち、プリセットで省略した " + plan.eventsOmitted + " 件を除いてバーストになったのは " + plan.burstsTotal + " 件です（欠落）。");
@@ -266,6 +282,34 @@ namespace LyricParticleLive
         {
             float at;
             return layer.timing == LyricParticleTiming.ArriveAtAssembled && plan.assembledAt.TryGetValue(e.planTrack + "|" + e.line + "|" + e.character, out at) ? at : e.time;
+        }
+
+        // Planned landing = burst time + lifetime (the Particle System lifetime is fixed per layer). It is late when it falls after the glyph's Assembled time.
+        // Missing Assembled: nothing to compare (counted). Missing Appear: the burst is not held back, so no delay can come from it.
+        static void CheckArrival(LyricFusionPlan plan, LyricParticleLayer layer, LyricGpuEvent e, IDictionary<string, float> assembledTime, IDictionary<string, float> appearTime)
+        {
+            LyricFusionArrival a = null;
+            foreach (var x in plan.arrival) if (x.layer == layer.name) { a = x; break; }
+            if (a == null) { a = new LyricFusionArrival { layer = layer.name, lifetime = layer.lifetime }; plan.arrival.Add(a); }
+            string gk = e.planTrack + "|" + e.line + "|" + e.character; float assembledAt, appearAt;
+            a.checkedEvents++;
+            if (!assembledTime.TryGetValue(gk, out assembledAt)) { a.noAssembled++; return; }
+            if (appearTime.TryGetValue(gk, out appearAt)) a.minGap = Mathf.Min(a.minGap, Mathf.Max(0f, assembledAt - appearAt));
+            float delay = e.time + layer.lifetime - assembledAt;
+            if (delay > LyricFusionArrival.Tolerance) { a.late++; a.maxDelay = Mathf.Max(a.maxDelay, delay); }
+        }
+
+        static void FinishArrival(LyricFusionPlan plan)
+        {
+            foreach (var a in plan.arrival)
+            {
+                plan.arrivalLate += a.late; plan.arrivalMaxDelay = Mathf.Max(plan.arrivalMaxDelay, a.maxDelay);
+                if (a.HasGap) plan.arrivalMinGap = plan.arrivalMinGap < 0 ? a.minGap : Mathf.Min(plan.arrivalMinGap, a.minGap);
+                if (a.late > 0)
+                    plan.warnings.Add("到着遅延: レイヤー「" + a.layer + "」の寿命（" + a.lifetime.ToString("0.###") + "秒）が、Appear〜Assembledの最短間隔（" + (a.HasGap ? a.minGap.ToString("0.###") : "不明") + "秒）より長いため、" +
+                        a.late + " / " + a.checkedEvents + " 件のイベントがAssembledより最大 " + a.maxDelay.ToString("0.###") + " 秒遅れて着地します。寿命を最短間隔以下にするか、遅れを許容してください（自動では短縮しません）。");
+                if (a.noAssembled > 0) plan.warnings.Add("到着確認不可: レイヤー「" + a.layer + "」の " + a.noAssembled + " 件はAssembledイベントがなく、発生時刻はトリガーのままです。");
+            }
         }
 
         static LyricFusionStat TrackStat(LyricFusionPlan plan, int track, IList<string> trackNames)
@@ -474,6 +518,7 @@ namespace LyricParticleLive
     {
         public bool measured;
         public int inkSystems, inkVertices = -1, inkMeshes;      // D3B-4B: windows emitting from an ink Mesh / Mesh vertices (set after baking) / Mesh assets
+        public int arrivalLate; public float arrivalMaxDelay, arrivalMinGap = -1;   // D3B-4B 1.2: late landings / largest delay (s) / shortest Appear -> Assembled gap (-1 = none)
         public int hdrSystems;                              // D3B-4A: Particle Systems that use the HDR shader
         public int particleSystems, gpuRenderers, particleRenderers, rendererTotal, materials, animationBindings, animationKeyframes;
         public int emitterGroups, peakParticlesGlobal, maxParticlesSetOnSystems, bursts, eventsTotal, eventsMatched, eventsOmitted, eventsUsed, assetFiles, maxBurstsPerSystem;
@@ -497,6 +542,7 @@ namespace LyricParticleLive
             r.inkSystems = plan.inkSystems; r.inkVertices = plan.inkVertices;
             r.assetFiles = gpu.assetFiles + (plan.systemCount > 0 ? 2 + plan.particleMaterials + plan.inkSystems : 1);   // + particle texture, materials, manifest (or manifest only)
             r.hdrSystems = plan.hdrSystems;
+            r.arrivalLate = plan.arrivalLate; r.arrivalMaxDelay = plan.arrivalMaxDelay; r.arrivalMinGap = plan.arrivalMinGap;
             return r;
         }
 
@@ -507,6 +553,8 @@ namespace LyricParticleLive
             Row(sb, "Particle System数（活動窓ごとに1個）", particleSystems); Row(sb, "  エミッターグループ数（レイヤー×トラック/行）", emitterGroups);
             Row(sb, "Renderer総数（GPU文字 + 粒子）", rendererTotal); Row(sb, "  うちGPU文字MeshRenderer", gpuRenderers); Row(sb, "  うちParticleSystemRenderer", particleRenderers);
             Row(sb, "Ink Mesh発生のParticle System", inkSystems); Row(sb, "  Inkメッシュ頂点数（" + (measured ? "読み戻し" : "算出") + "）", inkVertices, "未算出");
+            if (arrivalMinGap >= 0 || arrivalLate > 0)
+                sb.Append("到着チェック\t最短Appear〜Assembled " + (arrivalMinGap < 0 ? "不明" : arrivalMinGap.ToString("0.###") + "秒") + "　遅延イベント " + arrivalLate + "　最大遅延 " + arrivalMaxDelay.ToString("0.###") + "秒\n");
             Row(sb, "Material数", materials); Row(sb, "  うちHDR粒子シェーダーを使うParticle System", hdrSystems);
             Row(sb, "Animation Binding数", animationBindings); Row(sb, "キーフレーム数", animationKeyframes);
             Row(sb, "最大同時粒子数（全体の見込み）", peakParticlesGlobal); Row(sb, "各システムのmaxParticles合計（上限設定の和）", maxParticlesSetOnSystems);

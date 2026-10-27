@@ -46,3 +46,8 @@ Bloomの見た目、Shaderのコンパイル、VRChat上の表示、`Shape`の�
 - 共有Systemの制約：1つのMesh Shapeは1つのMeshを持つため、窓の中の各Burstを特定の文字へは割り当てられない。窓内の文字は `inkTimeTolerance` 以内の同時刻イベントに限り（Plannerが窓を分割）、時間ずれはReportの最大スキューで計測する。
 - 長尺：Systemと同数のMeshが必要（粒子数には依存しない）。次Phaseで ShapeModule.position の階段アニメーションによる1 System複数文字化、または文字種テンプレートMeshの共有を検討する。
 - 使い方：`LyricParticleHdrPresets.ApplyInkDensity`、メニュー「文字形状（Ink）HDR粒子デモを出力」。
+
+## D3B-4B Phase 1.2：Ink Gatherの到着時刻
+- 粒子の寿命は固定なので、Appear〜Assembledの間隔が寿命より短いと、着地はAssembledより遅れる（バーストはAppearより前に出せないため）。
+- `LiveInk` の `LiveArrive` の既定寿命を 0.35 秒にした（52文字デモの間隔 0.35 / 0.5 / 0.6 秒で全イベントが時刻通りに着地することをローカルUnityで確認）。曲ごとの万能値ではない。
+- Plannerが到着レイヤーごとに「最短Appear〜Assembled間隔 / 遅延イベント数 / 最大遅延」を計測し、Reportと警告（レイヤー名・寿命・最短間隔を含む）に出す。寿命は自動では短縮しない。Assembled欠落は件数を警告し、発生時刻はトリガーのままにする。
