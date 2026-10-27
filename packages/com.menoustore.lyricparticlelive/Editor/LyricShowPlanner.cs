@@ -441,19 +441,27 @@ namespace LyricParticleLive
                 }
                 result.Add(ex);
             }
-            foreach (var ev in fresh)
-            {
-                var was = existing.FirstOrDefault(x => x != null && x.aiKey == ev.aiKey);
-                if (was == null) plan.Changes.Add(new ShowChange { Area = "spatialFx", Scope = "「" + ev.label + "」", Field = "（追加）", Before = "—", After = LyricMoodSpatialFx.Describe(ev) });
-                else DiffFields(plan, "spatialFx", "「" + ev.label + "」", was, ev);
-                result.Add(ev);
-            }
+            foreach (var ev in fresh) result.Add(ev);
             // The whole resulting list must be a valid D1 plan (ranges, count limit, line references, ends inside the song).
             var check = LyricSpatialFxPlanner.Plan(result, t.Performance, t.Spatial != null ? t.Spatial.songDuration : 0);
             if (result.Count > 0)
             {
                 foreach (string e in check.errors) plan.Errors.Add("spatialFx: " + e);
                 foreach (string w in check.warnings) plan.Warnings.Add("spatialFx: " + w);
+            }
+            foreach (var ev in fresh)
+            {
+                var was = existing.FirstOrDefault(x => x != null && x.aiKey == ev.aiKey);
+                var r = check.events.FirstOrDefault(x => x.ev == ev);
+                // The times the exporter will really use (line anchors / matchLineLength resolved against the tracks), not the raw relative values.
+                string resolved = r == null ? "" : " ／ 出力時刻 " + F(r.start) + "〜" + F(r.End) + "秒" + (ev.anchor == LyricSpatialFxAnchor.Absolute ? "" : "（行基準" + (ev.matchLineLength ? "・行の長さ " + F(r.duration) + "秒に合わせる" : "") + "）");
+                if (was == null) plan.Changes.Add(new ShowChange { Area = "spatialFx", Scope = "「" + ev.label + "」", Field = "（追加）", Before = "—", After = LyricMoodSpatialFx.Describe(ev) + resolved });
+                else
+                {
+                    DiffFields(plan, "spatialFx", "「" + ev.label + "」", was, ev);
+                    if (r != null && ev.anchor != LyricSpatialFxAnchor.Absolute && plan.Changes.Any(c => c.Area == "spatialFx" && c.Scope == "「" + ev.label + "」"))
+                        plan.Changes.Add(new ShowChange { Area = "spatialFx", Scope = "「" + ev.label + "」", Field = "（出力時刻）", Before = "—", After = F(r.start) + "〜" + F(r.End) + "秒" });
+                }
             }
             plan.SpatialEvents = result;
         }

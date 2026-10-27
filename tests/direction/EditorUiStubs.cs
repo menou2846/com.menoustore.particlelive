@@ -67,10 +67,13 @@ namespace UnityEditor
         public static bool EndChangeCheck() { return false; }
         public sealed class DisabledScope : IDisposable { public DisabledScope(bool disabled) { } public void Dispose() { } }
     }
-    public static class EditorGUIUtility { public static string systemCopyBuffer; }
+    public static class EditorGUIUtility { public static string systemCopyBuffer; public static void PingObject(UnityEngine.Object o) { } }
     public static class EditorUtility
     {
         public static string OpenFilePanel(string title, string dir, string ext) { return null; }
+        public static string OpenFolderPanel(string title, string dir, string def) { return null; }
+        public static void DisplayProgressBar(string t, string m, float p) { }
+        public static void ClearProgressBar() { }
         public static bool DisplayDialog(string title, string message, string ok, string cancel) { return false; }
         public static void SetDirty(UnityEngine.Object o) { }
     }
@@ -78,6 +81,12 @@ namespace UnityEditor
     {
         public static string GetAssetPath(UnityEngine.Object o) { return ""; }
         public static string GenerateUniqueAssetPath(string p) { return p; }
+        public static bool IsValidFolder(string p) { return true; }
+        public static T LoadAssetAtPath<T>(string p) where T : UnityEngine.Object { return null; }
+        public static string MoveAsset(string a, string b) { return ""; }
+        public static void Refresh() { }
+        public static string RenameAsset(string p, string n) { return ""; }
+        public static bool OpenAsset(UnityEngine.Object o) { return true; }
         public static void CreateAsset(UnityEngine.Object o, string p) { }
         public static bool DeleteAsset(string p) { return true; }
         public static void SaveAssets() { }
@@ -93,6 +102,79 @@ namespace UnityEditor
     }
 }
 
+// ---- Phase 3: what LyricShowExporter uses (signatures only) ----
+namespace UnityEngine.Rendering
+{
+    public enum ShadowCastingMode { Off, On }
+    public enum LightProbeUsage { Off, BlendProbes }
+    public enum ReflectionProbeUsage { Off, Simple }
+}
+
+namespace UnityEngine
+{
+    using UnityEngine.Rendering;
+    public class Component : Object
+    {
+        public GameObject gameObject { get { return null; } }
+        public Transform transform { get { return null; } }
+        public T GetComponent<T>() where T : class { return null; }
+        public T[] GetComponentsInChildren<T>(bool includeInactive) where T : class { return new T[0]; }
+    }
+    public class Transform : Component
+    {
+        public Vector3 localEulerAngles; public Vector3 localPosition;
+        public void SetParent(Transform parent, bool worldPositionStays) { }
+        public Transform Find(string n) { return null; }
+    }
+    public sealed class GameObject : Object
+    {
+        public GameObject(string name) { }
+        public Transform transform { get { return null; } }
+        public T AddComponent<T>() where T : Component, new() { return new T(); }
+        public T GetComponent<T>() where T : class { return null; }
+        public T[] GetComponentsInChildren<T>(bool includeInactive) where T : class { return new T[0]; }
+    }
+    public class Mesh : Object { }
+    public class Material : Object { }
+    public class MeshFilter : Component { public Mesh sharedMesh; }
+    public class Renderer : Component { public Material sharedMaterial; public ShadowCastingMode shadowCastingMode; public bool receiveShadows; public LightProbeUsage lightProbeUsage; public ReflectionProbeUsage reflectionProbeUsage; }
+    public sealed class MeshRenderer : Renderer { }
+    public sealed class ParticleSystem : Component { }
+    public class RuntimeAnimatorController : Object { }
+    public sealed class Animator : Component { public RuntimeAnimatorController runtimeAnimatorController; }
+    public sealed class Keyframe { public float time, value; }
+    public sealed class AnimationCurve { public Keyframe[] keys; }
+    public sealed class AnimationClip : Object { public float length; }
+    public static class Application { public static string dataPath = "/p/Assets"; }
+}
+
+namespace UnityEditor
+{
+    public struct EditorCurveBinding
+    {
+        public string path, propertyName; public Type type;
+        public static EditorCurveBinding FloatCurve(string path, Type type, string prop) { return new EditorCurveBinding { path = path, type = type, propertyName = prop }; }
+    }
+    public static class AnimationUtility
+    {
+        public static EditorCurveBinding[] GetCurveBindings(UnityEngine.AnimationClip c) { return new EditorCurveBinding[0]; }
+        public static UnityEngine.AnimationCurve GetEditorCurve(UnityEngine.AnimationClip c, EditorCurveBinding b) { return null; }
+        public static void SetEditorCurve(UnityEngine.AnimationClip c, EditorCurveBinding b, UnityEngine.AnimationCurve curve) { }
+        public static string CalculateTransformPath(UnityEngine.Transform t, UnityEngine.Transform root) { return ""; }
+    }
+    public static class PrefabUtility
+    {
+        public static UnityEngine.GameObject LoadPrefabContents(string path) { return null; }
+        public static UnityEngine.GameObject SaveAsPrefabAsset(UnityEngine.GameObject root, string path, out bool success) { success = true; return root; }
+        public static void UnloadPrefabContents(UnityEngine.GameObject root) { }
+    }
+    public static class Selection { public static UnityEngine.Object activeObject; }
+}
+namespace UnityEditor.Animations
+{
+    public sealed class AnimatorController : UnityEngine.RuntimeAnimatorController { public UnityEngine.AnimationClip[] animationClips; }
+}
+
 namespace LyricParticleLive
 {
     // The real window (LyricLiveWindow.cs) is not compiled here.
@@ -102,4 +184,12 @@ namespace LyricParticleLive
         public object Rig { get { return null; } }
         public void RefreshPreview() { }
     }
+
+    // Existing exporters: their real files need the full Unity API; only the surface LyricShowExporter calls is declared here.
+    public sealed class LyricGpuExportResult { public string folder, prefabPath, clipPath, controllerPath; }
+    public sealed class LyricParticleFusionResult { public LyricGpuExportResult gpu; public LyricFusionPlan plan; public string folder, prefabPath, clipPath; }
+    public static class LyricGpuExporter { public static LyricGpuExportResult Export(LyricPerformance p, string baseFolder, LyricGpuBuildOptions o) { return null; } }
+    public static class LyricParticleFusionExporter { public static LyricParticleFusionResult Export(LyricPerformance p, LyricParticleFusionSettings s, LyricGpuBuildOptions o, string baseFolder) { return null; } }
+    public sealed class LyricSpatialFxExportResult { public LyricSpatialFxPlan plan; public string folder, meshPath, materialPath, clipPath; }
+    public static class LyricSpatialFxExporter { public const string ChildName = "SpatialFx"; public static LyricSpatialFxExportResult Export(LyricSpatialFxSettings s, LyricPerformance p, string baseFolder, string name) { return null; } }
 }

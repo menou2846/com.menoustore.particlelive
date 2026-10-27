@@ -28,6 +28,8 @@ namespace LyricParticleLive
         [SerializeField] float bpm;
         [SerializeField] bool audioAttached;
         [SerializeField] int tab;
+        [SerializeField] string outputFolder = "Assets", prefabName = "";
+        [SerializeField] bool foldOutput = true;
 
         [NonSerialized] string prompt, json = "", status, checkedKey;
         [NonSerialized] DirectionPromptResult promptResult;
@@ -35,6 +37,9 @@ namespace LyricParticleLive
         [NonSerialized] ShowCompositePlan plan;
         [NonSerialized] ShowPreview preview;
         [NonSerialized] bool stale;
+        [NonSerialized] ShowExportCheck exportCheck;
+        [NonSerialized] ShowExportResult exportResult;
+        [NonSerialized] ShowParseResult exportParsed;
         [NonSerialized] MessageType statusType = MessageType.Info;
         Vector2 mainScroll, answerScroll, listScroll, promptScroll;
 
@@ -90,6 +95,7 @@ namespace LyricParticleLive
             DrawPrompt();
             DrawAnswer();
             DrawResult();
+            DrawOutput();
             if (!string.IsNullOrEmpty(status)) EditorGUILayout.HelpBox(status, statusType);
             EditorGUILayout.EndScrollView();
         }
@@ -301,6 +307,92 @@ namespace LyricParticleLive
             GUILayout.Label("適用されない指定（AIが書いたが、設定値にならないもの）", EditorStyles.miniBoldLabel);
             if (plan.Unapplied.Count == 0) EditorGUILayout.LabelField("なし");
             foreach (var u in plan.Unapplied) EditorGUILayout.HelpBox(u.What + "\n→ " + u.Why, MessageType.None);
+        }
+
+        // ---------- Prefab output (Phase 3) ----------
+        ShowExportInput ExportInput(ShowCompositePlan pending, bool jsonProvided)
+        {
+            return new ShowExportInput { Performance = performance, Typography = typography, Visual = visual, Fusion = fusion, Spatial = spatial,
+                BaseFolder = outputFolder, PrefabName = prefabName, JsonProvided = jsonProvided, Pending = pending };
+        }
+
+        // Re-plans the pasted answer against the CURRENT settings (what is still unapplied) and runs the output check. Changes nothing.
+        ShowExportCheck RunExportCheck()
+        {
+            bool provided = !string.IsNullOrWhiteSpace(json);
+            ShowCompositePlan pending = null;
+            exportParsed = null;
+            if (provided)
+            {
+                exportParsed = LyricShowSchema.Parse(LyricDirectionPrompt.ExtractJson(json));
+                if (exportParsed.Ok) pending = LyricShowCompose.Plan(Targets(), exportParsed.Doc, useMood, InputKey());
+            }
+            var check = LyricShowExportPlan.Check(ExportInput(pending, provided));
+            if (exportParsed != null && !exportParsed.Ok) foreach (string e in exportParsed.Errors) check.Errors.Add("AI回答JSON: " + e);
+            exportCheck = check;
+            return check;
+        }
+
+        void DrawOutput()
+        {
+            foldOutput = EditorGUILayout.Foldout(foldOutput, "4. 統合Prefabを出力", true);
+            if (!foldOutput) return;
+            EditorGUILayout.HelpBox("適用済みの設定から、GPU歌詞（全トラック）・Typography・Visual/HDR・粒子・Spatial FXを1つのPrefab（ルートAnimator1つ・共通クリップ1つ）にまとめます。毎回、新しい一意のフォルダーに出力し、既存の出力は上書きしません。失敗した場合は出力を残しません。", MessageType.None);
+            EditorGUILayout.BeginHorizontal();
+            outputFolder = EditorGUILayout.TextField("出力先フォルダー（Assets内）", outputFolder);
+            if (GUILayout.Button("選択…", GUILayout.Width(70)))
+            {
+                string picked = EditorUtility.OpenFolderPanel("出力先フォルダー", Application.dataPath, "");
+                if (!string.IsNullOrEmpty(picked))
+                {
+                    picked = picked.Replace('\\', '/');
+                    string data = Application.dataPath.Replace('\\', '/');
+                    if (picked == data) outputFolder = "Assets";
+                    else if (picked.StartsWith(data + "/", StringComparison.Ordinal)) outputFolder = "Assets" + picked.Substring(data.Length);
+                    else Say("Assetsフォルダー内を選んでください。", MessageType.Warning);
+                    exportCheck = null;
+                }
+            }
+            EditorGUILayout.EndHorizontal();
+            prefabName = EditorGUILayout.TextField("Prefab名（空欄=LyricPerformance名）", prefabName);
+            using (new EditorGUI.DisabledScope(!performance))
+                if (GUILayout.Button("出力前の検証", GUILayout.Height(24))) Guard(delegate { RunExportCheck(); });
+            if (exportCheck != null)
+            {
+                foreach (string e in exportCheck.Errors) EditorGUILayout.HelpBox(e, MessageType.Error);
+                foreach (string w in exportCheck.Warnings) EditorGUILayout.HelpBox(w, MessageType.Warning);
+                foreach (string n in exportCheck.Notes) EditorGUILayout.LabelField("・" + n, EditorStyles.wordWrappedMiniLabel);
+                if (exportCheck.CanExport)
+                    EditorGUILayout.LabelField("出力内容: トラック " + exportCheck.EnabledTracks + " 本 / 配置 " + exportCheck.TypographyLines + " 行 / 発光 " + exportCheck.VisualLines + " 行 / 粒子レイヤー "
+                        + exportCheck.ParticleLayers + " / Spatial FX " + exportCheck.SpatialEvents + " 件 → " + exportCheck.BaseFolder + "/" + exportCheck.PrefabName + "…", EditorStyles.wordWrappedLabel);
+            }
+            using (new EditorGUI.DisabledScope(!performance))
+                if (GUILayout.Button("統合Prefabを出力", GUILayout.Height(32))) Guard(ExportPrefab);
+            if (exportResult != null)
+            {
+                GUILayout.Label("出力しました", EditorStyles.boldLabel);
+                EditorGUILayout.LabelField(exportResult.prefabPath, EditorStyles.wordWrappedMiniLabel);
+                foreach (string w in exportResult.warnings) EditorGUILayout.HelpBox(w, MessageType.Warning);
+                EditorGUILayout.HelpBox("Unity上の実描画・白飛び・VRChat実機の動作は未検証です。出力後、シーンへ配置して視界を確認してください。", MessageType.Info);
+                EditorGUILayout.BeginHorizontal();
+                if (GUILayout.Button("Prefabを選択")) { var o = AssetDatabase.LoadAssetAtPath<GameObject>(exportResult.prefabPath); if (o) { Selection.activeObject = o; EditorGUIUtility.PingObject(o); } }
+                if (GUILayout.Button("出力レポートを開く")) { var o = AssetDatabase.LoadAssetAtPath<UnityEngine.Object>(exportResult.reportPath); if (o) AssetDatabase.OpenAsset(o); }
+                if (GUILayout.Button("フォルダーを表示")) { var o = AssetDatabase.LoadAssetAtPath<UnityEngine.Object>(exportResult.folder); if (o) EditorGUIUtility.PingObject(o); }
+                EditorGUILayout.EndHorizontal();
+            }
+        }
+
+        void ExportPrefab()
+        {
+            exportResult = null;
+            var check = RunExportCheck();
+            if (!check.CanExport) { Say("出力前の検証でエラーがあります。出力しません（内容は上の赤いメッセージを確認してください）。", MessageType.Error); return; }
+            string warn = check.Warnings.Count > 0 ? "\n警告が " + check.Warnings.Count + " 件あります（内容を確認済みの場合のみ続行してください）。" : "";
+            if (!EditorUtility.DisplayDialog("統合Prefabを出力", "「" + check.BaseFolder + "」に新しいフォルダーを作成して出力します。既存のファイルは変更しません。" + warn, "出力", "キャンセル")) return;
+            string pasted = string.IsNullOrWhiteSpace(json) ? null : LyricDirectionPrompt.ExtractJson(json);
+            var pending = exportParsed != null && exportParsed.Ok ? LyricShowCompose.Plan(Targets(), exportParsed.Doc, useMood, InputKey()) : null;
+            exportResult = LyricShowExporter.Export(ExportInput(pending, pasted != null), pasted);
+            Say("統合Prefabを出力しました: " + exportResult.prefabPath, MessageType.Info);
         }
 
         // ---------- apply ----------
