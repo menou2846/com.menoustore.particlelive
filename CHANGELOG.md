@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- AI Director V2 Phase A: Creative Direction Guide V1（日英ペア配置・斜め配置・タイポグラフィ・動きと時間・粒子と発光・全体バランスの設計指針）を `Documentation~/CreativeDirectionGuide_V1_JA.md` に追加し、統合制作のAIプロンプトへ自動で挿入するようにした。推奨であり固定パターンではなく、show/1のスキーマ・挙動は変更なし。
 - AI Director V2 Phase 3: 統合制作ウィンドウから、GPU歌詞・Typography・Visual/HDR・Particle Fusion・Spatial FXを1つのPrefab（ルートAnimator 1つ・共通クリップ 1つ）として出力できるようにした。出力前の検証、新規フォルダーへの出力、失敗時の削除、読み戻し検証つき。既存の個別出力UIは維持。差分プレビューの Spatial FX（`matchLineLength`）の時刻表示を、出力時刻に合わせて修正。詳細は `Documentation~/AiDirectorV2_Phase3_JA.md`
 - AI Director V2 Phase 2: 統合制作ウィンドウ（`Meno Tools > Lyric Particle Live > AI Director > 統合制作（show/1）`）を追加。プロンプト生成・JSON検証・演出の流れと正確な差分のプレビュー・Undo対応の一括適用（mood/1の方針 → show/1の明示値の順。途中失敗時は全て復元）。旧mood/1画面は互換のため維持。Prefab出力は次Phase。詳細は `Documentation~/AiDirectorV2_Phase2_JA.md`
 - AI Director V2 Phase 1: 統合演出JSON（`lyricparticlelive.show/1`）のデータモデル・検証・適用予定値の生成・プロンプト生成を追加(Editorコードのみ。UI・適用・Prefab出力は次Phase)。mood/1・direction/1・既存の保存形式は変更なし。詳細は `Documentation~/AiDirectorV2_ShowPlan_JA.md`

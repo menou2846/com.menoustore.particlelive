@@ -61,6 +61,9 @@ namespace LyricParticleLive
             sb.Append("## 現在の設定（変更しない部分は書かなくて構いません）\n");
             AppendCurrent(sb, t, perf);
 
+            sb.Append("## ").Append(LyricCreativeGuide.Title).Append("\n");
+            sb.Append(LyricCreativeGuide.PromptText).Append("\n");
+
             sb.Append("## 書ける項目\n");
             sb.Append("次の項目名・値だけが使えます。これ以外の項目名は取り込み時にエラーで、ファイル全体が適用されません。\n\n");
             sb.Append("### 最上位\n- schema（必須）: \"").Append(LyricShowSchema.SchemaId).Append("\"\n- notes: 変更内容と狙いの短い説明（任意）\n- source: {kind: external-ai | manual, name, note}（任意）\n");
