@@ -20,6 +20,7 @@ namespace LyricParticleLive
         public LyricGpuGrouping grouping = LyricGpuGrouping.Single;
         public float rebuildAtFraction = -1;        // < 0 = off. Mid-life "scatter -> rebuild" burst position inside the line (GPU-only effect)
         public float rebuildSeconds = .8f;
+        public bool keepInkAtlas;                   // D3B-4B: also return the layout and the atlas alpha in the export result (Particle Fusion ink emission); off = nothing extra is kept
         public LyricTypographySettings typography;  // D3A: free 3D placement of lines. null = the legacy layout, byte for byte
         public LyricVisualSettings visual;          // D3B-1: colour / glow / outline per line and character. null = the legacy drawing, byte for byte
 

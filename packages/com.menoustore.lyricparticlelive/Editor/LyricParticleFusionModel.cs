@@ -78,7 +78,8 @@ namespace LyricParticleLive
     public enum LyricParticleShape
     {
         Sphere,
-        Box
+        Box,
+        InkMesh   // D3B-4B: points sampled on the real ink of the glyphs (a baked Mesh per window, Vertex emission along the tile scatter directions)
     }
 
     // Keys of the Size / Alpha curves over the particle's normalised lifetime (0..1). Plain numbers so they edit in the Inspector and survive Clone.
@@ -133,6 +134,10 @@ namespace LyricParticleLive
         public float noiseScroll;              // Noise Module scroll speed
         public int noiseOctaves = 1;           // 1..3 (more = finer detail on top)
         public float noiseFadeOut;             // 0..1: over the last part of the lifetime the noise strength falls to 0 (Gather keeps its final convergence)
+        // D3B-4B (only used with shape == InkMesh)
+        public int inkPoints = 96;             // ink points baked per glyph (the Mesh vertices of the window)
+        public float inkTimeTolerance = .05f;  // s; events of one window may differ by at most this much (their glyphs share one Mesh, see the doc)
+        public float inkRadius = .1f;          // m; Gather: particles start this far out along the tile direction and fly in to the ink point
 
         public LyricParticleLayer Copy()
         {
