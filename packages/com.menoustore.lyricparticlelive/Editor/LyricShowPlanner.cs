@@ -250,6 +250,7 @@ namespace LyricParticleLive
                         case "position": cur.positionOverride = true; Set(cur, "position", op); break;
                         case "rotation": cur.rotationOverride = true; Set(cur, "rotation", op); break;
                         case "charSpacing": cur.spacingOverride = true; cur.charSpacing = op.Number; break;
+                        case "fontRole": cur.fontRole = op.Id; break;   // a role id, never a font name (Set cannot write strings)
                         default: Set(cur, op.Name, op); break;
                     }
                 }
@@ -265,6 +266,8 @@ namespace LyricParticleLive
                     if (Math.Abs(was - em.scale) > Eps) plan.Changes.Add(new ShowChange { Area = "typography", Scope = scope + " 文字" + ch.Index + "「" + ch.Char + "」", Field = "emphasis.scale", Before = F(was), After = F(em.scale) });
                     if (em.scale > LyricTypographyParams.SoftEmphasis) plan.Warnings.Add(cp + ": 拡大率 " + F(em.scale) + " は大きめです（" + LyricTypographyParams.SoftEmphasis + "超）。");
                 }
+                if (!string.IsNullOrEmpty(cur.fontRole) && !s.fontRoles.Any(f => f != null && f.role == cur.fontRole))
+                    plan.Warnings.Add(path + ": フォントRole「" + cur.fontRole + "」はTypography設定のFont Rolesに未登録です。描画の前に登録してください。");
                 DiffFields(plan, "typography", scope, before, cur);
             }
             foreach (string e in s.Validate()) plan.Errors.Add("typography: " + e);

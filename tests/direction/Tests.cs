@@ -242,6 +242,7 @@ static class Program
         VisualTests.Run();
         HdrParticleTests.Run();
         InkEmissionTests.Run();
+        FontRoleTests.Run();
         ShowTests.Run();
         ComposeTests.Run();
         ShowExportTests.Run();

@@ -75,7 +75,8 @@ namespace LyricParticleLive
                 {
                     var song = plan.tracks[i].track.song;
                     song.Validate();
-                    try { source.fonts[i] = LyricFontAtlas.Build(song); }
+                    // Font Direction V1: lines with a font role use the role's font of this track's language (null = no role, the atlas is built as before)
+                    try { source.fonts[i] = LyricFontAtlas.Build(song, LyricFontRole.LineFonts(options.typography, plan.tracks[i].trackIndex, plan.tracks[i].track.language)); }
                     catch (Exception ex) { throw new InvalidOperationException("トラック「" + plan.tracks[i].track.name + "」：" + ex.GetBaseException().Message, ex); }
                     textures.Add(source.fonts[i].texture);
                     source.trackRegion[i] = new Rect(0, 0, 1, 1);

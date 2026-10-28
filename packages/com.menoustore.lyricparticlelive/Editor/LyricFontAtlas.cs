@@ -17,7 +17,10 @@ namespace LyricParticleLive
         }
         public Texture2D texture;
         public Group[] lines;
-        public static LyricFontAtlas Build(LyricSong song)
+        public static LyricFontAtlas Build(LyricSong song) { return Build(song, null); }
+
+        // lineFont (Font Direction V1): the font a line uses instead of its own, or null for the line's own font. Only the atlas changes; the song is not touched.
+        public static LyricFontAtlas Build(LyricSong song, Func<int,LyricFontChoice> lineFont)
         {
             var result=new LyricFontAtlas {lines=new Group[song.lines.Count]};
             var byKey=new Dictionary<string,Group>();var groups=new List<Group>();var images=new List<Texture2D>();
@@ -25,16 +28,14 @@ namespace LyricParticleLive
             {
                 for(int i=0;i<song.lines.Count;i++)
                 {
-                    var line=song.lines[i];bool windows=line.customFont?line.useWindowsFont:song.useWindowsFont;
-                    string name=line.customFont?line.windowsFont:song.windowsFont;Font asset=line.customFont?line.font:song.font;
+                    bool windows;string name;Font asset;Source(song,i,lineFont,out windows,out name,out asset);
                     string key=windows?"Windows:"+name:"Asset:"+(asset?asset.GetInstanceID():0);
                     Group group;if(!byKey.TryGetValue(key,out group)){group=new Group();byKey[key]=group;groups.Add(group);}
                     group.lines.Add(i);result.lines[i]=group;
                 }
                 foreach(var group in groups)
                 {
-                    var first=song.lines[group.lines[0]];bool windows=first.customFont?first.useWindowsFont:song.useWindowsFont;
-                    string name=first.customFont?first.windowsFont:song.windowsFont;Font font=first.customFont?first.font:song.font;
+                    bool windows;string name;Font font;Source(song,group.lines[0],lineFont,out windows,out name,out font);
                     if(windows)
                     {
                         if(!LyricTimelineBuilder.InstalledFonts().Contains(name))throw new InvalidOperationException("Windowsにフォントが見つかりません: "+name);
@@ -67,6 +68,14 @@ namespace LyricParticleLive
             }
             catch {if(result.texture)Object.DestroyImmediate(result.texture);throw;}
             finally {foreach(var tex in images)Object.DestroyImmediate(tex);}
+        }
+        // The font of line i: the role font when lineFont gives one, else the line's own font, else the song's.
+        static void Source(LyricSong song,int i,Func<int,LyricFontChoice> lineFont,out bool windows,out string name,out Font font)
+        {
+            var line=song.lines[i];var role=lineFont==null?null:lineFont(i);
+            if(role!=null){windows=role.useWindowsFont;name=role.windowsFont;font=role.font;return;}
+            windows=line.customFont?line.useWindowsFont:song.useWindowsFont;
+            name=line.customFont?line.windowsFont:song.windowsFont;font=line.customFont?line.font:song.font;
         }
         static Texture2D Copy(Texture source)
         {
