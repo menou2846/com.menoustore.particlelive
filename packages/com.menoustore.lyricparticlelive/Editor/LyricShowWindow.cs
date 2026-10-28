@@ -16,8 +16,8 @@ namespace LyricParticleLive
     {
         const int MaxRows = 400;
         const string SessionKey = "LyricParticleLive.AIDirector.ProductionDraft.V1";
-        const int DraftVersion = 2;
-        static readonly string[] Steps = { "全工程", "1 曲・トラック", "2 AI指示", "3 JSON・差分", "4 Prefab出力" };
+        const int DraftVersion = 4;
+        static readonly string[] Steps = { "全工程", "1 曲・トラック", "2 AI指示", "3 JSON・差分", "4 動きプレビュー", "5 Prefab出力" };
 
         // Persist only on this PC and in this Unity project; no scene or asset writes.
         static string ProjectDraftKey()
@@ -71,6 +71,10 @@ namespace LyricParticleLive
             public bool audioAttached, useMood;
             public bool foldTargets, foldAdvancedTargets, foldPrompt, foldAnswer, foldOutput;
             public List<int> excluded;
+            public int visualPostMode;
+            public float bloomStrength, bloomThreshold, bloomRadius;
+            public bool useCustomPreviewProfile;
+            public string customPreviewProfileGuid, customPreviewProfilePath;
         }
         static readonly string[] Tabs = { "演出の流れ", "差分（正確な一覧）", "警告・未反映" };
 
@@ -104,6 +108,24 @@ namespace LyricParticleLive
         [NonSerialized] LyricPerformance defaultFusionPerformance;
         Vector2 mainScroll, answerScroll, listScroll, promptScroll;
 
+        // Preview rigs and their scratch copies never touch the original LyricSong or Scene.
+        readonly LyricPerformanceSession visualSession = new LyricPerformanceSession();
+        readonly LyricPerformanceClock visualClock = new LyricPerformanceClock();
+        readonly List<LyricSong> visualClones = new List<LyricSong>();
+        LyricPerformance visualPerformance;
+        PreviewRenderUtility visualRenderer;
+        bool visualPrepared, visualProposed, visualOwnsAudio;
+        string visualError;
+        float visualZoom = 1f;
+        // Reuse the same two PPS paths as the original LyricPreviewWindow.
+        readonly LyricProfilePreview visualProfilePreview = new LyricProfilePreview();
+        readonly LyricPreviewBloom visualBloom = new LyricPreviewBloom();
+        [SerializeField] int visualPostMode = 2; // none / approximate bloom / existing Post-process Profile
+        [SerializeField] float visualBloomStrength = .8f, visualBloomThreshold = .65f, visualBloomRadius = 2f;
+        [SerializeField] bool visualCustomProfileEnabled;
+        [SerializeField] UnityEngine.Object visualCustomProfile;
+        string visualProfileIssue;
+
         [MenuItem("Meno Tools/Lyric Particle Live/AI Director（統合制作）", false, 100)]
         public static void Open()
         {
@@ -112,12 +134,29 @@ namespace LyricParticleLive
             w.Show();
         }
 
-        void OnEnable() { minSize = new Vector2(600, 600); Undo.undoRedoPerformed += OnChanged; RestoreDraft(); LoadExistingSettings(); }
-        void OnDisable() { SaveDraft(); Undo.undoRedoPerformed -= OnChanged; ResetDefaultFusion(); }
+        void OnEnable()
+        {
+            minSize = new Vector2(600, 600);
+            Undo.undoRedoPerformed += OnChanged;
+            EditorApplication.update += VisualTick;
+            RestoreDraft(); LoadExistingSettings();
+        }
+        void OnDisable()
+        {
+            SaveDraft();
+            Undo.undoRedoPerformed -= OnChanged;
+            EditorApplication.update -= VisualTick;
+            ReleaseVisual();
+            visualProfilePreview.Dispose();
+            visualBloom.Dispose();
+            if (visualRenderer != null) visualRenderer.Cleanup();
+            visualRenderer = null;
+            ResetDefaultFusion();
+        }
         void OnLostFocus() { SaveDraft(); }
         void OnFocus() { CheckStale(); }
-        void OnProjectChange() { CheckStale(); Repaint(); }
-        void OnChanged() { CheckStale(); Repaint(); }
+        void OnProjectChange() { Invalidate(); Repaint(); }
+        void OnChanged() { Invalidate(); Repaint(); }
 
         void SaveDraft()
         {
@@ -136,7 +175,12 @@ namespace LyricParticleLive
                 useMood = useMood, excluded = excluded == null ? new List<int>() : new List<int>(excluded),
                 outputFolder = outputFolder, prefabName = prefabName,
                 foldTargets = foldTargets, foldAdvancedTargets = foldAdvancedTargets,
-                foldPrompt = foldPrompt, foldAnswer = foldAnswer, foldOutput = foldOutput
+                foldPrompt = foldPrompt, foldAnswer = foldAnswer, foldOutput = foldOutput,
+                visualPostMode = visualPostMode, bloomStrength = visualBloomStrength,
+                bloomThreshold = visualBloomThreshold, bloomRadius = visualBloomRadius,
+                useCustomPreviewProfile = visualCustomProfileEnabled,
+                customPreviewProfileGuid = GuidOf(visualCustomProfile),
+                customPreviewProfilePath = visualCustomProfile ? AssetDatabase.GetAssetPath(visualCustomProfile) : ""
             };
             string raw = JsonUtility.ToJson(draft), key = ProjectDraftKey();
             SessionState.SetString(key, raw);
@@ -186,12 +230,22 @@ namespace LyricParticleLive
             useMood = draft.useMood; excluded = draft.excluded ?? new List<int>();
             outputFolder = string.IsNullOrEmpty(draft.outputFolder) ? "Assets" : draft.outputFolder;
             prefabName = draft.prefabName ?? "";
-            if (draft.version >= DraftVersion)
+            if (draft.version >= 2)
             {
-                activeStep = Math.Max(0, Math.Min(draft.activeStep, Steps.Length - 1));
+                // Version 2 used step 4 for export; in version 3 preview takes step 4.
+                activeStep = draft.version < 3 && draft.activeStep == 4 ? 5 : Math.Max(0, Math.Min(draft.activeStep, Steps.Length - 1));
                 tab = Math.Max(0, Math.Min(draft.previewTab, Tabs.Length - 1));
                 foldTargets = draft.foldTargets; foldAdvancedTargets = draft.foldAdvancedTargets;
                 foldPrompt = draft.foldPrompt; foldAnswer = draft.foldAnswer; foldOutput = draft.foldOutput;
+            }
+            if (draft.version >= 4)
+            {
+                visualPostMode = Math.Max(0, Math.Min(2, draft.visualPostMode));
+                visualBloomStrength = Mathf.Clamp(draft.bloomStrength, 0f, 3f);
+                visualBloomThreshold = Mathf.Clamp(draft.bloomThreshold, 0f, .99f);
+                visualBloomRadius = Mathf.Clamp(draft.bloomRadius, .5f, 6f);
+                visualCustomProfileEnabled = draft.useCustomPreviewProfile;
+                visualCustomProfile = DraftAsset<UnityEngine.Object>(draft.customPreviewProfileGuid, draft.customPreviewProfilePath);
             }
             // Validation, diff, preview and export preflight MUST be rerun after reopening.
             Invalidate();
@@ -207,11 +261,19 @@ namespace LyricParticleLive
             excluded.Clear();
             outputFolder = "Assets"; prefabName = "";
             tab = 0;
+            // Each performance has its own saved preview preferences, do not carry a different song's PPS profile.
+            visualPostMode = 2; visualBloomStrength = .8f; visualBloomThreshold = .65f; visualBloomRadius = 2f;
+            visualCustomProfileEnabled = false; visualCustomProfile = null;
+            visualProfilePreview.Dispose(); visualBloom.Dispose();
             Invalidate();
         }
 
         void Say(string message, MessageType type) { status = message; statusType = type; }
-        void Invalidate() { parsed = null; plan = null; preview = null; checkedKey = null; stale = false; exportCheck = null; }
+        void Invalidate()
+        {
+            ReleaseVisual();
+            parsed = null; plan = null; preview = null; checkedKey = null; stale = false; exportCheck = null;
+        }
 
         // A fresh song can be planned and exported with the normal particle presets without first creating an asset.
         // The temporary settings are only saved when an AI particle change is actually applied.
@@ -274,6 +336,7 @@ namespace LyricParticleLive
         {
             if (plan == null || !performance) { stale = false; return; }
             stale = LyricStateDigest.Of(Targets(), plan.InputKey) != plan.Digest;
+            if (stale && visualProposed && visualPrepared) ReleaseVisual();
         }
 
         // ---------- GUI ----------
@@ -285,7 +348,8 @@ namespace LyricParticleLive
             if (activeStep == 0 || activeStep == 1) { DrawTargets(); GUILayout.Space(7); }
             if (activeStep == 0 || activeStep == 2) { DrawPrompt(); GUILayout.Space(7); }
             if (activeStep == 0 || activeStep == 3) { DrawAnswer(); DrawResult(); GUILayout.Space(7); }
-            if (activeStep == 0 || activeStep == 4) DrawOutput();
+            if (activeStep == 0 || activeStep == 4) { DrawVisualPreview(); GUILayout.Space(7); }
+            if (activeStep == 0 || activeStep == 5) DrawOutput();
             if (!string.IsNullOrEmpty(status)) EditorGUILayout.HelpBox(status, statusType);
             EditorGUILayout.EndScrollView();
             // Also save while typing, so unexpected editor shutdowns lose less work.
@@ -444,6 +508,266 @@ namespace LyricParticleLive
             if (plan.Errors.Count > 0) Say("歌詞・トラック・値の検証でエラーがあります。何も適用されません。", MessageType.Error);
             else if (plan.Changes.Count == 0) Say("現在の設定との差はありません。", MessageType.Info);
             else Say("検証に成功しました。「演出の流れ」と「差分」を確認して適用してください。", MessageType.Info);
+        }
+
+        // ---------- read-only motion preview ----------
+        void VisualTick()
+        {
+            if (!visualClock.IsPlaying) return;
+            if (!visualClock.Tick(EditorApplication.timeSinceStartup)) StopVisualAudio();
+            Repaint();
+        }
+
+        void StopVisualAudio()
+        {
+            if (visualOwnsAudio) AudioPreview.Stop();
+            visualOwnsAudio = false;
+        }
+
+        void ReleaseVisual()
+        {
+            visualClock.Stop();
+            StopVisualAudio();
+            visualSession.Dispose();
+            foreach (var song in visualClones) if (song) DestroyImmediate(song);
+            visualClones.Clear();
+            if (visualPerformance) DestroyImmediate(visualPerformance);
+            visualPerformance = null;
+            visualPrepared = false;
+            visualProposed = false;
+            visualError = null;
+            visualProfileIssue = null;
+        }
+
+        void StartVisualAudio()
+        {
+            StopVisualAudio();
+            if (!visualPerformance) return;
+            var track = visualPerformance.tracks
+                .Where(t => t != null && t.Visible && t.song.music)
+                .OrderBy(t => t.role == LyricTrackRole.Original ? 0 : 1).FirstOrDefault();
+            if (track == null) return;
+            AudioPreview.Play(track.song.music, Mathf.Max(0, track.SongTime(visualClock.Time)));
+            visualOwnsAudio = true;
+        }
+
+        void RebuildVisual(bool proposed)
+        {
+            ReleaseVisual();
+            if (!performance) { visualError = "LyricPerformanceを選択してください。"; return; }
+            if (proposed)
+            {
+                CheckStale();
+                if (plan == null || plan.Show == null || plan.Errors.Count > 0 || stale || checkedKey != InputKey())
+                {
+                    visualError = "先にAI回答JSONを検証してください。変更後は再検証が必要です。";
+                    return;
+                }
+            }
+            try
+            {
+                visualPerformance = CreateInstance<LyricPerformance>();
+                visualPerformance.hideFlags = HideFlags.HideAndDontSave;
+                for (int i = 0; i < performance.tracks.Count; i++)
+                {
+                    var t = performance.tracks[i];
+                    if (t == null || !t.enabled || !t.song || excluded.Contains(i)) continue;
+                    var song = UnityEngine.Object.Instantiate(t.song);
+                    song.hideFlags = HideFlags.HideAndDontSave;
+                    visualClones.Add(song);
+                    if (proposed)
+                    {
+                        DirectionDoc direction;
+                        if (plan.Show.MergedDirections.TryGetValue(t.song, out direction))
+                        {
+                            var applied = LyricDirectionPlanner.ApplyChecked(song, direction, null);
+                            if (applied.Errors.Count > 0)
+                                throw new InvalidOperationException(string.Join(" / ", applied.Errors.ToArray()));
+                        }
+                    }
+                    visualPerformance.tracks.Add(new LyricTrack
+                    {
+                        song = song, name = t.name, language = t.language, role = t.role,
+                        enabled = t.enabled, previewVisible = t.previewVisible,
+                        timeOffset = t.timeOffset, positionOffset = t.positionOffset, scale = t.scale
+                    });
+                }
+                if (visualPerformance.tracks.Count == 0)
+                    throw new InvalidOperationException("表示対象トラックがありません。");
+                visualSession.Rebuild(visualPerformance);
+                if (visualSession.Errors.Count > 0)
+                    throw new InvalidOperationException(string.Join(" / ", visualSession.Errors.ToArray()));
+                if (!visualSession.HasRigs)
+                    throw new InvalidOperationException("歌詞のプレビューを作成できませんでした。");
+                visualClock.Duration = visualPerformance.Duration;
+                visualPrepared = true;
+                visualProposed = proposed;
+            }
+            catch (Exception ex)
+            {
+                string error = ex.GetBaseException().Message;
+                ReleaseVisual();
+                visualError = error;
+            }
+        }
+
+        void DrawVisualPreview()
+        {
+            EditorGUILayout.BeginVertical(EditorStyles.helpBox);
+            GUILayout.Label("4. 動きのプレビュー", EditorStyles.boldLabel);
+            EditorGUILayout.HelpBox("歌詞の時間・文字モーションを確認する簡易プレビューです。ポストプロセスは元の歌詞プレビューと同じ方式で表示しますが、GPU文字のHDR色・Typography・InkMesh・Particle Fusion・Spatial FXの最終出力は再現しません。", MessageType.Info);
+            EditorGUILayout.BeginHorizontal();
+            using (new EditorGUI.DisabledScope(!performance))
+                if (GUILayout.Button("現在の演出を表示", GUILayout.Height(26))) RebuildVisual(false);
+            bool canPreviewPlan = performance && plan != null && plan.Show != null && plan.Errors.Count == 0
+                && !stale && checkedKey == InputKey();
+            using (new EditorGUI.DisabledScope(!canPreviewPlan))
+                if (GUILayout.Button("AI案を仮表示（文字モーションのみ）", GUILayout.Height(26))) RebuildVisual(true);
+            EditorGUILayout.EndHorizontal();
+            DrawVisualPostEffects();
+            if (!string.IsNullOrEmpty(visualError))
+                EditorGUILayout.HelpBox(visualError, MessageType.Warning);
+            // A changed JSON/mood selection invalidates the temporary AI proposal immediately.
+            if (visualPrepared && visualProposed && (stale || checkedKey != InputKey()))
+                ReleaseVisual();
+            if (!visualPrepared)
+            {
+                EditorGUILayout.HelpBox("表示したいモードを選んでください。AI案はJSON検証後、元の歌詞を変更せず一時コピーで表示します。", MessageType.Info);
+                EditorGUILayout.EndVertical();
+                return;
+            }
+            EditorGUILayout.LabelField(visualProposed ? "表示中: AI案の文字モーション（仮）" : "表示中: 現在の文字モーション", EditorStyles.miniBoldLabel);
+            EditorGUILayout.BeginHorizontal();
+            if (GUILayout.Button(visualClock.IsPlaying ? "一時停止" : "再生", GUILayout.Width(75)))
+            {
+                if (visualClock.IsPlaying) { visualClock.Pause(); StopVisualAudio(); }
+                else { visualClock.Play(EditorApplication.timeSinceStartup); StartVisualAudio(); }
+            }
+            if (GUILayout.Button("停止", GUILayout.Width(55)))
+            {
+                visualClock.Stop();
+                StopVisualAudio();
+            }
+            if (GUILayout.Button("更新", GUILayout.Width(55))) RebuildVisual(visualProposed);
+            float duration = Mathf.Max(.1f, visualClock.Duration);
+            float seek = EditorGUILayout.Slider(visualClock.Time, 0f, duration);
+            if (Mathf.Abs(seek - visualClock.Time) > 1e-4f)
+            {
+                visualClock.Seek(seek, EditorApplication.timeSinceStartup);
+                if (visualClock.IsPlaying) StartVisualAudio();
+            }
+            EditorGUILayout.EndHorizontal();
+            visualZoom = EditorGUILayout.Slider("ズーム", visualZoom, LyricPreviewZoom.Min, LyricPreviewZoom.Max);
+            Rect rect = GUILayoutUtility.GetRect(100f, 260f, GUILayout.ExpandWidth(true), GUILayout.Height(260f));
+            if (Event.current.type == EventType.Repaint) RenderVisual(rect);
+            EditorGUILayout.EndVertical();
+        }
+
+
+        // A performance can have multiple Songs and therefore multiple previewProfiles.
+        // Prefer the Original track's Profile, as it is usually the main song; never modify
+        // any LyricSong's previewProfile when the operator chooses a different one here.
+        UnityEngine.Object VisualDefaultProfile(out string sourceName, out bool conflicting)
+        {
+            sourceName = null;
+            conflicting = false;
+            if (!performance) return null;
+            var profiles = performance.tracks
+                .Where((t, i) => t != null && t.enabled && t.previewVisible && t.song &&
+                    !excluded.Contains(i) && t.song.previewProfile)
+                .OrderBy(t => t.role == LyricTrackRole.Original ? 0 : 1).ToList();
+            if (profiles.Count == 0) return null;
+            var preferred = profiles[0];
+            sourceName = string.IsNullOrEmpty(preferred.name) ? preferred.song.name : preferred.name;
+            conflicting = profiles.Any(t => t.song.previewProfile != preferred.song.previewProfile);
+            return preferred.song.previewProfile;
+        }
+
+        UnityEngine.Object VisualEffectiveProfile()
+        {
+            if (visualCustomProfileEnabled) return visualCustomProfile;
+            string ignored;
+            bool unused;
+            return VisualDefaultProfile(out ignored, out unused);
+        }
+
+        void DrawVisualPostEffects()
+        {
+            int nextMode = EditorGUILayout.Popup("ポストプロセス", visualPostMode,
+                new[] { "なし", "簡易ブルーム", "既存プロファイル" });
+            if (nextMode != visualPostMode)
+            {
+                visualPostMode = nextMode;
+                visualProfilePreview.Dispose();
+                if (visualPostMode != 1) visualBloom.Dispose();
+                visualProfileIssue = null;
+                Repaint();
+            }
+            if (visualPostMode == 1)
+            {
+                visualBloomStrength = EditorGUILayout.Slider("光の強さ", visualBloomStrength, 0f, 3f);
+                visualBloomThreshold = EditorGUILayout.Slider("光る明るさの境界", visualBloomThreshold, 0f, .99f);
+                visualBloomRadius = EditorGUILayout.Slider("光の広がり", visualBloomRadius, .5f, 6f);
+                EditorGUILayout.LabelField("元の歌詞プレビューと同じ簡易Bloomです。VRChatワールドのBloomとは異なります。", EditorStyles.wordWrappedMiniLabel);
+            }
+            else if (visualPostMode == 2)
+            {
+                string sourceName;
+                bool conflicting;
+                var defaultProfile = VisualDefaultProfile(out sourceName, out conflicting);
+                if (conflicting)
+                    EditorGUILayout.HelpBox("対象トラックのPost-process Profileが異なります。既定では「" +
+                        sourceName + "」のProfileを使用します。", MessageType.Warning);
+                else if (defaultProfile)
+                    EditorGUILayout.LabelField("自動選択: 「" + sourceName + "」のProfile", EditorStyles.wordWrappedMiniLabel);
+
+                visualCustomProfileEnabled = EditorGUILayout.ToggleLeft("別のProfileを指定（歌詞Assetは変更しない）", visualCustomProfileEnabled);
+                if (!LyricProfilePreview.Available)
+                    EditorGUILayout.HelpBox("既存プロファイル表示にはUnity公式Post Processing（com.unity.postprocessing）が必要です。未導入の場合はPackage Managerで確認してください。", MessageType.Warning);
+                else if (visualCustomProfileEnabled)
+                    visualCustomProfile = EditorGUILayout.ObjectField("Profile", visualCustomProfile, LyricProfilePreview.ProfileType, false);
+                if (visualCustomProfileEnabled && !visualCustomProfile)
+                    EditorGUILayout.HelpBox("Profileを指定してください。指定するまではポストエフェクトなしで表示します。", MessageType.Info);
+                else if (!visualCustomProfileEnabled && !defaultProfile)
+                    EditorGUILayout.HelpBox("対象トラックのLyricSongにpreviewProfileがありません。歌詞プレビュー側で設定するか、別のProfileを指定してください。", MessageType.Info);
+                if (!string.IsNullOrEmpty(visualProfileIssue))
+                    EditorGUILayout.HelpBox(visualProfileIssue, MessageType.Warning);
+            }
+        }
+
+        void RenderVisual(Rect rect)
+        {
+            bool opened = false;
+            try
+            {
+                if (visualRenderer == null) visualRenderer = new PreviewRenderUtility();
+                visualRenderer.camera.allowHDR = true;
+                // The official Profile is applied directly to the preview Camera before rendering.
+                // Modes None and Simple Bloom actively detach any previously configured Profile.
+                visualProfilePreview.TryConfigure(visualRenderer, visualPostMode == 2 ? VisualEffectiveProfile() : null, out visualProfileIssue);
+                visualRenderer.BeginPreview(rect, EditorStyles.helpBox); opened = true;
+                Bounds bounds;
+                if (!visualSession.TryGetBounds(out bounds)) bounds = new Bounds(Vector3.zero, new Vector3(1f, 1f, 1f));
+                float aspect = Mathf.Max(.25f, rect.width / Mathf.Max(1f, rect.height));
+                var cam = visualRenderer.camera;
+                cam.clearFlags = CameraClearFlags.SolidColor;
+                cam.backgroundColor = new Color(.025f, .035f, .06f);
+                cam.orthographic = true;
+                cam.transform.rotation = Quaternion.Euler(Vector3.zero);
+                cam.orthographicSize = Mathf.Max(.05f, bounds.extents.magnitude / Mathf.Min(1f, aspect)) * visualZoom;
+                cam.transform.position = bounds.center + new Vector3(0f, 0f, -20f);
+                cam.nearClipPlane = .01f;
+                cam.farClipPlane = 100f;
+                visualSession.Draw(visualRenderer, visualClock.Time);
+                visualRenderer.Render(true);
+                var frame = visualRenderer.EndPreview(); opened = false;
+                // Simple Bloom is a post-pass over the rendered frame, exactly as in LyricPreviewWindow.
+                GUI.DrawTexture(rect, visualPostMode == 1
+                    ? visualBloom.Apply(frame, visualBloomStrength, visualBloomThreshold, visualBloomRadius)
+                    : frame, ScaleMode.StretchToFill, false);
+            }
+            catch (Exception ex) { visualError = ex.GetBaseException().Message; }
+            finally { if (opened) visualRenderer.EndPreview(); }
         }
 
         // ---------- result ----------

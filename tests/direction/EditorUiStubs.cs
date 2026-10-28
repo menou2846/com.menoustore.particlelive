@@ -16,10 +16,41 @@ namespace UnityEngine
         public static T FromJson<T>(string json) { return default(T); }
     }
     public enum EventType { Layout, Repaint }
+    public enum CameraClearFlags { SolidColor }
+    public enum ScaleMode { StretchToFill }
+    public struct Rect
+    {
+        public float width, height;
+        public Rect(float x, float y, float w, float h) { width = w; height = h; }
+    }
+    public struct Bounds
+    {
+        public Vector3 center, size;
+        public Bounds(Vector3 c, Vector3 s) { center = c; size = s; }
+        public Vector3 extents { get { return size * .5f; } }
+    }
+    public class Texture : Object { }
+    public class Camera : Object
+    {
+        public CameraClearFlags clearFlags;
+        public Color backgroundColor;
+        public bool orthographic, allowHDR;
+        public Transform transform = new Transform();
+        public float orthographicSize, nearClipPlane, farClipPlane;
+    }
     public sealed class Event { public EventType type; public static Event current = new Event(); }
-    public static class GUI { public static bool changed; public static void FocusControl(string name) { } }
+    public static class GUI
+    {
+        public static bool changed;
+        public static void FocusControl(string name) { }
+        public static void DrawTexture(Rect rect, Texture texture, ScaleMode scale, bool alphaBlend) { }
+    }
     public static class Debug { public static void LogException(Exception e) { } }
     public static class Resources { public static T[] FindObjectsOfTypeAll<T>() where T : Object { return new T[0]; } }
+    public static class GUILayoutUtility
+    {
+        public static Rect GetRect(float minWidth, float minHeight, params GUILayoutOption[] options) { return new Rect(0, 0, minWidth, minHeight); }
+    }
     public static class GUILayout
     {
         public static GUILayoutOption Height(float h) { return null; }
@@ -39,6 +70,19 @@ namespace UnityEditor
 {
     public enum MessageType { None, Info, Warning, Error }
     [AttributeUsage(AttributeTargets.Method)] public sealed class MenuItem : Attribute { public MenuItem(string path, bool validate, int priority) { } }
+    public static class EditorApplication
+    {
+        public static Action update;
+        public static double timeSinceStartup;
+    }
+    public sealed class PreviewRenderUtility
+    {
+        public UnityEngine.Camera camera = new UnityEngine.Camera();
+        public void BeginPreview(UnityEngine.Rect rect, UnityEngine.GUIStyle style) { }
+        public void Render(bool allowScriptableRenderPipeline = false) { }
+        public UnityEngine.Texture EndPreview() { return null; }
+        public void Cleanup() { }
+    }
     public class EditorWindow : UnityEngine.ScriptableObject
     {
         public Vector2 minSize;
@@ -61,6 +105,9 @@ namespace UnityEditor
         public static string TextField(string label, string text) { return text; }
         public static string TextArea(string text, params GUILayoutOption[] o) { return text; }
         public static float FloatField(string label, float v) { return v; }
+        public static float Slider(float v, float min, float max) { return v; }
+        public static float Slider(string label, float v, float min, float max) { return v; }
+        public static int Popup(string label, int value, string[] options) { return value; }
         public static void BeginHorizontal() { }
         public static void EndHorizontal() { }
         public static void BeginVertical(GUIStyle style) { }
@@ -144,6 +191,7 @@ namespace UnityEngine
     public class Transform : Component
     {
         public Vector3 localEulerAngles; public Vector3 localPosition;
+        public Vector3 position; public Quaternion rotation;
         public void SetParent(Transform parent, bool worldPositionStays) { }
         public Transform Find(string n) { return null; }
     }
@@ -166,8 +214,6 @@ namespace UnityEngine
     public sealed class Keyframe { public float time, value; }
     public sealed class AnimationCurve { public Keyframe[] keys; }
     public sealed class AnimationClip : Object { public float length; }
-    public static class JsonUtility { public static string ToJson(object o) { return ""; } public static T FromJson<T>(string s) { return default(T); } }
-    public static class Application { public static string dataPath = "/p/Assets"; }
 }
 
 namespace UnityEditor
@@ -190,7 +236,6 @@ namespace UnityEditor
         public static UnityEngine.GameObject SaveAsPrefabAsset(UnityEngine.GameObject root, string path, out bool success) { success = true; return root; }
         public static void UnloadPrefabContents(UnityEngine.GameObject root) { }
     }
-    public static class SessionState { public static void SetString(string k, string v) { } public static string GetString(string k, string d) { return d; } }
     public static class Selection { public static UnityEngine.Object activeObject; }
 }
 namespace UnityEditor.Animations
@@ -206,6 +251,37 @@ namespace LyricParticleLive
         public LyricSong Song { get { return null; } }
         public object Rig { get { return null; } }
         public void RefreshPreview() { }
+    }
+
+    // Minimal compile-only signatures: real PPS / shader rendering requires Unity.
+    public sealed class LyricProfilePreview : IDisposable
+    {
+        public static bool Available { get { return false; } }
+        public static Type ProfileType { get { return typeof(UnityEngine.Object); } }
+        public bool TryConfigure(UnityEditor.PreviewRenderUtility preview, UnityEngine.Object profile, out string issue)
+        { issue = null; return true; }
+        public void Dispose() { }
+    }
+    public sealed class LyricPreviewBloom : IDisposable
+    {
+        public UnityEngine.Texture Apply(UnityEngine.Texture frame, float strength, float threshold, float radius) { return frame; }
+        public void Dispose() { }
+    }
+
+    // The real editor's preview session and audio are outside the Mono compile-only source set.
+    public sealed class LyricPerformanceSession : IDisposable
+    {
+        public readonly List<string> Errors = new List<string>();
+        public bool HasRigs { get { return true; } }
+        public void Rebuild(LyricPerformance p) { }
+        public bool TryGetBounds(out UnityEngine.Bounds b) { b = new UnityEngine.Bounds(UnityEngine.Vector3.zero, new UnityEngine.Vector3(1, 1, 1)); return true; }
+        public void Draw(UnityEditor.PreviewRenderUtility renderer, float time) { }
+        public void Dispose() { }
+    }
+    public static class AudioPreview
+    {
+        public static void Play(UnityEngine.AudioClip a, float time) { }
+        public static void Stop() { }
     }
 
     // Existing exporters: their real files need the full Unity API; only the surface LyricShowExporter calls is declared here.
