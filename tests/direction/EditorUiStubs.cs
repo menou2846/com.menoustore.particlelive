@@ -34,7 +34,7 @@ namespace UnityEngine
     {
         public CameraClearFlags clearFlags;
         public Color backgroundColor;
-        public bool orthographic;
+        public bool orthographic, allowHDR;
         public Transform transform = new Transform();
         public float orthographicSize, nearClipPlane, farClipPlane;
     }
@@ -107,6 +107,7 @@ namespace UnityEditor
         public static float FloatField(string label, float v) { return v; }
         public static float Slider(float v, float min, float max) { return v; }
         public static float Slider(string label, float v, float min, float max) { return v; }
+        public static int Popup(string label, int value, string[] options) { return value; }
         public static void BeginHorizontal() { }
         public static void EndHorizontal() { }
         public static void BeginVertical(GUIStyle style) { }
@@ -250,6 +251,21 @@ namespace LyricParticleLive
         public LyricSong Song { get { return null; } }
         public object Rig { get { return null; } }
         public void RefreshPreview() { }
+    }
+
+    // Minimal compile-only signatures: real PPS / shader rendering requires Unity.
+    public sealed class LyricProfilePreview : IDisposable
+    {
+        public static bool Available { get { return false; } }
+        public static Type ProfileType { get { return typeof(UnityEngine.Object); } }
+        public bool TryConfigure(UnityEditor.PreviewRenderUtility preview, UnityEngine.Object profile, out string issue)
+        { issue = null; return true; }
+        public void Dispose() { }
+    }
+    public sealed class LyricPreviewBloom : IDisposable
+    {
+        public UnityEngine.Texture Apply(UnityEngine.Texture frame, float strength, float threshold, float radius) { return frame; }
+        public void Dispose() { }
     }
 
     // The real editor's preview session and audio are outside the Mono compile-only source set.
