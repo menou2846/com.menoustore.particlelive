@@ -31,6 +31,20 @@ namespace LyricParticleLive
             }
         }
 
+        // Keep a separate draft for each saved Performance: changing songs must not erase an earlier AI answer.
+        static string PerformanceDraftKey(LyricPerformance selected)
+        {
+            string guid = GuidOf(selected);
+            return string.IsNullOrEmpty(guid) ? "" : ProjectDraftKey() + ".performance." + guid;
+        }
+
+        static string ReadDraft(string key)
+        {
+            if (string.IsNullOrEmpty(key)) return "";
+            string value = SessionState.GetString(key, "");
+            return string.IsNullOrEmpty(value) ? EditorPrefs.GetString(key, "") : value;
+        }
+
         static string GuidOf(UnityEngine.Object asset)
         {
             string path = asset ? AssetDatabase.GetAssetPath(asset) : "";
@@ -127,23 +141,40 @@ namespace LyricParticleLive
             string raw = JsonUtility.ToJson(draft), key = ProjectDraftKey();
             SessionState.SetString(key, raw);
             EditorPrefs.SetString(key, raw);
+            string performanceKey = PerformanceDraftKey(performance);
+            if (!string.IsNullOrEmpty(performanceKey))
+            {
+                SessionState.SetString(performanceKey, raw);
+                EditorPrefs.SetString(performanceKey, raw);
+            }
         }
 
         void RestoreDraft()
         {
-            string key = ProjectDraftKey();
-            string raw = SessionState.GetString(key, "");
-            if (string.IsNullOrEmpty(raw)) raw = EditorPrefs.GetString(key, "");
-            // The original version only stored a same-session draft; migrate it if available.
-            if (string.IsNullOrEmpty(raw)) raw = SessionState.GetString(SessionKey, "");
-            if (string.IsNullOrEmpty(raw)) return;
+            // Assembly reload can preserve the serialized Performance even when the most recent
+            // project-wide draft points to another song. Prefer this Performance's own draft.
+            if (performance && RestoreDraftFrom(ReadDraft(PerformanceDraftKey(performance)), performance)) return;
+            if (RestoreDraftFrom(ReadDraft(ProjectDraftKey()), performance)) return;
+            // Original same-session draft from older releases, only if no project draft was usable.
+            if (!performance) RestoreDraftFrom(SessionState.GetString(SessionKey, ""), null);
+        }
+
+        bool RestoreDraftFrom(string raw, LyricPerformance expected)
+        {
+            if (string.IsNullOrEmpty(raw)) return false;
             ProductionDraft draft;
             try { draft = JsonUtility.FromJson<ProductionDraft>(raw); }
-            catch (Exception) { return; }
-            if (draft == null) return;
+            catch (Exception) { return false; }
+            if (draft == null) return false;
             LyricPerformance saved = DraftAsset<LyricPerformance>(draft.performanceGuid, draft.performancePath);
-            if (!saved || (performance && performance != saved)) return; // Never paste another song's JSON.
-            if (!performance) performance = saved;
+            // A missing/deleted reference must never attach a different song's answer.
+            if (expected)
+            {
+                if (saved != expected) return false;
+            }
+            else if (!saved && (!string.IsNullOrEmpty(draft.performanceGuid) || !string.IsNullOrEmpty(draft.performancePath)))
+                return false;
+            performance = expected ? expected : saved;
             if (!typography) typography = DraftAsset<LyricTypographySettings>(draft.typographyGuid, draft.typographyPath);
             if (!visual) visual = DraftAsset<LyricVisualSettings>(draft.visualGuid, draft.visualPath);
             if (!fusion) fusion = DraftAsset<LyricParticleFusionSettings>(draft.fusionGuid, draft.fusionPath);
@@ -165,6 +196,18 @@ namespace LyricParticleLive
             // Validation, diff, preview and export preflight MUST be rerun after reopening.
             Invalidate();
             Say("制作下書きを復元しました。JSONは再検証してから適用してください。", MessageType.Info);
+            return true;
+        }
+
+        void ResetProductionInputs()
+        {
+            title = artist = genre = impression = wishes = avoid = "";
+            bpm = 0f; audioAttached = false; useMood = true;
+            json = ""; prompt = null; promptResult = null;
+            excluded.Clear();
+            outputFolder = "Assets"; prefabName = "";
+            tab = 0;
+            Invalidate();
         }
 
         void Say(string message, MessageType type) { status = message; statusType = type; }
@@ -255,6 +298,10 @@ namespace LyricParticleLive
             var heading = new GUIStyle(EditorStyles.boldLabel) { fontSize = 16 };
             EditorGUILayout.LabelField("AI Director  /  統合演出制作", heading, GUILayout.Height(24));
             EditorGUILayout.LabelField("歌詞・粒子・書体の演出指示  →  AI回答  →  差分確認  →  Prefab出力", EditorStyles.wordWrappedMiniLabel);
+            if (performance)
+                EditorGUILayout.LabelField("制作中: " + performance.name + "  /  対象 " + Selected().Count + " / " + performance.tracks.Count + " トラック", EditorStyles.wordWrappedMiniLabel);
+            else
+                EditorGUILayout.LabelField("制作するLyricPerformanceを選択してください", EditorStyles.wordWrappedMiniLabel);
             EditorGUILayout.BeginHorizontal();
             GUILayout.Label("下書き自動保存：このPC・このUnityプロジェクト", EditorStyles.miniLabel);
             GUILayout.FlexibleSpace();
@@ -275,13 +322,14 @@ namespace LyricParticleLive
             var chosen = (LyricPerformance)EditorGUILayout.ObjectField("LyricPerformance（曲・トラック）", performance, typeof(LyricPerformance), false);
             if (EditorGUI.EndChangeCheck() && chosen != performance)
             {
+                SaveDraft(); // Save the OLD song before changing the reference or clearing its JSON.
                 ResetDefaultFusion();
                 performance = chosen;
-                // Do not silently carry another song's settings or its AI answer into this one.
                 typography = null; visual = null; fusion = null; spatial = null;
+                ResetProductionInputs();
+                if (performance) RestoreDraftFrom(ReadDraft(PerformanceDraftKey(performance)), performance);
                 LoadExistingSettings();
-                excluded.Clear(); json = ""; prompt = null; promptResult = null;
-                Invalidate();
+                SaveDraft();
             }
 
             EditorGUILayout.LabelField("新曲はLyricPerformanceだけで開始できます。詳細設定は必要な場合のみ開いてください。", EditorStyles.wordWrappedMiniLabel);
