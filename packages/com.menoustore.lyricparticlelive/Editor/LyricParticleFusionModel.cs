@@ -148,6 +148,9 @@ namespace LyricParticleLive
         public float inkRadius = .1f;          // m; Gather: particles start this far out along the tile direction and fly in to the ink point
         // Particle Color Follow V1 (appended: older assets load as Fixed). FollowLyric = the colour of the glyph each event belongs to; `color` is then unused.
         public LyricParticleColorMode colorMode = LyricParticleColorMode.Fixed;
+        // Ink Entrance / Exit V1 (appended: older assets load as off). On = a Particle System holds ONE glyph only, so its bursts emit from that glyph's ink alone,
+        // at the price of more systems. Off = glyphs share a Mesh per window (D3B-4B: a burst may emit from a neighbour's ink).
+        public bool inkPerGlyph;
 
         public LyricParticleLayer Copy()
         {

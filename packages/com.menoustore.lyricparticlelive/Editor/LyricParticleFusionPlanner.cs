@@ -394,6 +394,8 @@ namespace LyricParticleLive
             if (current.Count > 0) Split(emitter, current, tail, s, duration, plan);
         }
 
+        static string GlyphKeyOf(LyricGpuEvent e) { return e.planTrack + "|" + e.line + "|" + e.character; }   // same key as LyricInkSampler.GlyphKey of the glyph
+
         static void Split(LyricFusionEmitter emitter, List<LyricGpuEvent> cluster, float tail, LyricParticleFusionSettings s, float duration, LyricFusionPlan plan)
         {
             // Chunks of at most 8 events (Unity's burst limit) in time order; with layer.maxSpan > 0 a chunk is also closed before an event that would
@@ -411,6 +413,7 @@ namespace LyricParticleLive
                     var nhi = new Vector3(Mathf.Max(hi.x, p.x), Mathf.Max(hi.y, p.y), Mathf.Max(hi.z, p.z));
                     if (maxSpan > 0 && (nhi.x - nlo.x > maxSpan || nhi.y - nlo.y > maxSpan || nhi.z - nlo.z > maxSpan)) break;
                     if (emitter.layer.shape == LyricParticleShape.InkMesh && cluster[i + n].time - cluster[i].time > emitter.layer.inkTimeTolerance + 1e-4f) break;   // one Mesh serves one moment
+                    if (emitter.layer.shape == LyricParticleShape.InkMesh && emitter.layer.inkPerGlyph && GlyphKeyOf(cluster[i + n]) != GlyphKeyOf(cluster[i])) break;   // one glyph per Mesh: its bursts emit from its own ink
                     lo = nlo; hi = nhi; n++;
                 }
                 var chunk = cluster.GetRange(i, n);
