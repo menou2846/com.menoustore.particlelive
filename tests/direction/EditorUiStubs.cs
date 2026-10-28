@@ -58,6 +58,8 @@ namespace UnityEngine
         public static GUILayoutOption MinHeight(float h) { return null; }
         public static GUILayoutOption MaxHeight(float h) { return null; }
         public static GUILayoutOption ExpandHeight(bool b) { return null; }
+        public static GUILayoutOption ExpandWidth(bool b) { return null; }
+        public static void Space(float pixels) { }
         public static bool Button(string text, params GUILayoutOption[] o) { return false; }
         public static void Label(string text, params GUILayoutOption[] o) { }
         public static void Label(string text, GUIStyle style, params GUILayoutOption[] o) { }
