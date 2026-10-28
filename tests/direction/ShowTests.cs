@@ -286,6 +286,25 @@ static class ShowTests
         T.Ok(pi.Fusion.layers.Any(l => l.name == "LiveGlow" && l.shape == LyricParticleShape.InkMesh) && pi.Warnings.Any(w => w.Contains("置き換え")) && pi.Changes.Any(c => c.Area == "particles" && c.Field.Contains("削除")), "show merge: inkDensity replaces the layers, with a warning and the removals in the diff");
         var untuned = LyricShowPlanner.Plan(rig4.Targets, Doc("{\"schema\":\"lyricparticlelive.show/1\",\"particles\":{\"inkDensity\":\"high10k\"}}")).Fusion.layers.First(l => l.name == "LiveArrive");
         T.Ok(untuned.count == 48 * LyricParticleHdrPresets.DensityCountScale[1] && untuned.inkRadius > 0, "show merge: without AI values the existing Ink preset (C15 Gather) values are used as they are");
+        // InkMesh per-glyph emission is now selectable in the strict show/1 layer whitelist, without changing its default.
+        string pureInk = "{\"schema\":\"lyricparticlelive.show/1\",\"particles\":{\"inkDensity\":\"standard5k\",\"layers\":[{\"layer\":\"LiveArrive\",\"inkPerGlyph\":true,\"colorMode\":\"followLyric\"},{\"layer\":\"LiveSparkle\",\"inkPerGlyph\":true},{\"layer\":\"LiveGlow\",\"inkPerGlyph\":true}]}}";
+        var pureDoc = LyricShowSchema.Parse(pureInk);
+        T.Ok(pureDoc.Ok, "show ink: per-glyph booleans parse in show/1 (" + string.Join(" | ", pureDoc.Errors.ToArray()) + ")");
+        var purePlan = LyricShowPlanner.Plan(rig4.Targets, pureDoc.Doc);
+        T.Ok(purePlan.Errors.Count == 0 && purePlan.Fusion != null
+            && purePlan.Fusion.layers.Where(l => l.shape == LyricParticleShape.InkMesh).Count() == 3
+            && purePlan.Fusion.layers.Where(l => l.shape == LyricParticleShape.InkMesh).All(l => l.inkPerGlyph)
+            && purePlan.Fusion.layers.First(l => l.name == "LiveArrive").colorMode == LyricParticleColorMode.FollowLyric
+            && purePlan.Changes.Any(c => c.Area == "particles" && c.Field == "inkPerGlyph"), "show ink: per-glyph and followLyric apply to the planned ink layers with a visible diff");
+        T.Ok(rig4.Fusion.layers.All(l => !l.inkPerGlyph), "show ink: planning leaves original settings unchanged");
+        var roundTrip = new ShowTargets { Performance = rig4.Perf, Typography = purePlan.Typography ?? rig4.Typo,
+            Visual = purePlan.Visual ?? rig4.Vis, Fusion = purePlan.Fusion, Spatial = rig4.Spatial };
+        T.Ok(LyricShowPlanner.Plan(roundTrip, pureDoc.Doc).Changes.Count == 0, "show ink: applying the same per-glyph plan is idempotent");
+        string wrongInkType = pureInk.Replace("\"inkPerGlyph\":true", "\"inkPerGlyph\":\"true\"");
+        T.Ok(!LyricShowSchema.Parse(wrongInkType).Ok, "show ink: inkPerGlyph refuses non-boolean values");
+        var notInk = LyricShowPlanner.Plan(rig4.Targets, Doc("{\"schema\":\"lyricparticlelive.show/1\",\"particles\":{\"layers\":[{\"layer\":\"" + rig4.Layer0 + "\",\"inkPerGlyph\":true}]}}"));
+        T.Ok(notInk.Errors.Count == 0 && notInk.Warnings.Any(w => w.Contains("inkPerGlyph") && w.Contains("InkMesh")), "show ink: non-InkMesh use warns instead of silently implying improved emission");
+        T.Ok(LyricShowPrompt.Build(rig4.Targets, null).Text.Contains("inkPerGlyph"), "show ink: AI Director prompt exposes per-glyph option");
         T.Ok(PlanFails(rig4, "{\"schema\":\"lyricparticlelive.show/1\",\"particles\":{\"layers\":[{\"layer\":\"LiveArrive\",\"count\":3}]}}", "レイヤー「LiveArrive」がありません"), "show merge: Ink layer names are only valid after inkDensity");
         var pl = LyricShowPlanner.Plan(rig4.Targets, Doc("{\"schema\":\"lyricparticlelive.show/1\",\"particles\":{\"ensureLooks\":[\"rebuildGlow\"],\"accents\":[{\"start\":1,\"end\":2,\"hdrBoost\":3},{\"start\":1,\"end\":2,\"hdrBoost\":4}]}}"));
         T.Ok(pl.Errors.Count == 0 && pl.Fusion.accents.Count == 1 && Near(pl.Fusion.accents[0].hdrBoost, 4), "show merge: the same accent range is one accent (the later value wins)");

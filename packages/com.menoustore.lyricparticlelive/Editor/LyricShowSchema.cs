@@ -150,7 +150,8 @@ namespace LyricParticleLive
             F("noiseStrength", 0, 2, "Noiseの強さ"), F("noiseFrequency", .01f, 10, "Noiseの周波数"), F("noiseScroll", 0, 5, "Noiseのスクロール"),
             I("noiseOctaves", 1, 3, "Noiseのオクターブ"), F("noiseFadeOut", 0, 1, "寿命の終盤でNoiseを0へ落とす割合"),
             I("inkPoints", 8, 1024, "文字のInk部分から作る発生点数（グリフ当たり）"), F("inkTimeTolerance", 0, 1, "1つのInk Meshを共有できるイベント時刻差（秒）"),
-            F("inkRadius", 0, 2, "Gatherの開始距離（m）")
+            F("inkRadius", 0, 2, "Gatherの開始距離（m）"),
+            B("inkPerGlyph", "InkMeshの発生点を文字単位で分離する。true=各Burstが対象文字のインクから発生（System数増加あり）、false=従来の混合窓")
         };
 
         // ---- Spatial FX ----
