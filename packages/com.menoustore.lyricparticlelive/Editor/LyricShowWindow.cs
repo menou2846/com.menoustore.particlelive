@@ -24,6 +24,7 @@ namespace LyricParticleLive
         [SerializeField] LyricSpatialFxSettings spatial;
         [SerializeField] List<int> excluded = new List<int>();             // track indexes the user unchecked
         [SerializeField] bool useMood = true, foldTargets = true, foldPrompt = true, foldAnswer = true;
+        [SerializeField] bool foldAdvancedTargets;  // production: only the performance is required
         [SerializeField] string title = "", artist = "", genre = "", impression = "", wishes = "", avoid = "";
         [SerializeField] float bpm;
         [SerializeField] bool audioAttached;
@@ -41,6 +42,8 @@ namespace LyricParticleLive
         [NonSerialized] ShowExportResult exportResult;
         [NonSerialized] ShowParseResult exportParsed;
         [NonSerialized] MessageType statusType = MessageType.Info;
+        [NonSerialized] LyricParticleFusionSettings defaultFusion;
+        [NonSerialized] LyricPerformance defaultFusionPerformance;
         Vector2 mainScroll, answerScroll, listScroll, promptScroll;
 
         [MenuItem("Meno Tools/Lyric Particle Live/AI Director/統合制作（show/1）", false, 150)]
@@ -52,13 +55,38 @@ namespace LyricParticleLive
         }
 
         void OnEnable() { minSize = new Vector2(600, 600); Undo.undoRedoPerformed += OnChanged; }
-        void OnDisable() { Undo.undoRedoPerformed -= OnChanged; }
+        void OnDisable() { Undo.undoRedoPerformed -= OnChanged; ResetDefaultFusion(); }
         void OnFocus() { CheckStale(); }
         void OnProjectChange() { CheckStale(); Repaint(); }
         void OnChanged() { CheckStale(); Repaint(); }
 
         void Say(string message, MessageType type) { status = message; statusType = type; }
-        void Invalidate() { parsed = null; plan = null; preview = null; checkedKey = null; stale = false; }
+        void Invalidate() { parsed = null; plan = null; preview = null; checkedKey = null; stale = false; exportCheck = null; }
+
+        // A fresh song can be planned and exported with the normal particle presets without first creating an asset.
+        // The temporary settings are only saved when an AI particle change is actually applied.
+        void ResetDefaultFusion()
+        {
+            if (defaultFusion && string.IsNullOrEmpty(AssetDatabase.GetAssetPath(defaultFusion))) DestroyImmediate(defaultFusion);
+            defaultFusion = null;
+            defaultFusionPerformance = null;
+        }
+
+        LyricParticleFusionSettings EffectiveFusion()
+        {
+            if (fusion) return fusion;
+            if (!performance) return null;
+            // Reopen an earlier production session without needing to locate its generated settings by hand.
+            var saved = AssetDatabase.LoadAssetAtPath<LyricParticleFusionSettings>(AssetFolderPath() + "/ParticleFusionSettings.asset");
+            if (saved) { fusion = saved; ResetDefaultFusion(); return fusion; }
+            if (!defaultFusion || defaultFusionPerformance != performance)
+            {
+                ResetDefaultFusion();
+                defaultFusion = LyricParticleFusionSettings.CreateDefault();
+                defaultFusionPerformance = performance;
+            }
+            return defaultFusion;
+        }
 
         // ---------- inputs ----------
         HashSet<int> Selected()
@@ -75,7 +103,7 @@ namespace LyricParticleLive
 
         ShowTargets Targets()
         {
-            return new ShowTargets { Performance = performance, Typography = typography, Visual = visual, Fusion = fusion, Spatial = spatial, SelectedTracks = Selected() };
+            return new ShowTargets { Performance = performance, Typography = typography, Visual = visual, Fusion = EffectiveFusion(), Spatial = spatial, SelectedTracks = Selected() };
         }
 
         string InputKey() { return json + "\u0001" + useMood; }
@@ -102,16 +130,32 @@ namespace LyricParticleLive
 
         void DrawTargets()
         {
-            foldTargets = EditorGUILayout.Foldout(foldTargets, "1. 対象（曲・トラック・設定アセット）", true);
+            foldTargets = EditorGUILayout.Foldout(foldTargets, "1. 曲・歌詞トラック", true);
             if (!foldTargets) return;
+
             EditorGUI.BeginChangeCheck();
-            performance = (LyricPerformance)EditorGUILayout.ObjectField("LyricPerformance（曲・トラック）", performance, typeof(LyricPerformance), false);
-            typography = (LyricTypographySettings)EditorGUILayout.ObjectField("Typography設定（配置）", typography, typeof(LyricTypographySettings), false);
-            visual = (LyricVisualSettings)EditorGUILayout.ObjectField("Visual設定（発光・HDR）", visual, typeof(LyricVisualSettings), false);
-            fusion = (LyricParticleFusionSettings)EditorGUILayout.ObjectField("Particle Fusion設定（粒子）", fusion, typeof(LyricParticleFusionSettings), false);
-            spatial = (LyricSpatialFxSettings)EditorGUILayout.ObjectField("Spatial FX設定", spatial, typeof(LyricSpatialFxSettings), false);
-            if (EditorGUI.EndChangeCheck()) { excluded.Clear(); Invalidate(); }
-            EditorGUILayout.HelpBox("空欄の Typography / Visual / Spatial FX 設定は、適用時に必要なら新規作成します（LyricPerformanceと同じフォルダ）。Particle Fusion設定は粒子を指定する場合に必要です。", MessageType.None);
+            var chosen = (LyricPerformance)EditorGUILayout.ObjectField("LyricPerformance（曲・トラック）", performance, typeof(LyricPerformance), false);
+            if (EditorGUI.EndChangeCheck() && chosen != performance)
+            {
+                ResetDefaultFusion();
+                performance = chosen;
+                // Do not silently carry another song's settings or its AI answer into this one.
+                typography = null; visual = null; fusion = null; spatial = null;
+                excluded.Clear(); json = ""; prompt = null; promptResult = null;
+                Invalidate();
+            }
+
+            EditorGUILayout.HelpBox("新曲では曲・歌詞トラックだけ指定してください。配置・発光・空間FXはAI回答の適用時に必要なものだけ作成し、粒子は既存の標準プリセットを自動使用します。生成前の設定アセット作成は不要です。", MessageType.None);
+            foldAdvancedTargets = EditorGUILayout.Foldout(foldAdvancedTargets, "詳細設定（既存アセットを使う場合のみ）", true);
+            if (foldAdvancedTargets)
+            {
+                EditorGUI.BeginChangeCheck();
+                typography = (LyricTypographySettings)EditorGUILayout.ObjectField("Typography設定（配置）", typography, typeof(LyricTypographySettings), false);
+                visual = (LyricVisualSettings)EditorGUILayout.ObjectField("Visual設定（発光・HDR）", visual, typeof(LyricVisualSettings), false);
+                fusion = (LyricParticleFusionSettings)EditorGUILayout.ObjectField("Particle Fusion設定（粒子）", fusion, typeof(LyricParticleFusionSettings), false);
+                spatial = (LyricSpatialFxSettings)EditorGUILayout.ObjectField("Spatial FX設定", spatial, typeof(LyricSpatialFxSettings), false);
+                if (EditorGUI.EndChangeCheck()) Invalidate();
+            }
 
             if (!performance) return;
             GUILayout.Label("適用対象のトラック（チェックしたものだけが変更されます）", EditorStyles.miniBoldLabel);
@@ -312,7 +356,7 @@ namespace LyricParticleLive
         // ---------- Prefab output (Phase 3) ----------
         ShowExportInput ExportInput(ShowCompositePlan pending, bool jsonProvided)
         {
-            return new ShowExportInput { Performance = performance, Typography = typography, Visual = visual, Fusion = fusion, Spatial = spatial,
+            return new ShowExportInput { Performance = performance, Typography = typography, Visual = visual, Fusion = EffectiveFusion(), Spatial = spatial,
                 BaseFolder = outputFolder, PrefabName = prefabName, JsonProvided = jsonProvided, Pending = pending };
         }
 
@@ -402,11 +446,28 @@ namespace LyricParticleLive
             catch (Exception ex) { Debug.LogException(ex); Say(ex.GetBaseException().Message, MessageType.Error); }
         }
 
-        string AssetFolder()
+        string AssetFolderPath()
         {
             string path = performance ? AssetDatabase.GetAssetPath(performance) : "";
-            string dir = string.IsNullOrEmpty(path) ? "Assets" : Path.GetDirectoryName(path).Replace('\\', '/');
-            return string.IsNullOrEmpty(dir) ? "Assets" : dir;
+            string parent = string.IsNullOrEmpty(path) ? "Assets" : Path.GetDirectoryName(path).Replace('\\', '/');
+            if (string.IsNullOrEmpty(parent)) parent = "Assets";
+            string child = LyricExportNaming.Sanitize(performance ? performance.name : "LyricLive", "LyricLive") + "_AIDirector";
+            return parent + "/" + child;
+        }
+
+        string AssetFolder()
+        {
+            string folder = AssetFolderPath();
+            if (!AssetDatabase.IsValidFolder(folder))
+            {
+                string parent = Path.GetDirectoryName(folder).Replace('\\', '/');
+                if (parent != "Assets" && !parent.StartsWith("Assets/", StringComparison.Ordinal))
+                    throw new InvalidOperationException("AI Directorの設定を保存するLyricPerformanceはAssets内に配置してください。");
+                string guid = AssetDatabase.CreateFolder(parent, Path.GetFileName(folder));
+                if (string.IsNullOrEmpty(guid) || !AssetDatabase.IsValidFolder(folder))
+                    throw new InvalidOperationException("新曲用の設定フォルダを作成できません: " + folder);
+            }
+            return folder;
         }
 
         void Apply()
@@ -416,7 +477,10 @@ namespace LyricParticleLive
             if (!EditorUtility.DisplayDialog("統合演出を一括適用", plan.Changes.Count + " 件の変更を適用します。\n"
                 + "既存の設定・歌詞プロジェクトの変更はCtrl+ZでUndoできます（新規作成した設定アセットはUndoでは削除されません）。\n失敗した場合は、すべて元に戻します。", "適用", "キャンセル")) return;
 
-            var created = new List<UnityEngine.Object>();
+            // Keep planning read-only: materialize the temporary particle settings only when needed by Apply.
+            var live = Targets();
+            bool createFusion = !fusion && live.Fusion && plan.Changes.Any(c => c.Area == "particles");
+            string newFusionPath = null;
             var hooks = new ShowApplyHooks
             {
                 RecordUndo = delegate (UnityEngine.Object[] objects) { Undo.RecordObjects(objects, "Apply AI Director show"); },
@@ -433,16 +497,40 @@ namespace LyricParticleLive
             Undo.IncrementCurrentGroup();
             int group = Undo.GetCurrentGroup();
             ShowApplyResult result;
-            try { result = LyricShowCompose.Apply(plan, Targets(), hooks); }
-            catch { Undo.RevertAllDownToGroup(group); throw; }
+            try
+            {
+                if (createFusion)
+                {
+                    newFusionPath = AssetDatabase.GenerateUniqueAssetPath(AssetFolder() + "/ParticleFusionSettings.asset");
+                    AssetDatabase.CreateAsset(live.Fusion, newFusionPath);
+                    if (string.IsNullOrEmpty(AssetDatabase.GetAssetPath(live.Fusion))) throw new InvalidOperationException("Particle Fusion設定の保存に失敗しました。");
+                }
+                result = LyricShowCompose.Apply(plan, live, hooks);
+            }
+            catch
+            {
+                Undo.RevertAllDownToGroup(group);
+                if (!string.IsNullOrEmpty(newFusionPath) && AssetDatabase.LoadAssetAtPath<LyricParticleFusionSettings>(newFusionPath))
+                    AssetDatabase.DeleteAsset(newFusionPath);
+                ResetDefaultFusion();
+                throw;
+            }
             if (!result.Applied)
             {
                 Undo.RevertAllDownToGroup(group);
+                if (!string.IsNullOrEmpty(newFusionPath)) AssetDatabase.DeleteAsset(newFusionPath);
+                ResetDefaultFusion();
                 Say(string.Join("\n", result.Errors.ToArray()), MessageType.Error);
                 CheckStale();
                 return;
             }
             Undo.SetCurrentGroupName("Apply AI Director show");
+            if (!string.IsNullOrEmpty(newFusionPath))
+            {
+                fusion = live.Fusion;
+                defaultFusion = null;
+                defaultFusionPerformance = null;
+            }
             foreach (var c in result.Created)
             {
                 if (c is LyricTypographySettings) typography = (LyricTypographySettings)c;
