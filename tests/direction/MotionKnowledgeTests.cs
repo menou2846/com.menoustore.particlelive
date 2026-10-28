@@ -41,13 +41,13 @@ static class MotionKnowledgeTests
             "library: recipe-to-observation link survives roundtrip");
         T.Ok(!LyricShowSchema.Parse(json).Ok, "library: schema is refused by strict show/1 parser");
         T.Ok(Rejects("{\"schema\":\"lyricparticlelive.show/1\"}"), "library: show/1 rejected as library input");
-        T.Ok(Rejects(json.Replace("\"references\":", "\"unknown\":true,\"references\":")),
+        T.Ok(Rejects(json.Replace("\"references\": ", "\"unknown\": true,\"references\": ")),
             "library: unknown top-level keys rejected");
-        T.Ok(Rejects(json.Replace("\"creator\":", "\"injected\":true,\"creator\":")),
+        T.Ok(Rejects(json.Replace("\"creator\": ", "\"injected\": true,\"creator\": ")),
             "library: unknown reference fields rejected");
-        T.Ok(Rejects(json.Replace("\"schema\":", "\"schema\":\"duplicate\",\"schema\":")),
+        T.Ok(Rejects(json.Replace("\"schema\": ", "\"schema\": \"duplicate\",\"schema\": ")),
             "library: duplicate keys rejected");
-        T.Ok(Rejects(json.Replace("\"status\":\"external_ai\"", "\"status\":123")),
+        T.Ok(Rejects(json.Replace("\"status\": \"external_ai\"", "\"status\": 123")),
             "library: string fields have strict types");
 
         var copy = LyricMotionKnowledge.Deserialize(json);

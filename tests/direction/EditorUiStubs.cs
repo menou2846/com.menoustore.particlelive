@@ -1,4 +1,4 @@
-// Compile-check stubs for LyricShowWindow ONLY (tests/direction/run.sh builds the window against these, it never runs it).
+// Compile-check stubs for AI Director and Motion Knowledge Library EditorWindows (tests/direction/run.sh builds the window against these, it never runs it).
 // Not shipped, and NOT Unity: signatures mirror the subset of the Unity 2022.3 API that the window uses, so type errors and typos are caught under Mono.
 using System;
 using System.Collections.Generic;
@@ -110,7 +110,7 @@ namespace UnityEditor
         public static int Popup(string label, int value, string[] options) { return value; }
         public static void BeginHorizontal() { }
         public static void EndHorizontal() { }
-        public static void BeginVertical(GUIStyle style) { }
+        public static void BeginVertical(GUIStyle style, params GUILayoutOption[] o) { }
         public static void EndVertical() { }
         public static void LabelField(string label, GUIStyle style, params GUILayoutOption[] o) { }
         public static void LabelField(string label) { }
@@ -127,6 +127,7 @@ namespace UnityEditor
     {
         public static string OpenFilePanel(string title, string dir, string ext) { return null; }
         public static string OpenFolderPanel(string title, string dir, string def) { return null; }
+        public static string SaveFilePanel(string title, string dir, string def, string ext) { return null; }
         public static void DisplayProgressBar(string t, string m, float p) { }
         public static void ClearProgressBar() { }
         public static bool DisplayDialog(string title, string message, string ok, string cancel) { return false; }
