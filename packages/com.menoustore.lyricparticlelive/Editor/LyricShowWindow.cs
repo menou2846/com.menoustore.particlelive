@@ -126,6 +126,36 @@ namespace LyricParticleLive
         [SerializeField] UnityEngine.Object visualCustomProfile;
         string visualProfileIssue;
 
+        // Motion Knowledge Library gives natural-language suggestions, NOT arbitrary show/1 fields.
+        // Never overwrite the user's wishes or auto-apply JSON. Keep existing draft per Performance.
+        public static void OpenWithMotionRecipeGuidance(string guidance)
+        {
+            if (string.IsNullOrWhiteSpace(guidance)) return;
+            var w = GetWindow<LyricShowWindow>("AI Director");
+            w.minSize = new Vector2(600, 600);
+            w.Show();
+            string old = w.wishes ?? "";
+            if (!old.Contains(guidance))
+            {
+                string joined = old.Length == 0 ? guidance : old.TrimEnd() + "\n" + guidance;
+                if (joined.Length > LyricShowPrompt.MaxField)
+                {
+                    EditorGUIUtility.systemCopyBuffer = guidance;
+                    w.Say("演出希望欄の1000文字上限を超えるため自動追加していません。指示文をクリップボードへコピーしました。", MessageType.Warning);
+                }
+                else
+                {
+                    w.wishes = joined;
+                    w.promptResult = null;  // a generated prompt for the previous wishes is now stale
+                    w.SaveDraft();
+                    w.Say("ライブラリの演出レシピを希望欄へ追加しました。プロンプトを再生成してからAIに渡してください。", MessageType.Info);
+                }
+            }
+            else w.Say("同じレシピ指示は既に演出希望に含まれています。", MessageType.Info);
+            w.activeStep = 2;
+            w.Repaint();
+        }
+
         [MenuItem("Meno Tools/Lyric Particle Live/AI Director（統合制作）", false, 100)]
         public static void Open()
         {
