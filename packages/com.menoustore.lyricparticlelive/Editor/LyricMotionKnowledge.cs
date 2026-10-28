@@ -1,0 +1,305 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+
+namespace LyricParticleLive
+{
+    // An independent research library, NOT lyricparticlelive.show/1. No asset mutation or network IO.
+    [Serializable] public sealed class MotionReference
+    {
+        public string id = "", work = "", creator = "", url = "", status = "candidate",
+            provenance = "", note = "";
+    }
+
+    [Serializable] public sealed class MotionObservation
+    {
+        public string id = "", referenceId = "", start = "", end = "",
+            visible = "", inference = "", status = "candidate", note = "";
+    }
+
+    [Serializable] public sealed class MotionRecipe
+    {
+        public string id = "", title = "", family = "", intention = "",
+            motion = "", typography = "", particles = "", timing = "",
+            capability = "partial", safety = "", status = "candidate",
+            observationIds = "";
+    }
+
+    [Serializable] public sealed class MotionFeedback
+    {
+        public string id = "", recipeId = "", project = "", result = "",
+            problems = "", status = "not_tested", note = "";
+    }
+
+    [Serializable] public sealed class MotionKnowledgeDocument
+    {
+        public string schema = LyricMotionKnowledge.Schema;
+        public List<MotionReference> references = new List<MotionReference>();
+        public List<MotionObservation> observations = new List<MotionObservation>();
+        public List<MotionRecipe> recipes = new List<MotionRecipe>();
+        public List<MotionFeedback> feedback = new List<MotionFeedback>();
+    }
+
+    public static class LyricMotionKnowledge
+    {
+        public const string Schema = "lyricparticlelive.motion-library/1";
+        public const int MaxEntries = 1000, MaxText = 4000, MaxGuidance = 940;
+        public static readonly string[] EvidenceStatuses = { "candidate", "external_ai", "user_checked" };
+        public static readonly string[] CapabilityStatuses = { "supported", "partial", "future" };
+        public static readonly string[] TestStatuses = { "not_tested", "editor_checked", "vrchat_checked" };
+        public static readonly string[] Families = {
+            "Cyber / Glitch", "Stellar / Emotional", "Minimal / Elegant",
+            "Mathematical / Digital", "Kanji / Impact", "Mythic / Dust",
+            "Celestial / Geometric"
+        };
+
+        public static IEnumerable<string> Ids(string csv)
+        {
+            return (csv ?? "").Split(',').Select(x => x.Trim()).Where(x => x.Length != 0);
+        }
+
+        static bool Has(string value, string[] allowed) { return allowed.Contains(value ?? ""); }
+
+        static void Error(List<string> list, string owner, string field, string value, int limit)
+        {
+            if (value != null && value.Length > limit)
+                list.Add(owner + "." + field + " が長すぎます（" + limit + "文字以内）。");
+        }
+
+        static void CheckId(List<string> errors, string kind, string id, HashSet<string> seen)
+        {
+            if (string.IsNullOrEmpty(id) || id.Length > 72 || !id.All(c =>
+                c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_'))
+            {
+                errors.Add(kind + " のID「" + id + "」は英小文字・数字・-・_ で1〜72文字にしてください。");
+                return;
+            }
+            if (!seen.Add(id)) errors.Add(kind + " IDが重複しています: " + id);
+        }
+
+        // Errors block Save/Import. Unverified sources are allowed but NEVER upgraded automatically.
+        public static List<string> Validate(MotionKnowledgeDocument doc)
+        {
+            var e = new List<string>();
+            if (doc == null || doc.schema != Schema) { e.Add("Motion Knowledge Libraryのschemaが違います（show/1とは別形式です）。"); return e; }
+            if (doc.references == null || doc.observations == null || doc.recipes == null || doc.feedback == null)
+            { e.Add("references/observations/recipes/feedback は配列が必要です。"); return e; }
+            if (doc.references.Count > MaxEntries || doc.observations.Count > MaxEntries ||
+                doc.recipes.Count > MaxEntries || doc.feedback.Count > MaxEntries)
+            { e.Add("項目数の上限（各1000件）を超えています。"); return e; }
+            var refs = new HashSet<string>(); var obs = new HashSet<string>();
+            var recipes = new HashSet<string>(); var feedback = new HashSet<string>();
+            foreach (var s in doc.references)
+            {
+                if (s == null) { e.Add("referencesにnullがあります。"); continue; }
+                CheckId(e, "作品", s.id, refs);
+                if (string.IsNullOrWhiteSpace(s.work)) e.Add("作品名が空です: " + s.id);
+                if (!Has(s.status, EvidenceStatuses)) e.Add("作品の確認状態が不正です: " + s.id);
+                if (!string.IsNullOrWhiteSpace(s.url) && !s.url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                    e.Add("作品URLはhttps://で始めてください: " + s.id);
+                foreach (var v in new[] { s.work, s.creator, s.url, s.provenance, s.note })
+                    Error(e, s.id, "text", v, MaxText);
+            }
+            foreach (var o in doc.observations)
+            {
+                if (o == null) { e.Add("observationsにnullがあります。"); continue; }
+                CheckId(e, "観察", o.id, obs);
+                if (!refs.Contains(o.referenceId)) e.Add(o.id + ": 参照作品がありません: " + o.referenceId);
+                if (string.IsNullOrWhiteSpace(o.visible)) e.Add(o.id + ": 観察記述（提供された候補内容）が空です。");
+                if (!Has(o.status, EvidenceStatuses)) e.Add(o.id + ": 観察の確認状態が不正です。");
+                if (!TimeCode(o.start) || !TimeCode(o.end)) e.Add(o.id + ": 時刻はmm:ssまたはhh:mm:ss（または空欄）で記入してください。");
+                foreach (var v in new[] { o.visible, o.inference, o.note }) Error(e, o.id, "text", v, MaxText);
+            }
+            foreach (var r in doc.recipes)
+            {
+                if (r == null) { e.Add("recipesにnullがあります。"); continue; }
+                CheckId(e, "レシピ", r.id, recipes);
+                if (string.IsNullOrWhiteSpace(r.title)) e.Add(r.id + ": レシピ名が空です。");
+                if (!Has(r.status, EvidenceStatuses)) e.Add(r.id + ": レシピの確認状態が不正です。");
+                if (!Has(r.capability, CapabilityStatuses)) e.Add(r.id + ": 実装状態はsupported/partial/futureです。");
+                foreach (var v in new[] { r.title, r.family, r.intention, r.motion, r.typography, r.particles, r.timing, r.safety, r.observationIds })
+                    Error(e, r.id, "text", v, MaxText);
+                var seen = new HashSet<string>();
+                foreach (string id in Ids(r.observationIds))
+                {
+                    if (!seen.Add(id)) e.Add(r.id + ": 観察IDが重複しています: " + id);
+                    if (!obs.Contains(id)) e.Add(r.id + ": 観察IDが見つかりません: " + id);
+                }
+            }
+            foreach (var f in doc.feedback)
+            {
+                if (f == null) { e.Add("feedbackにnullがあります。"); continue; }
+                CheckId(e, "検証", f.id, feedback);
+                if (!recipes.Contains(f.recipeId)) e.Add(f.id + ": レシピIDが見つかりません: " + f.recipeId);
+                if (!Has(f.status, TestStatuses)) e.Add(f.id + ": 検証状態が不正です。");
+                foreach (var v in new[] { f.project, f.result, f.problems, f.note })
+                    Error(e, f.id, "text", v, MaxText);
+            }
+            return e;
+        }
+
+        static bool TimeCode(string v)
+        {
+            if (string.IsNullOrWhiteSpace(v)) return true;
+            var parts = v.Split(':');
+            if (parts.Length < 2 || parts.Length > 3) return false;
+            for (int i = 0; i < parts.Length; i++)
+            {
+                int n;
+                if (!int.TryParse(parts[i], out n) || n < 0 || (i > 0 && n > 59)) return false;
+            }
+            return true;
+        }
+
+        // Exact JSON keys, explicit schema, bounded text, duplicate-key rejection via LyricJsonReader.
+        static JsonObject Obj(params object[] fields)
+        {
+            var v = new JsonObject();
+            for (int i = 0; i < fields.Length; i += 2) v.Add((string)fields[i], fields[i + 1] ?? "");
+            return v;
+        }
+
+        static List<object> WriteArray<T>(IEnumerable<T> values, Func<T, JsonObject> writer)
+        {
+            return values.Select(v => (object)writer(v)).ToList();
+        }
+
+        public static string Serialize(MotionKnowledgeDocument d)
+        {
+            var e = Validate(d); if (e.Count > 0) throw new InvalidOperationException(string.Join("\n", e.ToArray()));
+            var result = Obj("schema", Schema);
+            result.Add("references", WriteArray(d.references, r => Obj("id", r.id, "work", r.work, "creator", r.creator, "url", r.url, "status", r.status, "provenance", r.provenance, "note", r.note)));
+            result.Add("observations", WriteArray(d.observations, r => Obj("id", r.id, "referenceId", r.referenceId, "start", r.start, "end", r.end, "visible", r.visible, "inference", r.inference, "status", r.status, "note", r.note)));
+            result.Add("recipes", WriteArray(d.recipes, r => Obj("id", r.id, "title", r.title, "family", r.family, "intention", r.intention, "motion", r.motion, "typography", r.typography, "particles", r.particles, "timing", r.timing, "capability", r.capability, "safety", r.safety, "status", r.status, "observationIds", r.observationIds)));
+            result.Add("feedback", WriteArray(d.feedback, r => Obj("id", r.id, "recipeId", r.recipeId, "project", r.project, "result", r.result, "problems", r.problems, "status", r.status, "note", r.note)));
+            return LyricJsonWriter.Write(result);
+        }
+
+        static JsonObject Object(object value, string context)
+        {
+            var o = value as JsonObject;
+            if (o == null) throw new LyricJsonException(context + " はオブジェクトである必要があります。");
+            return o;
+        }
+        static string String(JsonObject o, string name)
+        {
+            if (!o.Contains(name)) throw new LyricJsonException(name + " がありません。");
+            var s = o[name] as string;
+            if (s == null) throw new LyricJsonException(name + " は文字列にしてください。");
+            return s;
+        }
+        static List<object> Array(JsonObject o, string name)
+        {
+            if (!o.Contains(name) || !(o[name] is List<object>)) throw new LyricJsonException(name + " は配列にしてください。");
+            var v = (List<object>)o[name];
+            if (v.Count > MaxEntries) throw new LyricJsonException(name + " が多すぎます。");
+            return v;
+        }
+        static void Keys(JsonObject o, params string[] allowed)
+        {
+            foreach (string key in o.Keys)
+                if (!allowed.Contains(key)) throw new LyricJsonException("不明な項目: " + key);
+        }
+
+        public static MotionKnowledgeDocument Deserialize(string json)
+        {
+            var root = Object(LyricJsonReader.Parse(json), "root");
+            Keys(root, "schema", "references", "observations", "recipes", "feedback");
+            if (String(root, "schema") != Schema) throw new LyricJsonException("schemaが違います。show/1をここへ入力しないでください。");
+            var d = new MotionKnowledgeDocument();
+            foreach (var item in Array(root, "references"))
+            {
+                var o = Object(item, "reference");
+                Keys(o, "id", "work", "creator", "url", "status", "provenance", "note");
+                d.references.Add(new MotionReference {
+                    id = String(o, "id"), work = String(o, "work"), creator = String(o, "creator"),
+                    url = String(o, "url"), status = String(o, "status"), provenance = String(o, "provenance"), note = String(o, "note")
+                });
+            }
+            foreach (var item in Array(root, "observations"))
+            {
+                var o = Object(item, "observation");
+                Keys(o, "id", "referenceId", "start", "end", "visible", "inference", "status", "note");
+                d.observations.Add(new MotionObservation {
+                    id = String(o, "id"), referenceId = String(o, "referenceId"), start = String(o, "start"),
+                    end = String(o, "end"), visible = String(o, "visible"), inference = String(o, "inference"),
+                    status = String(o, "status"), note = String(o, "note")
+                });
+            }
+            foreach (var item in Array(root, "recipes"))
+            {
+                var o = Object(item, "recipe");
+                Keys(o, "id", "title", "family", "intention", "motion", "typography", "particles", "timing", "capability", "safety", "status", "observationIds");
+                d.recipes.Add(new MotionRecipe {
+                    id = String(o, "id"), title = String(o, "title"), family = String(o, "family"),
+                    intention = String(o, "intention"), motion = String(o, "motion"), typography = String(o, "typography"),
+                    particles = String(o, "particles"), timing = String(o, "timing"), capability = String(o, "capability"),
+                    safety = String(o, "safety"), status = String(o, "status"), observationIds = String(o, "observationIds")
+                });
+            }
+            foreach (var item in Array(root, "feedback"))
+            {
+                var o = Object(item, "feedback");
+                Keys(o, "id", "recipeId", "project", "result", "problems", "status", "note");
+                d.feedback.Add(new MotionFeedback {
+                    id = String(o, "id"), recipeId = String(o, "recipeId"), project = String(o, "project"),
+                    result = String(o, "result"), problems = String(o, "problems"), status = String(o, "status"),
+                    note = String(o, "note")
+                });
+            }
+            var issues = Validate(d);
+            if (issues.Count > 0) throw new LyricJsonException(string.Join("\n", issues.ToArray()));
+            return d;
+        }
+
+        // Exported advice is natural-language guidance, NOT a new show/1 field or trusted video fact.
+        // The AI Director separately publishes its exact valid field names and value bounds.
+        public static string ForAiDirector(MotionRecipe r, MotionKnowledgeDocument library)
+        {
+            if (r == null) throw new ArgumentNullException("r");
+            var note = new StringBuilder();
+            note.Append("参考演出候補「").Append(r.title).Append("」(").Append(r.family).Append("): ");
+            if (!string.IsNullOrWhiteSpace(r.intention)) note.Append(r.intention).Append("。");
+            if (!string.IsNullOrWhiteSpace(r.motion)) note.Append("動き:").Append(r.motion).Append("。");
+            if (!string.IsNullOrWhiteSpace(r.typography)) note.Append("文字:").Append(r.typography).Append("。");
+            if (!string.IsNullOrWhiteSpace(r.particles)) note.Append("粒子:").Append(r.particles).Append("。");
+            if (!string.IsNullOrWhiteSpace(r.safety)) note.Append("VR安全:").Append(r.safety).Append("。");
+            note.Append("再現性:").Append(r.capability).Append(" / 資料確認:").Append(r.status);
+            note.Append("。参考作品の観察は未検証の可能性あり。演出を直輸入せず曲に合わせて取捨選択し、show/1で許可された項目だけを記述する。");
+            string value = note.ToString().Replace('\r', ' ').Replace('\n', ' ');
+            if (value.Length > MaxGuidance) value = value.Substring(0, MaxGuidance - 1) + "…";
+            return value;
+        }
+
+        // Safe merge is additive: existing IDs and their user edits always win.
+        public static int MergeMissing(MotionKnowledgeDocument target, MotionKnowledgeDocument incoming)
+        {
+            if (Validate(target).Count != 0 || Validate(incoming).Count != 0)
+                throw new InvalidOperationException("統合する前に両方のライブラリを検証してください。");
+            int added = 0;
+            foreach (var r in incoming.references)
+                if (!target.references.Any(x => x.id == r.id)) { target.references.Add(r); added++; }
+            foreach (var r in incoming.observations)
+                if (!target.observations.Any(x => x.id == r.id)) { target.observations.Add(r); added++; }
+            foreach (var r in incoming.recipes)
+                if (!target.recipes.Any(x => x.id == r.id)) { target.recipes.Add(r); added++; }
+            foreach (var r in incoming.feedback)
+                if (!target.feedback.Any(x => x.id == r.id)) { target.feedback.Add(r); added++; }
+            var errors = Validate(target);
+            if (errors.Count != 0) throw new InvalidOperationException(string.Join("\n", errors.ToArray()));
+            return added;
+        }
+
+        public static string UniqueId(IEnumerable<string> existing, string prefix)
+        {
+            var ids = new HashSet<string>(existing);
+            for (int i = 1; i <= MaxEntries + 1; i++)
+            {
+                string id = prefix + "-" + i.ToString("000");
+                if (!ids.Contains(id)) return id;
+            }
+            throw new InvalidOperationException("新しいIDを発行できません。");
+        }
+    }
+}
