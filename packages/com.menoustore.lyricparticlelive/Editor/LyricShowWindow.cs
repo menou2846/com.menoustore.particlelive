@@ -16,8 +16,8 @@ namespace LyricParticleLive
     {
         const int MaxRows = 400;
         const string SessionKey = "LyricParticleLive.AIDirector.ProductionDraft.V1";
-        const int DraftVersion = 2;
-        static readonly string[] Steps = { "全工程", "1 曲・トラック", "2 AI指示", "3 JSON・差分", "4 Prefab出力" };
+        const int DraftVersion = 3;
+        static readonly string[] Steps = { "全工程", "1 曲・トラック", "2 AI指示", "3 JSON・差分", "4 動きプレビュー", "5 Prefab出力" };
 
         // Persist only on this PC and in this Unity project; no scene or asset writes.
         static string ProjectDraftKey()
@@ -104,6 +104,16 @@ namespace LyricParticleLive
         [NonSerialized] LyricPerformance defaultFusionPerformance;
         Vector2 mainScroll, answerScroll, listScroll, promptScroll;
 
+        // Preview rigs and their scratch copies never touch the original LyricSong or Scene.
+        readonly LyricPerformanceSession visualSession = new LyricPerformanceSession();
+        readonly LyricPerformanceClock visualClock = new LyricPerformanceClock();
+        readonly List<LyricSong> visualClones = new List<LyricSong>();
+        LyricPerformance visualPerformance;
+        PreviewRenderUtility visualRenderer;
+        bool visualPrepared, visualProposed, visualOwnsAudio;
+        string visualError;
+        float visualZoom = 1f;
+
         [MenuItem("Meno Tools/Lyric Particle Live/AI Director（統合制作）", false, 100)]
         public static void Open()
         {
@@ -112,12 +122,27 @@ namespace LyricParticleLive
             w.Show();
         }
 
-        void OnEnable() { minSize = new Vector2(600, 600); Undo.undoRedoPerformed += OnChanged; RestoreDraft(); LoadExistingSettings(); }
-        void OnDisable() { SaveDraft(); Undo.undoRedoPerformed -= OnChanged; ResetDefaultFusion(); }
+        void OnEnable()
+        {
+            minSize = new Vector2(600, 600);
+            Undo.undoRedoPerformed += OnChanged;
+            EditorApplication.update += VisualTick;
+            RestoreDraft(); LoadExistingSettings();
+        }
+        void OnDisable()
+        {
+            SaveDraft();
+            Undo.undoRedoPerformed -= OnChanged;
+            EditorApplication.update -= VisualTick;
+            ReleaseVisual();
+            if (visualRenderer != null) visualRenderer.Cleanup();
+            visualRenderer = null;
+            ResetDefaultFusion();
+        }
         void OnLostFocus() { SaveDraft(); }
         void OnFocus() { CheckStale(); }
-        void OnProjectChange() { CheckStale(); Repaint(); }
-        void OnChanged() { CheckStale(); Repaint(); }
+        void OnProjectChange() { Invalidate(); Repaint(); }
+        void OnChanged() { Invalidate(); Repaint(); }
 
         void SaveDraft()
         {
@@ -186,9 +211,10 @@ namespace LyricParticleLive
             useMood = draft.useMood; excluded = draft.excluded ?? new List<int>();
             outputFolder = string.IsNullOrEmpty(draft.outputFolder) ? "Assets" : draft.outputFolder;
             prefabName = draft.prefabName ?? "";
-            if (draft.version >= DraftVersion)
+            if (draft.version >= 2)
             {
-                activeStep = Math.Max(0, Math.Min(draft.activeStep, Steps.Length - 1));
+                // Version 2 used step 4 for export; in version 3 preview takes step 4.
+                activeStep = draft.version < 3 && draft.activeStep == 4 ? 5 : Math.Max(0, Math.Min(draft.activeStep, Steps.Length - 1));
                 tab = Math.Max(0, Math.Min(draft.previewTab, Tabs.Length - 1));
                 foldTargets = draft.foldTargets; foldAdvancedTargets = draft.foldAdvancedTargets;
                 foldPrompt = draft.foldPrompt; foldAnswer = draft.foldAnswer; foldOutput = draft.foldOutput;
@@ -211,7 +237,11 @@ namespace LyricParticleLive
         }
 
         void Say(string message, MessageType type) { status = message; statusType = type; }
-        void Invalidate() { parsed = null; plan = null; preview = null; checkedKey = null; stale = false; exportCheck = null; }
+        void Invalidate()
+        {
+            ReleaseVisual();
+            parsed = null; plan = null; preview = null; checkedKey = null; stale = false; exportCheck = null;
+        }
 
         // A fresh song can be planned and exported with the normal particle presets without first creating an asset.
         // The temporary settings are only saved when an AI particle change is actually applied.
@@ -274,6 +304,7 @@ namespace LyricParticleLive
         {
             if (plan == null || !performance) { stale = false; return; }
             stale = LyricStateDigest.Of(Targets(), plan.InputKey) != plan.Digest;
+            if (stale && visualProposed && visualPrepared) ReleaseVisual();
         }
 
         // ---------- GUI ----------
@@ -285,7 +316,8 @@ namespace LyricParticleLive
             if (activeStep == 0 || activeStep == 1) { DrawTargets(); GUILayout.Space(7); }
             if (activeStep == 0 || activeStep == 2) { DrawPrompt(); GUILayout.Space(7); }
             if (activeStep == 0 || activeStep == 3) { DrawAnswer(); DrawResult(); GUILayout.Space(7); }
-            if (activeStep == 0 || activeStep == 4) DrawOutput();
+            if (activeStep == 0 || activeStep == 4) { DrawVisualPreview(); GUILayout.Space(7); }
+            if (activeStep == 0 || activeStep == 5) DrawOutput();
             if (!string.IsNullOrEmpty(status)) EditorGUILayout.HelpBox(status, statusType);
             EditorGUILayout.EndScrollView();
             // Also save while typing, so unexpected editor shutdowns lose less work.
