@@ -35,3 +35,14 @@ LyricPerformance / トラック選択 → AIプロンプト → show/1 JSON → 
 ## 未検証（Cloudでは確認できない）
 
 Unity上でのウィンドウの描画・操作、Undo/Redoの実動作、`AssetDatabase` によるアセット作成・削除、LyricLiveWindowのプレビュー更新。Monoでは、画面のコンパイル（API署名のみ）と、論理（検証・合成・差分・適用・復元）をテストしています。
+
+## AI Director UI / 下書き復元（V1）
+
+- 工程タブ（全工程 / 曲・トラック / AI指示 / JSON・差分 / Prefab出力）で長い画面を整理。
+- 入力はこのPCのEditorPrefsへ**Unityプロジェクト別**で永続保存。SessionStateも併用。
+- 設定アセットはパスだけでなくGUIDを保存。アセット移動後も可能な限り復元。
+- 入力欄、未適用のshow/1、生成プロンプト、選択トラック、設定アセット、出力先、折りたたみを保持。
+- **検証済みフラグ・差分・Prefab出力前確認は復元しない**。毎回、JSONを再検証してから適用する。
+- 再開したプロンプトは古い可能性があるため、再生成を促す。
+- EditorPrefsはPC内のローカル情報で、Scene/Asset/Gitへは保存しない。別PCとは同期されない。
+- Unity 2022.3上で、Close→再開、Editor再起動、再検証、InspectorのUndoを検証すること。
