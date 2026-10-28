@@ -104,7 +104,7 @@ namespace LyricParticleLive
         [NonSerialized] LyricPerformance defaultFusionPerformance;
         Vector2 mainScroll, answerScroll, listScroll, promptScroll;
 
-        [MenuItem("Meno Tools/Lyric Particle Live/AI Director/統合制作（show/1）", false, 150)]
+        [MenuItem("Meno Tools/Lyric Particle Live/AI Director（統合制作）", false, 100)]
         public static void Open()
         {
             var w = GetWindow<LyricShowWindow>("AI Director");

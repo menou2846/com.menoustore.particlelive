@@ -11,11 +11,12 @@ namespace LyricParticleLive
     // overrides); these items create the asset, export with it and make a stand-alone demo. Nothing existing is changed; every output goes into a new folder.
     public static class LyricVisualMenu
     {
-        const string Root = "Meno Tools/Lyric Particle Live/Glow/";
+        const string Root = "Meno Tools/Lyric Particle Live/詳細ツール/Visual（発光・色）/";
+        const string DemoRoot = "Meno Tools/Lyric Particle Live/サンプル・検証/Visual（発光・色）/";
         const string BaseFolder = "Assets/LyricLiveGenerated/Glow";
         static readonly string[] FontCandidates = { "Yu Gothic", "Meiryo", "MS Gothic", "Hiragino Sans", "Noto Sans CJK JP", "Arial Unicode MS" };
 
-        [MenuItem(Root + "デモを生成（Bloomなしで確認する発光 8場面）", false, 190)]
+        [MenuItem(DemoRoot + "デモを生成（Bloomなしで確認する発光 8場面）", false, 190)]
         static void GenerateDemo()
         {
             Run(delegate
@@ -38,7 +39,7 @@ namespace LyricParticleLive
             });
         }
 
-        [MenuItem(Root + "デモを生成（Sparkle / Dissolve / Mist 6場面）", false, 190)]
+        [MenuItem(DemoRoot + "デモを生成（Sparkle / Dissolve / Mist 6場面）", false, 190)]
         static void GenerateDustDemo()
         {
             Run(delegate
@@ -60,7 +61,7 @@ namespace LyricParticleLive
             });
         }
 
-        [MenuItem(Root + "デモを生成（HDR Bloom-first 6場面：集合・破裂・散り）", false, 190)]
+        [MenuItem(DemoRoot + "デモを生成（HDR Bloom-first 6場面：集合・破裂・散り）", false, 190)]
         static void GenerateHdrDemo()
         {
             Run(delegate

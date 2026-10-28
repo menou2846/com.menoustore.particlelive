@@ -11,11 +11,12 @@ namespace LyricParticleLive
     // these items create the asset, export with it and make a stand-alone demo. Nothing existing is changed; every output goes into a new folder.
     public static class LyricTypographyMenu
     {
-        const string Root = "Meno Tools/Lyric Particle Live/Typography/";
+        const string Root = "Meno Tools/Lyric Particle Live/詳細ツール/Typography/";
+        const string DemoRoot = "Meno Tools/Lyric Particle Live/サンプル・検証/Typography/";
         const string BaseFolder = "Assets/LyricLiveGenerated/Typography";
         static readonly string[] FontCandidates = { "Yu Gothic", "Meiryo", "MS Gothic", "Hiragino Sans", "Noto Sans CJK JP", "Arial Unicode MS" };
 
-        [MenuItem(Root + "デモを生成（アバター中心の構図 7場面）", false, 180)]
+        [MenuItem(DemoRoot + "デモを生成（アバター中心の構図 7場面）", false, 180)]
         static void GenerateDemo()
         {
             Run(delegate

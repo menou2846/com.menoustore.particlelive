@@ -27,10 +27,10 @@ namespace LyricParticleLive
         LyricParticleBudgetPreset pendingPreset;
         string forecastText;
 
-        [MenuItem("Meno Tools/Lyric Particle Live/Particle Fusion/Particle Fusion V1", false, 150)]
+        [MenuItem("Meno Tools/Lyric Particle Live/詳細ツール/Particle Fusion/編集ウィンドウ", false, 220)]
         static void Open() { GetWindow<LyricParticleFusionWindow>("Particle Fusion V1"); }
 
-        [MenuItem("Meno Tools/Lyric Particle Live/Particle Fusion/デモを生成（GPU文字 + Particle Fusion）", false, 151)]
+        [MenuItem("Meno Tools/Lyric Particle Live/サンプル・検証/Particle Fusion/デモを生成（GPU文字 + Particle Fusion）", false, 151)]
         static void GenerateDemo()
         {
             var window = GetWindow<LyricParticleFusionWindow>("Particle Fusion V1");
@@ -57,7 +57,7 @@ namespace LyricParticleLive
         }
 
         // D3B-4A: the same lyric exported four times (no 3D particles / arrival / burst / both) into new sibling folders, for a side-by-side look in Unity.
-        [MenuItem("Meno Tools/Lyric Particle Live/Particle Fusion/HDR粒子デモを比較出力（なし / 集合 / 破裂 / 集合＋破裂）", false, 153)]
+        [MenuItem("Meno Tools/Lyric Particle Live/サンプル・検証/Particle Fusion/HDR粒子デモを比較出力（なし / 集合 / 破裂 / 集合＋破裂）", false, 153)]
         static void GenerateHdrComparison()
         {
             var window = GetWindow<LyricParticleFusionWindow>("Particle Fusion V1");
@@ -88,7 +88,7 @@ namespace LyricParticleLive
         }
 
         // D3B-4A.2: the same lyric with the dense HDR look at 5k / 10k / 30k / 50k alive-particle guide values (HDR factor 1.0 / 0.7 / 0.35 / 0.25).
-        [MenuItem("Meno Tools/Lyric Particle Live/Particle Fusion/高密度HDR粒子を比較出力（5k / 10k / 30k / 50k）", false, 154)]
+        [MenuItem("Meno Tools/Lyric Particle Live/サンプル・検証/Particle Fusion/高密度HDR粒子を比較出力（5k / 10k / 30k / 50k）", false, 154)]
         static void GenerateDensityComparison()
         {
             var window = GetWindow<LyricParticleFusionWindow>("Particle Fusion V1");
@@ -120,7 +120,7 @@ namespace LyricParticleLive
         }
 
         // D3B-4B Phase 1: the short GPU demo with the Burst start and the Gather landing on the real ink of the glyphs.
-        [MenuItem("Meno Tools/Lyric Particle Live/Particle Fusion/文字形状（Ink）HDR粒子デモを出力", false, 155)]
+        [MenuItem("Meno Tools/Lyric Particle Live/サンプル・検証/Particle Fusion/文字形状（Ink）HDR粒子デモを出力", false, 155)]
         static void GenerateInkDemo()
         {
             var window = GetWindow<LyricParticleFusionWindow>("Particle Fusion V1");
@@ -145,7 +145,7 @@ namespace LyricParticleLive
             });
         }
 
-        [MenuItem("Meno Tools/Lyric Particle Live/Particle Fusion/設定アセットを新規作成（既定の3演出）", false, 152)]
+        [MenuItem("Meno Tools/Lyric Particle Live/詳細ツール/Particle Fusion/設定アセットを新規作成（既定の3演出）", false, 221)]
         static void CreateSettings()
         {
             EnsureFolder(BaseFolder);

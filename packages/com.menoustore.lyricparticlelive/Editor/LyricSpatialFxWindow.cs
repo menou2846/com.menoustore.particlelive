@@ -21,10 +21,10 @@ namespace LyricParticleLive
         Vector2 scroll;
         bool[] open = new bool[0];
 
-        [MenuItem("Meno Tools/Lyric Particle Live/Spatial FX/Spatial FX（D1）", false, 170)]
+        [MenuItem("Meno Tools/Lyric Particle Live/詳細ツール/Spatial FX/編集ウィンドウ", false, 230)]
         static void Open() { GetWindow<LyricSpatialFxWindow>("Spatial FX"); }
 
-        [MenuItem("Meno Tools/Lyric Particle Live/Spatial FX/デモを生成（Ripple + Magic Circle）", false, 171)]
+        [MenuItem("Meno Tools/Lyric Particle Live/サンプル・検証/Spatial FX/デモを生成（Ripple + Magic Circle）", false, 171)]
         static void GenerateDemo()
         {
             var window = GetWindow<LyricSpatialFxWindow>("Spatial FX");
@@ -42,7 +42,7 @@ namespace LyricParticleLive
             });
         }
 
-        [MenuItem("Meno Tools/Lyric Particle Live/Spatial FX/設定アセットを新規作成（デモ配置）", false, 172)]
+        [MenuItem("Meno Tools/Lyric Particle Live/詳細ツール/Spatial FX/設定アセットを新規作成（デモ配置）", false, 231)]
         static void CreateSettings()
         {
             EnsureFolder(BaseFolder);
