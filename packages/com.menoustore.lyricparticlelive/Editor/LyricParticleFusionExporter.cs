@@ -33,7 +33,8 @@ namespace LyricParticleLive
             if (!exportPlan.IsValid) throw new InvalidOperationException(string.Join("\n", exportPlan.errors.ToArray()));
 
             bool needsInk = settings.layers.Exists(l => l != null && l.enabled && l.count > 0 && l.shape == LyricParticleShape.InkMesh);
-            if (needsInk)
+            bool needsColors = settings.layers.Exists(l => l != null && l.enabled && l.count > 0 && l.colorMode == LyricParticleColorMode.FollowLyric);   // the final glyph colours live in the layout
+            if (needsInk || needsColors)
             {
                 var o = gpuOptions ?? new LyricGpuBuildOptions();
                 gpuOptions = new LyricGpuBuildOptions { divisions = o.divisions, grouping = o.grouping, rebuildAtFraction = o.rebuildAtFraction, rebuildSeconds = o.rebuildSeconds, typography = o.typography, visual = o.visual, keepInkAtlas = true };
@@ -46,7 +47,14 @@ namespace LyricParticleLive
                 var events = LyricFusionTsv.Parse(File.ReadAllText(gpu.eventsPath), errors);
                 if (errors.Count > 0) throw new InvalidOperationException(string.Join("\n", errors.ToArray()));
                 var names = exportPlan.tracks.Select(t => t.objectName).ToList();
-                var plan = LyricFusionPlanner.Plan(events, settings, exportPlan.duration, names);
+                Dictionary<string, Color> glyphColors = null;
+                if (needsColors)
+                {
+                    if (gpu.layout == null) throw new InvalidOperationException("FollowLyricには文字色（GPU歌詞のレイアウト）が必要です。");
+                    glyphColors = new Dictionary<string, Color>();
+                    foreach (var g in gpu.layout.glyphs) glyphColors[g.planTrack + "|" + g.line + "|" + g.character] = g.color;   // the final colour: character > line > lyric colour
+                }
+                var plan = LyricFusionPlanner.Plan(events, settings, exportPlan.duration, names, glyphColors);
                 if (!plan.IsValid) throw new InvalidOperationException(string.Join("\n", plan.errors.ToArray()));
 
                 var result = new LyricParticleFusionResult { gpu = gpu, plan = plan, folder = gpu.folder, prefabPath = gpu.prefabPath, clipPath = gpu.clipPath };
@@ -214,7 +222,7 @@ namespace LyricParticleLive
             main.startSpeed = LyricParticleHdr.StartSpeed(window, layer);   // Gather flies inward from the shell (arrival layers: exactly far enough to reach the centre)
             main.startSize = new ParticleSystem.MinMaxCurve(layer.size * (1 - layer.sizeVariation), layer.size);
             // Vertex colours are 8 bit (0..1). Legacy path: brightness only lifts colours below 1 (B2). HDR path: plain hue here, the HDR factor is the material's _HdrIntensity.
-            main.startColor = new ParticleSystem.MinMaxGradient(LyricParticleHdr.StartColor(layer, hdrPath));
+            main.startColor = new ParticleSystem.MinMaxGradient(window.followColor ? LyricParticleHdr.StartColor(layer, hdrPath, window.color) : LyricParticleHdr.StartColor(layer, hdrPath));
             main.gravityModifier = layer.gravity;
             main.simulationSpace = ParticleSystemSimulationSpace.Local;
             main.scalingMode = ParticleSystemScalingMode.Shape;   // the Transform scale shapes the region, it must not scale the particle size

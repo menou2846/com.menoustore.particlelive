@@ -355,6 +355,8 @@ namespace LyricParticleLive
                     }
                     else Set(layer, op.Name, op);
                 }
+                if (layer.colorMode == LyricParticleColorMode.FollowLyric && tune.Ops.Has("color"))
+                    plan.Warnings.Add(path + ": レイヤー「" + layer.name + "」は followLyric のため、color は使われません（粒子の色は元の歌詞文字の色になります）。");
             }
             foreach (var a in p.Accents)
             {

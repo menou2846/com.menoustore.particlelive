@@ -41,6 +41,34 @@ namespace LyricParticleLive
             return new Color(Mathf.Clamp01(layer.color.r * b), Mathf.Clamp01(layer.color.g * b), Mathf.Clamp01(layer.color.b * b), layer.color.a);
         }
 
+        // FollowLyric: the particle hue of a glyph. The glyph colour carries the song brightness (it may exceed 1), so it is scaled down by its largest
+        // channel instead of being clamped per channel (a clamp would shift the hue: (1.5, 0.6, 0.99) -> (1, 0.6, 0.99) is a different colour than (1, 0.4, 0.66)).
+        // Values that are already within 0..1 are kept as they are. Alpha is the layer's own (the glyph's alpha is its opacity, not a particle property).
+        public static Color FollowHue(Color glyph)
+        {
+            float r = Mathf.Max(0f, glyph.r), g = Mathf.Max(0f, glyph.g), b = Mathf.Max(0f, glyph.b);
+            float m = Mathf.Max(r, Mathf.Max(g, b));
+            if (m > 1f) { r /= m; g /= m; b /= m; }
+            return new Color(r, g, b, 1f);
+        }
+
+        // Start colour of a FollowLyric window. HDR path: the plain hue (the HDR factor goes to the material). Legacy path: hue x brightness, brought back
+        // into 0..1 by the largest channel so the hue never shifts.
+        public static Color StartColor(LyricParticleLayer layer, bool hdrPath, Color hue)
+        {
+            if (hdrPath) return new Color(Mathf.Clamp01(hue.r), Mathf.Clamp01(hue.g), Mathf.Clamp01(hue.b), layer.color.a);
+            float b = layer.brightness;
+            float r = hue.r * b, g = hue.g * b, bl = hue.b * b, m = Mathf.Max(r, Mathf.Max(g, bl));
+            if (m > 1f) { r /= m; g /= m; bl /= m; }
+            return new Color(r, g, bl, layer.color.a);
+        }
+
+        // Rounded to 1/255 per channel: events whose glyph colours are the same to the eye share a Particle System.
+        public static string ColorKey(Color c)
+        {
+            return Mathf.Floor(c.r * 255f + .5f).ToString("0") + "," + Mathf.Floor(c.g * 255f + .5f).ToString("0") + "," + Mathf.Floor(c.b * 255f + .5f).ToString("0");
+        }
+
         // _HdrIntensity of one window: the layer's hdr times the strongest accent boost that covers one of its bursts. 0 = legacy path.
         public static float WindowIntensity(LyricParticleLayer layer, IList<LyricParticleAccent> accents, IList<LyricFusionBurst> bursts)
         {

@@ -111,6 +111,7 @@ namespace LyricParticleLive
                 if (!Enum.IsDefined(typeof(LyricGpuEventKind), l.trigger)) errors.Add(p + "不明なイベントです。");
                 if (!Enum.IsDefined(typeof(LyricParticleStyle), l.style)) errors.Add(p + "不明なスタイルです。");
                 if (!Enum.IsDefined(typeof(LyricParticleAnchor), l.anchor)) errors.Add(p + "不明な位置基準です。");
+                if (!Enum.IsDefined(typeof(LyricParticleColorMode), l.colorMode)) errors.Add(p + "不明なカラーモードです。");
                 if (l.track < -1) errors.Add(p + "トラック番号は-1（全トラック）か0以上にしてください。");
                 if (l.count < 0 || l.count > 500) errors.Add(p + "粒子数/イベントは0〜500にしてください。");
                 if (!Finite(l.size) || l.size <= 0 || l.size > 2) errors.Add(p + "サイズは0より大きく2m以下にしてください。");
