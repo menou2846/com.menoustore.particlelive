@@ -24,6 +24,18 @@ namespace LyricParticleLive
             d.observations.Add(new MotionObservation { id="obs-astrolabe-orbit", referenceId="ref-astrolabe", start="01:00", end="01:10", visible="円形文字と天体観測儀風オーナメント、水面Rippleという提供解析。", inference="円弧レイアウトとSpatial FX rippleを別レイヤーで扱う。", status="external_ai", note="半径1.5–2.5m等は未検証の仮値。" });
             d.observations.Add(new MotionObservation { id="obs-astrolabe-core", referenceId="ref-astrolabe", start="02:08", end="02:20", visible="霧の中で特定の語句や括弧を強調するという提供解析。", inference="文言を変更せず、重要文字のGlow/Scaleのみ強調。", status="external_ai" });
 
+            // Capability is not an observation. These are authoring contract candidates,
+            // separate from references and recipes so future Unity verification can update them.
+            d.capabilities.Add(new MotionCapability { id="cap-direction", feature="歌詞の登場/退場・移動", status="supported", mapping="direction/1: entrance, exit, scatter, drift, stagger, helixなど", limits="複雑な任意曲線の時刻キーフレーム指定は未実装。" });
+            d.capabilities.Add(new MotionCapability { id="cap-typography", feature="行・文字のレイアウト", status="supported", mapping="show/1 typography: preset/position/scale/rotation/emphasis", limits="任意の円環上へ一文字ずつ自動配列する専用編集は未実装。" });
+            d.capabilities.Add(new MotionCapability { id="cap-visual", feature="文字発光・Glow・Dissolve", status="supported", mapping="show/1 visual: core/halo/glow/sparkle/dissolve/flash", limits="HDR/Bloomの最終見た目はUnityで検証が必要。" });
+            d.capabilities.Add(new MotionCapability { id="cap-particle", feature="Particle Fusion基本演出", status="supported", mapping="show/1 particles: layers / inkDensity / accents", limits="最大粒子数・VRChat負荷・OS/Shader環境を確認する。" });
+            d.capabilities.Add(new MotionCapability { id="cap-inkmesh", feature="InkMesh文字形状粒子", status="partial", mapping="show/1 particles: inkPerGlyph / inkPoints / colorModeなど", limits="PR #12系、Unity Editor/VRChat実機は未検証。形状対応と負荷に注意。" });
+            d.capabilities.Add(new MotionCapability { id="cap-spatial-ripple", feature="波紋・魔法陣等のSpatial FX", status="supported", mapping="show/1 spatialFx: ripple / magicCircle", limits="見た目・VR負荷は実機で確認する。" });
+            d.capabilities.Add(new MotionCapability { id="cap-connection-lines", feature="星座・接続ライン", status="future", mapping="show/1に星間接続ラインの専用項目なし", limits="現在は配置のみ近似可能。" });
+            d.capabilities.Add(new MotionCapability { id="cap-glass-fragments", feature="ガラス破片メッシュ", status="future", mapping="show/1に独立ガラスFragment Meshの専用項目なし", limits="文字scatterで印象のみ近似。" });
+            d.capabilities.Add(new MotionCapability { id="cap-system-windows", feature="システム警告/UIウィンドウ", status="future", mapping="show/1にWindow Overlayの専用項目なし", limits="文字のstaggerと配置のみ近似。" });
+
             Add(d, "recipe-glitch-signal", "Glitch Signal Cascade", "Cyber / Glitch", "不穏・電子音・デジタル崩壊のアクセント", "短いjitter/glitch/warpとscatterを局所的に使う。", "重要な語句だけに適用し、読書時間を確保。", "粒子は出現・退場の短いBurstのみ。", "打点付近の単発イベント、常時点滅は避ける。", "partial", "0.1秒周期等の激しいストロボ禁止。", "obs-daoko-glitch");
             Add(d, "recipe-stellar-float", "Stellar Floating Dissolve", "Stellar / Emotional", "浮遊する光の言葉", "ゆっくり浮き、薄く分散して退場する。", "透明感のある余白の多いレイアウト。", "文字色に寄せた少量の星屑。", "歌詞を読ませたあとにゆっくり消す。", "partial", "白飛びと過密な粒子を避ける。", "obs-aimer-stars");
             Add(d, "recipe-aether-breath", "Aether Breath Pulse", "Stellar / Emotional", "呼吸するような柔らかい強調", "短い拡大と静止を組み合わせる。", "主役文字は大きく、翻訳は読める位置を維持。", "Glowを局所的に増やす。", "強い連続点滅ではなく緩い単発Pulse。", "supported", "VRの視認性を優先。", "obs-aimer-stars");
@@ -42,6 +54,28 @@ namespace LyricParticleLive
             return d;
         }
 
+        static string CapabilityFor(string id)
+        {
+            switch (id)
+            {
+                case "recipe-constellation": return "cap-connection-lines,cap-typography";
+                case "recipe-glass-fragment": return "cap-glass-fragments,cap-direction";
+                case "recipe-system-window": return "cap-system-windows,cap-direction";
+                case "recipe-runes-dust": return "cap-direction,cap-inkmesh,cap-visual";
+                case "recipe-astrolabe-ripple": return "cap-typography,cap-spatial-ripple";
+                case "recipe-stellar-float": return "cap-direction,cap-particle,cap-visual";
+                case "recipe-minimal-dust": return "cap-visual,cap-particle";
+                case "recipe-glitch-signal": return "cap-direction,cap-visual";
+                case "recipe-ancient-scroll": return "cap-typography,cap-visual";
+                case "recipe-bracket-core": return "cap-typography,cap-visual";
+                case "recipe-parametric-typography": return "cap-direction,cap-typography";
+                case "recipe-smoke-drift": return "cap-direction,cap-visual";
+                case "recipe-aether-breath": return "cap-direction,cap-visual";
+                case "recipe-impact-pulse": return "cap-visual,cap-direction";
+                default: return "cap-direction";
+            }
+        }
+
         static void Add(MotionKnowledgeDocument d, string id, string title, string family,
             string intention, string motion, string typography, string particles, string timing,
             string capability, string safety, string observations)
@@ -49,7 +83,8 @@ namespace LyricParticleLive
             d.recipes.Add(new MotionRecipe {
                 id = id, title = title, family = family, intention = intention, motion = motion,
                 typography = typography, particles = particles, timing = timing, capability = capability,
-                safety = safety, observationIds = observations, status = "external_ai"
+                safety = safety, observationIds = observations,
+                capabilityIds = CapabilityFor(id), status = "external_ai"
             });
         }
     }
