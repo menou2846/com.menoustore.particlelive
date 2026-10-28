@@ -15,6 +15,20 @@ namespace LyricParticleLive
     public sealed class LyricShowWindow : EditorWindow
     {
         const int MaxRows = 400;
+        const string SessionKey = "LyricParticleLive.AIDirector.ProductionDraft.V1";
+
+        // EditorWindow instances are destroyed by Close. Save the unsent prompt inputs/AI answer
+        // for this Unity editor session; never store generated assets or modify the scene.
+        [Serializable]
+        sealed class ProductionDraft
+        {
+            public string performancePath, typographyPath, visualPath, fusionPath, spatialPath;
+            public string title, artist, genre, impression, wishes, avoid;
+            public string json, outputFolder, prefabName;
+            public float bpm;
+            public bool audioAttached, useMood;
+            public List<int> excluded;
+        }
         static readonly string[] Tabs = { "演出の流れ", "差分（正確な一覧）", "警告・未反映" };
 
         [SerializeField] LyricPerformance performance;
@@ -54,11 +68,53 @@ namespace LyricParticleLive
             w.Show();
         }
 
-        void OnEnable() { minSize = new Vector2(600, 600); Undo.undoRedoPerformed += OnChanged; LoadExistingSettings(); }
-        void OnDisable() { Undo.undoRedoPerformed -= OnChanged; ResetDefaultFusion(); }
+        void OnEnable() { minSize = new Vector2(600, 600); Undo.undoRedoPerformed += OnChanged; RestoreDraft(); LoadExistingSettings(); }
+        void OnDisable() { SaveDraft(); Undo.undoRedoPerformed -= OnChanged; ResetDefaultFusion(); }
         void OnFocus() { CheckStale(); }
         void OnProjectChange() { CheckStale(); Repaint(); }
         void OnChanged() { CheckStale(); Repaint(); }
+
+        void SaveDraft()
+        {
+            var d = new ProductionDraft
+            {
+                performancePath = AssetDatabase.GetAssetPath(performance),
+                typographyPath = AssetDatabase.GetAssetPath(typography),
+                visualPath = AssetDatabase.GetAssetPath(visual),
+                fusionPath = AssetDatabase.GetAssetPath(fusion),
+                spatialPath = AssetDatabase.GetAssetPath(spatial),
+                title = title, artist = artist, genre = genre, impression = impression,
+                wishes = wishes, avoid = avoid, json = json, bpm = bpm, audioAttached = audioAttached,
+                useMood = useMood, excluded = new List<int>(excluded),
+                outputFolder = outputFolder, prefabName = prefabName
+            };
+            SessionState.SetString(SessionKey, JsonUtility.ToJson(d));
+        }
+
+        void RestoreDraft()
+        {
+            string raw = SessionState.GetString(SessionKey, "");
+            if (string.IsNullOrEmpty(raw)) return;
+            ProductionDraft d;
+            try { d = JsonUtility.FromJson<ProductionDraft>(raw); }
+            catch (Exception) { return; }
+            if (d == null) return;
+            if (!performance && !string.IsNullOrEmpty(d.performancePath))
+                performance = AssetDatabase.LoadAssetAtPath<LyricPerformance>(d.performancePath);
+            if (!performance || AssetDatabase.GetAssetPath(performance) != d.performancePath) return;
+            if (!typography) typography = AssetDatabase.LoadAssetAtPath<LyricTypographySettings>(d.typographyPath);
+            if (!visual) visual = AssetDatabase.LoadAssetAtPath<LyricVisualSettings>(d.visualPath);
+            if (!fusion) fusion = AssetDatabase.LoadAssetAtPath<LyricParticleFusionSettings>(d.fusionPath);
+            if (!spatial) spatial = AssetDatabase.LoadAssetAtPath<LyricSpatialFxSettings>(d.spatialPath);
+            title = d.title ?? ""; artist = d.artist ?? ""; genre = d.genre ?? "";
+            impression = d.impression ?? ""; wishes = d.wishes ?? ""; avoid = d.avoid ?? "";
+            json = d.json ?? ""; bpm = d.bpm; audioAttached = d.audioAttached;
+            useMood = d.useMood; excluded = d.excluded ?? new List<int>();
+            outputFolder = string.IsNullOrEmpty(d.outputFolder) ? "Assets" : d.outputFolder;
+            prefabName = d.prefabName ?? "";
+            // A restored JSON draft is never automatically trusted or applied: Validate must be run again.
+            Invalidate();
+        }
 
         void Say(string message, MessageType type) { status = message; statusType = type; }
         void Invalidate() { parsed = null; plan = null; preview = null; checkedKey = null; stale = false; exportCheck = null; }
