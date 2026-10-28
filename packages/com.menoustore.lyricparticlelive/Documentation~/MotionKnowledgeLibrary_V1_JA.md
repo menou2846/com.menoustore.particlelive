@@ -88,3 +88,9 @@ PR #15以下を含めて `bash tests/direction/run.sh` を実行した初回CI�
 作品詳細の **「外部AIへの動画解析依頼文をコピー」** は、登録済みの動画URLや作品名からGemini向けの依頼文を作ります。UnityからYouTubeをダウンロード・視聴したり、AI APIへ送信したりはしません。AIが動画を実視聴できなかった場合は「映像未確認」と出力するよう指定します。時間帯・観察事実・推測・未確認点・VR安全性を分けて取得し、記録内容はユーザーが確認するまで外部AIの候補扱いです。
 
 レシピ一覧では、自由検索に加えて**演出系統**と**現行の実装状態（supported / partial / future）**で候補を絞れます。未実装のものはレシピ自体は保持し、できる部分だけAI Directorの希望へ渡します。ライブラリ全体の保存ファイルは、既存のJSON解析器と同じ2MB上限で制限し、再び開けない大きさのファイルを書き出しません。
+
+## Capability（技術的な実装対応）の独立管理
+
+参考作品・観察・レシピ・技術対応・検証記録を分離した5区画とします。「実装対応」タブで既存の `direction/1`、`typography`、`visual`、`Particle Fusion`、`InkMesh`、`Spatial FX` 等への実際の対応表を記録します。レシピからCapability IDを参照し、将来対応が進んでも作品の観察を改変しません。初期9 Capability（対応済/部分的/将来）を登録しました。**PR #12のInkMeshのUnity実機確認は未実施のためpartial扱いです。**
+
+保存JSONには `capabilities` 配列を追加し、`recipes[].capabilityIds` で関連IDを指定します。初期のV1で作った `capabilities` を含まないJSONも読み込めます（空として扱い、次の保存で正規化）。Capabilityがレシピに使用されている間は削除を拒否します。

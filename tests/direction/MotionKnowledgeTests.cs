@@ -14,8 +14,8 @@ static class MotionKnowledgeTests
     public static void Run()
     {
         var seed = LyricMotionKnowledgeSeeds.Create();
-        T.Ok(seed.references.Count == 7 && seed.observations.Count == 8 && seed.recipes.Count == 15 && seed.feedback.Count == 0,
-            "library: 7 references, 8 observations, 15 recipes, no fabricated feedback");
+        T.Ok(seed.references.Count == 7 && seed.observations.Count == 8 && seed.recipes.Count == 15 && seed.feedback.Count == 0 && seed.capabilities.Count == 9,
+            "library: 7 references, 8 observations, 9 capabilities, 15 recipes, no fabricated feedback");
         T.Ok(LyricMotionKnowledge.Validate(seed).Count == 0, "library: starter provenance, IDs, links and statuses valid");
         T.Ok(seed.references.All(x => x.status != "user_checked") &&
             seed.observations.All(x => x.status != "user_checked") &&
@@ -23,6 +23,9 @@ static class MotionKnowledgeTests
             "library: no MV/frame verification is fabricated");
         T.Ok(seed.references.Any(x => x.url == "https://www.youtube.com/watch?v=AA0KoNnG0E4") &&
             seed.references.Any(x => x.url.Length == 0), "library: given verified URL is preserved and unknown source URL stays blank");
+        T.Ok(seed.capabilities.All(x => LyricMotionKnowledge.CapabilityStatuses.Contains(x.status)) &&
+            seed.recipes.All(x => LyricMotionKnowledge.Ids(x.capabilityIds).Any()),
+            "library: capability catalog is separate and every starter recipe links to it");
         T.Ok(seed.recipes.All(x => LyricMotionKnowledge.Families.Contains(x.family)),
             "library: seven planned visual categories are represented");
         T.Ok(seed.recipes.Select(x => x.family).Distinct().Count() == 7,
@@ -37,6 +40,9 @@ static class MotionKnowledgeTests
         T.Ok(LyricMotionKnowledge.Serialize(restored) == json, "library: byte-stable JSON roundtrip");
         T.Ok(restored.observations.Single(x => x.id == "obs-hinako-dust").start == "01:13",
             "library: timecoded observation survives roundtrip");
+        T.Ok(restored.capabilities.Single(x => x.id == "cap-inkmesh").status == "partial" &&
+            restored.recipes.Single(x => x.id == "recipe-runes-dust").capabilityIds.Contains("cap-inkmesh"),
+            "library: capability mapping and links roundtrip");
         T.Ok(restored.recipes.Single(x => x.id == "recipe-runes-dust").observationIds == "obs-hinako-dust",
             "library: recipe-to-observation link survives roundtrip");
         T.Ok(!LyricShowSchema.Parse(json).Ok, "library: schema is refused by strict show/1 parser");
@@ -76,8 +82,8 @@ static class MotionKnowledgeTests
         T.Ok(added == 0 && ownBack.references[0].work == "編集した作品名" &&
             ownBack.references.Last().work == "自作の舞台", "library: merging starter never overwrites user edits");
         var fresh = new MotionKnowledgeDocument();
-        T.Ok(LyricMotionKnowledge.MergeMissing(fresh, seed) == 30,
-            "library: additive import includes 7 + 8 + 15 starter items");
+        T.Ok(LyricMotionKnowledge.MergeMissing(fresh, seed) == 39,
+            "library: additive import includes 7 + 8 + 9 + 15 starter items");
         T.Ok(LyricMotionKnowledge.Serialize(fresh) == json && fresh.references[0].work == original,
             "library: ordered merge preserves all starter fields");
 
@@ -89,6 +95,14 @@ static class MotionKnowledgeTests
         bad.recipes[0].observationIds = "obs-nothing";
         T.Ok(LyricMotionKnowledge.Validate(bad).Any(x => x.Contains("観察ID")),
             "library: dangling observation reference rejected");
+        bad = LyricMotionKnowledge.Deserialize(json);
+        bad.recipes[0].capabilityIds = "cap-does-not-exist";
+        T.Ok(LyricMotionKnowledge.Validate(bad).Any(x => x.Contains("Capability ID")),
+            "library: dangling capability linkage rejected");
+        bad = LyricMotionKnowledge.Deserialize(json);
+        bad.capabilities[0].status = "fiction";
+        T.Ok(LyricMotionKnowledge.Validate(bad).Any(x => x.Contains("実装対応状態")),
+            "library: capability status restricted");
         bad = LyricMotionKnowledge.Deserialize(json);
         bad.feedback.Add(new MotionFeedback { id = "test-bad", recipeId = "wrong" });
         T.Ok(LyricMotionKnowledge.Validate(bad).Any(x => x.Contains("レシピID")),
@@ -110,6 +124,10 @@ static class MotionKnowledgeTests
         T.Ok(LyricMotionKnowledge.Validate(bad).Any(x => x.Contains("重複")),
             "library: duplicate recipe ID rejected");
 
+        string empty = LyricMotionKnowledge.Serialize(new MotionKnowledgeDocument());
+        string older = empty.Replace("  \"capabilities\": [],\n", "");
+        T.Ok(LyricMotionKnowledge.Deserialize(older).capabilities.Count == 0,
+            "library: original motion-library/1 without capability table remains importable");
         string guidance = LyricMotionKnowledge.ForAiDirector(seed.recipes[0], seed);
         T.Ok(guidance.Length <= LyricMotionKnowledge.MaxGuidance &&
             guidance.Contains("未検証情報") && guidance.Contains("show/1") &&
