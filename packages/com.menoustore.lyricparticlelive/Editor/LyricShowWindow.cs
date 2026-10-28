@@ -188,8 +188,8 @@ namespace LyricParticleLive
             prefabName = draft.prefabName ?? "";
             if (draft.version >= DraftVersion)
             {
-                activeStep = Mathf.Clamp(draft.activeStep, 0, Steps.Length - 1);
-                tab = Mathf.Clamp(draft.previewTab, 0, Tabs.Length - 1);
+                activeStep = Math.Max(0, Math.Min(draft.activeStep, Steps.Length - 1));
+                tab = Math.Max(0, Math.Min(draft.previewTab, Tabs.Length - 1));
                 foldTargets = draft.foldTargets; foldAdvancedTargets = draft.foldAdvancedTargets;
                 foldPrompt = draft.foldPrompt; foldAnswer = draft.foldAnswer; foldOutput = draft.foldOutput;
             }
@@ -309,7 +309,7 @@ namespace LyricParticleLive
             EditorGUILayout.EndHorizontal();
             GUILayout.Space(3);
             int chosen = GUILayout.Toolbar(activeStep, Steps, GUILayout.Height(29));
-            if (chosen != activeStep) { activeStep = chosen; mainScroll = Vector2.zero; GUI.FocusControl(null); }
+            if (chosen != activeStep) { activeStep = chosen; mainScroll = new Vector2(0f, 0f); GUI.FocusControl(null); }
             EditorGUILayout.EndVertical();
         }
 
