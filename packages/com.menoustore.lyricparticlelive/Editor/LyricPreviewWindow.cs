@@ -31,7 +31,7 @@ namespace LyricParticleLive
         float lastTime=-1,lastThickness=-1;
         int lastLine=-1,lastQuality=-1;
         [SerializeField] bool perspective;
-        [MenuItem("Meno Tools/Lyric Particle Live/プレビュー",false,101)]
+        [MenuItem("Meno Tools/Lyric Particle Live/プレビュー",false,103)]
         public static void Open()
         {
             var editor=Resources.FindObjectsOfTypeAll<LyricLiveWindow>().FirstOrDefault();

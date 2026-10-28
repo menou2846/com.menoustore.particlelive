@@ -20,7 +20,7 @@ namespace LyricParticleLive
         readonly LyricPerformanceExportPanel exportPanel = new LyricPerformanceExportPanel();
         string error;
 
-        [MenuItem("Meno Tools/Lyric Particle Live/Performance", false, 102)]
+        [MenuItem("Meno Tools/Lyric Particle Live/Performance（複数トラック）", false, 102)]
         public static void Open() { GetWindow<LyricPerformanceWindow>("Lyric Performance").minSize = new Vector2(520, 520); }
 
         void OnEnable() { EditorApplication.update += Tick; AssemblyReloadEvents.beforeAssemblyReload += ReleaseAll; }

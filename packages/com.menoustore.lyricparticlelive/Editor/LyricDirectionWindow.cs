@@ -32,7 +32,7 @@ namespace LyricParticleLive
         [NonSerialized] DirectionPromptRequest scopeRequest;
         [SerializeField] bool restrictToScope = true;
 
-        [MenuItem("Meno Tools/Lyric Particle Live/演出JSON（書き出し・取り込み）",false,102)]
+        [MenuItem("Meno Tools/Lyric Particle Live/詳細ツール/演出JSON（書き出し・取り込み）",false,200)]
         public static void Open()
         {
             var window = GetWindow<LyricDirectionWindow>("演出JSON");

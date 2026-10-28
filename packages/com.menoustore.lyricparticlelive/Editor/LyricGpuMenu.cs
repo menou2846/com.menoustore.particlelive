@@ -10,11 +10,12 @@ namespace LyricParticleLive
     // Menu entry points of the GPU lyric PoC. Independent of the existing windows; nothing existing is changed.
     public static class LyricGpuMenu
     {
-        const string Root = "Meno Tools/Lyric Particle Live/GPU PoC/";
+        const string Root = "Meno Tools/Lyric Particle Live/詳細ツール/GPU/";
+        const string DemoRoot = "Meno Tools/Lyric Particle Live/サンプル・検証/GPU/";
         const string BaseFolder = "Assets/LyricLiveGenerated/GpuPoC";
         static readonly string[] FontCandidates = { "Yu Gothic", "Meiryo", "MS Gothic", "Hiragino Sans", "Noto Sans CJK JP", "Arial Unicode MS" };
 
-        [MenuItem(Root + "デモを生成（GPU統合方式）", false, 140)]
+        [MenuItem(DemoRoot + "デモを生成（GPU統合方式）", false, 140)]
         static void GenerateGpuDemo()
         {
             Run(delegate
@@ -26,7 +27,7 @@ namespace LyricParticleLive
             });
         }
 
-        [MenuItem(Root + "デモを生成（従来方式と同条件で比較レポート）", false, 141)]
+        [MenuItem(DemoRoot + "デモを生成（従来方式と同条件で比較レポート）", false, 141)]
         static void GenerateComparison()
         {
             Run(delegate

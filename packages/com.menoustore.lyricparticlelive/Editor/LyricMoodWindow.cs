@@ -50,7 +50,7 @@ namespace LyricParticleLive
         [NonSerialized] MessageType statusType = MessageType.Info;
         Vector2 mainScroll, jsonScroll, promptScroll;
 
-        [MenuItem("Meno Tools/Lyric Particle Live/AI Director/曲・歌詞の分析から演出を提案", false, 160)]
+        [MenuItem("Meno Tools/Lyric Particle Live/詳細ツール/旧AI Director（mood/1）", false, 210)]
         public static void Open()
         {
             var window = GetWindow<LyricMoodWindow>("AI Director");
@@ -58,16 +58,16 @@ namespace LyricParticleLive
             window.Show();
         }
 
-        [MenuItem("Meno Tools/Lyric Particle Live/AI Director/デモを生成（4区間: 儚い→不安→解放→余韻）", false, 161)]
+        [MenuItem("Meno Tools/Lyric Particle Live/サンプル・検証/AI Director/デモを生成（4区間: 儚い→不安→解放→余韻）", false, 161)]
         static void CreateDemo() { CreateDemoCore(false); }
 
-        [MenuItem("Meno Tools/Lyric Particle Live/AI Director/デモを生成（C1B: 対比と繰り返しサビ）", false, 162)]
+        [MenuItem("Meno Tools/Lyric Particle Live/サンプル・検証/AI Director/デモを生成（C1B: 対比と繰り返しサビ）", false, 162)]
         static void CreateDemoC1b() { CreateDemoCore(true); }
 
-        [MenuItem("Meno Tools/Lyric Particle Live/AI Director/デモを生成（C1C: 約4分の長尺・8区間）", false, 163)]
+        [MenuItem("Meno Tools/Lyric Particle Live/サンプル・検証/AI Director/デモを生成（C1C: 約4分の長尺・8区間）", false, 163)]
         static void CreateDemoLong() { CreateDemoCore(false, true); }
 
-        [MenuItem("Meno Tools/Lyric Particle Live/AI Director/デモを生成（C1D: 修正前 / 修正後の比較・約4分）", false, 164)]
+        [MenuItem("Meno Tools/Lyric Particle Live/サンプル・検証/AI Director/デモを生成（C1D: 修正前 / 修正後の比較・約4分）", false, 164)]
         static void CreateDemoCompare()
         {
             var window = CreateDemoCore(false, true);

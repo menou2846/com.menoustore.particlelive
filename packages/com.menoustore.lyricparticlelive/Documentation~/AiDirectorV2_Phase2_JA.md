@@ -48,3 +48,15 @@ Unity上でのウィンドウの描画・操作、Undo/Redoの実動作、`Asset
 - 再開したプロンプトは古い可能性があるため、再生成を促す。
 - EditorPrefsはPC内のローカル情報で、Scene/Asset/Gitへは保存しない。別PCとは同期されない。
 - Unity 2022.3上で、Close→再開、Editor再起動、再検証、InspectorのUndoを検証すること。
+
+## Unityメニュー整理（V1）
+
+Unity上部の `Meno Tools > Lyric Particle Live` は、普段の制作を優先し次のように分類しています。
+
+- **AI Director（統合制作）**: show/1によるプロンプト作成→回答検証→一括適用→Prefab出力（推奨）。
+- **歌詞エディター / Performance（複数トラック） / プレビュー**: 歌詞やトラック、再生確認の入口。
+- **詳細ツール**: 旧AI Director（mood/1、互換用）、演出JSON、GPU出力、Typography、Visual、Particle Fusion、Spatial FXの個別ツールと設定アセット作成。
+- **サンプル・検証**: 各種デモ生成、比較用出力（既存Assetの意図しない上書きをしないよう、従来どおりの処理を使用）。
+- **ユーティリティ**: 生成済みFBXのRead/Write修復。
+
+変更したのはUnity Editorの`MenuItem`登録パスと表示順だけです。従来の処理、出力先、設定、アセット、Sceneは変更していません。旧メニューのパス文字列を外部Editorスクリプトから `EditorApplication.ExecuteMenuItem` 等で指定していた場合は、新しいパスへ変更する必要があります。Unity 2022.3の実表示は未確認です。
