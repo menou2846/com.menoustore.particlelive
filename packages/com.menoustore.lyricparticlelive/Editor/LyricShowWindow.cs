@@ -54,7 +54,7 @@ namespace LyricParticleLive
             w.Show();
         }
 
-        void OnEnable() { minSize = new Vector2(600, 600); Undo.undoRedoPerformed += OnChanged; }
+        void OnEnable() { minSize = new Vector2(600, 600); Undo.undoRedoPerformed += OnChanged; LoadExistingSettings(); }
         void OnDisable() { Undo.undoRedoPerformed -= OnChanged; ResetDefaultFusion(); }
         void OnFocus() { CheckStale(); }
         void OnProjectChange() { CheckStale(); Repaint(); }
@@ -70,6 +70,18 @@ namespace LyricParticleLive
             if (defaultFusion && string.IsNullOrEmpty(AssetDatabase.GetAssetPath(defaultFusion))) DestroyImmediate(defaultFusion);
             defaultFusion = null;
             defaultFusionPerformance = null;
+        }
+
+        // Only pick up this performance's generated assets. Never borrow assets from a different song.
+        void LoadExistingSettings()
+        {
+            if (!performance) return;
+            string folder = AssetFolderPath();
+            if (!AssetDatabase.IsValidFolder(folder)) return;
+            if (!typography) typography = AssetDatabase.LoadAssetAtPath<LyricTypographySettings>(folder + "/ShowTypographySettings.asset");
+            if (!visual) visual = AssetDatabase.LoadAssetAtPath<LyricVisualSettings>(folder + "/ShowVisualSettings.asset");
+            if (!fusion) fusion = AssetDatabase.LoadAssetAtPath<LyricParticleFusionSettings>(folder + "/ParticleFusionSettings.asset");
+            if (!spatial) spatial = AssetDatabase.LoadAssetAtPath<LyricSpatialFxSettings>(folder + "/ShowSpatialFxSettings.asset");
         }
 
         LyricParticleFusionSettings EffectiveFusion()
@@ -141,6 +153,7 @@ namespace LyricParticleLive
                 performance = chosen;
                 // Do not silently carry another song's settings or its AI answer into this one.
                 typography = null; visual = null; fusion = null; spatial = null;
+                LoadExistingSettings();
                 excluded.Clear(); json = ""; prompt = null; promptResult = null;
                 Invalidate();
             }
