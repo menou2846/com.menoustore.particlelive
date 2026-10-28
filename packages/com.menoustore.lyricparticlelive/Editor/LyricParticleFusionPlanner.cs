@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Text;
 using UnityEngine;
 
@@ -41,6 +42,8 @@ namespace LyricParticleLive
         public int peakParticles;                      // maxParticles of this window's ParticleSystem (exact peak of its alive particles)
         public string systemName;                      // GameObject name of the window's ParticleSystem
         public float hdrIntensity;                     // D3B-4A: _HdrIntensity of the window's material; 0 = legacy Additive material
+        public bool followColor;                       // Particle Color Follow V1: the window's bursts all come from glyphs of this colour (layer.colorMode == FollowLyric)
+        public Color color;                            // the hue (LyricParticleHdr.FollowHue) every burst of a followColor window shares
         public string MaterialKey { get { return LyricParticleHdr.MaterialKey(hdrIntensity); } }
         public float Length { get { return end - start; } }
     }
@@ -104,6 +107,8 @@ namespace LyricParticleLive
         public int peakParticlesGlobal, sumOfSystemPeaks, systemCount;
         public int particleMaterials;                    // D3B-4A: distinct particle materials (all legacy windows share one; HDR windows share one per intensity)
         public int hdrSystems;                           // Particle Systems that use the HDR shader
+        internal int followMissing;                      // glyphs of FollowLyric layers whose colour is unknown (already reported as errors)
+        public int followWindows, followColors;          // Particle Color Follow V1: Particle Systems of FollowLyric layers, and the distinct glyph hues (summed over emitters)
         public bool IsValid { get { return errors.Count == 0; } }
 
         // Where the events went, per track and per layer. "omitted" = left out on purpose by the budget preset (always 0 for Full).
@@ -152,7 +157,8 @@ namespace LyricParticleLive
 
         // events: from LyricGpuEvents.Build or LyricFusionTsv.Parse. trackNames: names of the enabled tracks in export order (planTrack index).
         // Never trims silently: limit violations are errors and the plan is not usable.
-        public static LyricFusionPlan Plan(IList<LyricGpuEvent> events, LyricParticleFusionSettings settings, float duration, IList<string> trackNames)
+        // glyphColors: "planTrack|line|character" -> final glyph colour of the GPU lyric. Needed (and used) only by FollowLyric layers.
+        public static LyricFusionPlan Plan(IList<LyricGpuEvent> events, LyricParticleFusionSettings settings, float duration, IList<string> trackNames, IDictionary<string, Color> glyphColors = null)
         {
             var plan = new LyricFusionPlan { duration = duration };
             if (settings == null) { plan.errors.Add("設定がありません。"); return plan; }
@@ -226,7 +232,8 @@ namespace LyricParticleLive
                     if (settings.grouping != LyricParticleGrouping.PerLayer) emitter.planTrack = list[0].planTrack;
                     if (settings.grouping == LyricParticleGrouping.PerLine) emitter.line = list[0].line;
                     emitter.name = LyricExportNaming.Unique(EmitterName(layer, emitter, trackNames), usedNames);
-                    BuildWindows(emitter, list, settings, duration, plan);
+                    if (layer.colorMode == LyricParticleColorMode.FollowLyric) BuildFollowWindows(emitter, list, settings, duration, plan, glyphColors);
+                    else BuildWindows(emitter, list, settings, duration, plan);
                     if (emitter.windows.Count == 0) continue;
                     emitter.peakParticles = Math.Max(1, Peak(Intervals(emitter)));
                     for (int wi = 0; wi < emitter.windows.Count; wi++)
@@ -252,7 +259,7 @@ namespace LyricParticleLive
             FinishArrival(plan);
             plan.trackStats.Sort(delegate (LyricFusionStat a, LyricFusionStat b) { return a.index.CompareTo(b.index); });
             if (plan.maxBurstsPerSystem > LyricFusionLimits.MaxBurstsPerSystem) plan.errors.Add("内部エラー：1つのParticle Systemのバースト数（" + plan.maxBurstsPerSystem + "）がUnityの上限（" + LyricFusionLimits.MaxBurstsPerSystem + "）を超えています。");
-            if (plan.eventsMatched - plan.eventsOmitted != plan.burstsTotal) plan.errors.Add("内部エラー：粒子演出の対象イベント " + plan.eventsMatched + " 件のうち、プリセットで省略した " + plan.eventsOmitted + " 件を除いてバーストになったのは " + plan.burstsTotal + " 件です（欠落）。");
+            if (plan.followMissing == 0 && plan.eventsMatched - plan.eventsOmitted != plan.burstsTotal) plan.errors.Add("内部エラー：粒子演出の対象イベント " + plan.eventsMatched + " 件のうち、プリセットで省略した " + plan.eventsOmitted + " 件を除いてバーストになったのは " + plan.burstsTotal + " 件です（欠落）。");
             if (plan.burstsTotal > settings.maxBurstsTotal) plan.errors.Add("バースト総数（" + plan.burstsTotal + "）が上限（" + settings.maxBurstsTotal + "）を超えました。");
             var all = new List<float[]>();
             foreach (var e in plan.emitters) all.AddRange(Intervals(e));
@@ -264,6 +271,39 @@ namespace LyricParticleLive
             if (plan.systemCount > settings.softMaxParticleSystems)
                 plan.warnings.Add("Particle System数（" + plan.systemCount + "）が目安（" + settings.softMaxParticleSystems + "）を超えています。演出は自動では削除しません。BalancedまたはLightのプリセット、間引き、グルーピング（PerLayer）、アクセント範囲を見直してください。");
             return plan;
+        }
+
+        // Particle Color Follow V1: the events of a FollowLyric emitter are first grouped by the hue of their glyph (same hue = same group, in order of first
+        // appearance), then every group is cut into windows exactly like a normal emitter (<= 8 bursts, same lead / gap rules). Events keep their time, position,
+        // count and lifetime; only events of different hues end up in different Particle Systems. A glyph without a known colour is an error, never a guess.
+        static void BuildFollowWindows(LyricFusionEmitter emitter, List<LyricGpuEvent> list, LyricParticleFusionSettings s, float duration, LyricFusionPlan plan, IDictionary<string, Color> glyphColors)
+        {
+            var order = new List<string>(); var parts = new Dictionary<string, List<LyricGpuEvent>>(); var hues = new Dictionary<string, Color>();
+            var missing = new HashSet<string>();
+            foreach (var e in list)
+            {
+                string gk = e.planTrack + "|" + e.line + "|" + e.character; Color c;
+                if (glyphColors == null || !glyphColors.TryGetValue(gk, out c))
+                {
+                    if (missing.Add(gk)) { plan.followMissing++; plan.errors.Add("レイヤー「" + emitter.layer.name + "」はFollowLyricですが、文字（トラック" + e.planTrack + " / 行" + e.line + " / 文字" + e.character + "）の色を取得できません。"); }
+                    continue;
+                }
+                Color hue = LyricParticleHdr.FollowHue(c); string ck = LyricParticleHdr.ColorKey(hue);
+                List<LyricGpuEvent> part;
+                if (!parts.TryGetValue(ck, out part)) { part = new List<LyricGpuEvent>(); parts[ck] = part; order.Add(ck); hues[ck] = hue; }
+                part.Add(e);
+            }
+            if (missing.Count > 0) return;
+            foreach (string ck in order)
+            {
+                int before = emitter.windows.Count;
+                BuildWindows(emitter, parts[ck], s, duration, plan);
+                for (int i = before; i < emitter.windows.Count; i++) { emitter.windows[i].followColor = true; emitter.windows[i].color = hues[ck]; }
+            }
+            var sorted = emitter.windows.OrderBy(w => w.start).ToList();   // stable: windows of different hues overlap in time
+            emitter.windows.Clear(); emitter.windows.AddRange(sorted);
+            plan.followWindows += emitter.windows.Count;
+            plan.followColors += order.Count;
         }
 
         // D3B-4A: the burst time that makes the particles of a layer END at the glyph's Assembled time (they live `lifetime`), but never before the

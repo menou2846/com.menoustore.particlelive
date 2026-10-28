@@ -81,6 +81,7 @@ namespace UnityEditor
     {
         public static string GetAssetPath(UnityEngine.Object o) { return ""; }
         public static string GenerateUniqueAssetPath(string p) { return p; }
+        public static string CreateFolder(string parent, string name) { return "guid"; }
         public static bool IsValidFolder(string p) { return true; }
         public static T LoadAssetAtPath<T>(string p) where T : UnityEngine.Object { return null; }
         public static string MoveAsset(string a, string b) { return ""; }
@@ -145,6 +146,7 @@ namespace UnityEngine
     public sealed class Keyframe { public float time, value; }
     public sealed class AnimationCurve { public Keyframe[] keys; }
     public sealed class AnimationClip : Object { public float length; }
+    public static class JsonUtility { public static string ToJson(object o) { return ""; } public static T FromJson<T>(string s) { return default(T); } }
     public static class Application { public static string dataPath = "/p/Assets"; }
 }
 
@@ -168,6 +170,7 @@ namespace UnityEditor
         public static UnityEngine.GameObject SaveAsPrefabAsset(UnityEngine.GameObject root, string path, out bool success) { success = true; return root; }
         public static void UnloadPrefabContents(UnityEngine.GameObject root) { }
     }
+    public static class SessionState { public static void SetString(string k, string v) { } public static string GetString(string k, string d) { return d; } }
     public static class Selection { public static UnityEngine.Object activeObject; }
 }
 namespace UnityEditor.Animations

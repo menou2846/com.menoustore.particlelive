@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Particle Color Follow V1: Particle Fusionの各レイヤーに `colorMode`（`Fixed` = 従来の固定色 / `FollowLyric` = 元の歌詞文字の最終色に追従）を追加。既存の設定・プリセットは Fixed のまま。show/1 の `particles.layers[].colorMode`（`fixed` / `followLyric`）から指定できる。同じ色のイベントは同じParticle Systemにまとめ、色が違うものだけ分ける（イベント時刻・位置・粒子数・寿命は不変）。詳細は `Documentation~/ParticleColorFollow_V1_JA.md`
 - AI Director V2 Phase A: Creative Direction Guide V1（日英ペア配置・斜め配置・タイポグラフィ・動きと時間・粒子と発光・全体バランスの設計指針）を `Documentation~/CreativeDirectionGuide_V1_JA.md` に追加し、統合制作のAIプロンプトへ自動で挿入するようにした。推奨であり固定パターンではなく、show/1のスキーマ・挙動は変更なし。
 - AI Director V2 Phase 3: 統合制作ウィンドウから、GPU歌詞・Typography・Visual/HDR・Particle Fusion・Spatial FXを1つのPrefab（ルートAnimator 1つ・共通クリップ 1つ）として出力できるようにした。出力前の検証、新規フォルダーへの出力、失敗時の削除、読み戻し検証つき。既存の個別出力UIは維持。差分プレビューの Spatial FX（`matchLineLength`）の時刻表示を、出力時刻に合わせて修正。詳細は `Documentation~/AiDirectorV2_Phase3_JA.md`
 - AI Director V2 Phase 2: 統合制作ウィンドウ（`Meno Tools > Lyric Particle Live > AI Director > 統合制作（show/1）`）を追加。プロンプト生成・JSON検証・演出の流れと正確な差分のプレビュー・Undo対応の一括適用（mood/1の方針 → show/1の明示値の順。途中失敗時は全て復元）。旧mood/1画面は互換のため維持。Prefab出力は次Phase。詳細は `Documentation~/AiDirectorV2_Phase2_JA.md`

@@ -52,6 +52,7 @@ namespace LyricParticleLive
 
         public static readonly string[] VisualStyleIds = { "normal", "glow", "outline", "outlineGlow" };   // order = LyricGlyphStyle
         public static readonly string[] DensityIds = { "standard5k", "high10k", "large30k", "huge50k" };   // order = LyricParticleHdrPresets.Density
+        public static readonly string[] ColorModeIds = { "fixed", "followLyric" };   // order = LyricParticleColorMode
         public static readonly string[] BudgetIds = LyricMoodSchema.BudgetIds;
         public static readonly string[] LookIds = LyricMoodSchema.LookIds;
 
@@ -138,7 +139,8 @@ namespace LyricParticleLive
         {
             B("enabled", "レイヤーの有効/無効"),
             I("track", -1, 1000, "対象トラック。-1=全トラック。showのtracks[].trackと同じ番号"),
-            C("color", true, "粒子の色"), F("brightness", 0, 8, "色の明るさ倍率"),
+            E("colorMode", ColorModeIds, "粒子の色の決め方。fixed=color の固定色（従来）、followLyric=元の歌詞文字の最終色に自動で追従（色相を保つ。color は使われない）"),
+            C("color", true, "粒子の色（colorMode が fixed のとき）"), F("brightness", 0, 8, "色の明るさ倍率"),
             I("count", 0, 500, "1イベントあたりの粒子数"),
             F("size", .001f, 2, "粒子の大きさ（m）"), F("sizeVariation", 0, 1, "大きさのばらつき"),
             F("lifetime", .02f, 10, "寿命（秒）"), F("lifetimeVariation", 0, 1, "寿命のばらつき"),

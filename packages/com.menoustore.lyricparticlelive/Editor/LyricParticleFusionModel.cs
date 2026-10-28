@@ -16,6 +16,14 @@ namespace LyricParticleLive
         Flash     // a few large, short-lived soft glows
     }
 
+    // Where a layer's particle colour comes from. Fixed = the layer's own colour (every existing asset and preset). FollowLyric = the final colour of the
+    // glyph the event belongs to (Visual character colour > line colour > lyric colour, as baked into the GPU lyric), hue-preserving; see LyricParticleHdr.FollowHue.
+    public enum LyricParticleColorMode
+    {
+        Fixed,
+        FollowLyric
+    }
+
     public enum LyricParticleGrouping
     {
         PerLayer,   // one emitter per layer (fewest Particle Systems)
@@ -138,6 +146,8 @@ namespace LyricParticleLive
         public int inkPoints = 96;             // ink points baked per glyph (the Mesh vertices of the window)
         public float inkTimeTolerance = .05f;  // s; events of one window may differ by at most this much (their glyphs share one Mesh, see the doc)
         public float inkRadius = .1f;          // m; Gather: particles start this far out along the tile direction and fly in to the ink point
+        // Particle Color Follow V1 (appended: older assets load as Fixed). FollowLyric = the colour of the glyph each event belongs to; `color` is then unused.
+        public LyricParticleColorMode colorMode = LyricParticleColorMode.Fixed;
 
         public LyricParticleLayer Copy()
         {
