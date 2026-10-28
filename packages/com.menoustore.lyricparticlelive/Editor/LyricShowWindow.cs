@@ -16,7 +16,7 @@ namespace LyricParticleLive
     {
         const int MaxRows = 400;
         const string SessionKey = "LyricParticleLive.AIDirector.ProductionDraft.V1";
-        const int DraftVersion = 3;
+        const int DraftVersion = 4;
         static readonly string[] Steps = { "全工程", "1 曲・トラック", "2 AI指示", "3 JSON・差分", "4 動きプレビュー", "5 Prefab出力" };
 
         // Persist only on this PC and in this Unity project; no scene or asset writes.
@@ -71,6 +71,10 @@ namespace LyricParticleLive
             public bool audioAttached, useMood;
             public bool foldTargets, foldAdvancedTargets, foldPrompt, foldAnswer, foldOutput;
             public List<int> excluded;
+            public int visualPostMode;
+            public float bloomStrength, bloomThreshold, bloomRadius;
+            public bool useCustomPreviewProfile;
+            public string customPreviewProfileGuid, customPreviewProfilePath;
         }
         static readonly string[] Tabs = { "演出の流れ", "差分（正確な一覧）", "警告・未反映" };
 
@@ -113,6 +117,14 @@ namespace LyricParticleLive
         bool visualPrepared, visualProposed, visualOwnsAudio;
         string visualError;
         float visualZoom = 1f;
+        // Reuse the same two PPS paths as the original LyricPreviewWindow.
+        readonly LyricProfilePreview visualProfilePreview = new LyricProfilePreview();
+        readonly LyricPreviewBloom visualBloom = new LyricPreviewBloom();
+        [SerializeField] int visualPostMode = 2; // none / approximate bloom / existing Post-process Profile
+        [SerializeField] float visualBloomStrength = .8f, visualBloomThreshold = .65f, visualBloomRadius = 2f;
+        [SerializeField] bool visualCustomProfileEnabled;
+        [SerializeField] UnityEngine.Object visualCustomProfile;
+        string visualProfileIssue;
 
         [MenuItem("Meno Tools/Lyric Particle Live/AI Director（統合制作）", false, 100)]
         public static void Open()
@@ -135,6 +147,8 @@ namespace LyricParticleLive
             Undo.undoRedoPerformed -= OnChanged;
             EditorApplication.update -= VisualTick;
             ReleaseVisual();
+            visualProfilePreview.Dispose();
+            visualBloom.Dispose();
             if (visualRenderer != null) visualRenderer.Cleanup();
             visualRenderer = null;
             ResetDefaultFusion();
@@ -161,7 +175,12 @@ namespace LyricParticleLive
                 useMood = useMood, excluded = excluded == null ? new List<int>() : new List<int>(excluded),
                 outputFolder = outputFolder, prefabName = prefabName,
                 foldTargets = foldTargets, foldAdvancedTargets = foldAdvancedTargets,
-                foldPrompt = foldPrompt, foldAnswer = foldAnswer, foldOutput = foldOutput
+                foldPrompt = foldPrompt, foldAnswer = foldAnswer, foldOutput = foldOutput,
+                visualPostMode = visualPostMode, bloomStrength = visualBloomStrength,
+                bloomThreshold = visualBloomThreshold, bloomRadius = visualBloomRadius,
+                useCustomPreviewProfile = visualCustomProfileEnabled,
+                customPreviewProfileGuid = GuidOf(visualCustomProfile),
+                customPreviewProfilePath = visualCustomProfile ? AssetDatabase.GetAssetPath(visualCustomProfile) : ""
             };
             string raw = JsonUtility.ToJson(draft), key = ProjectDraftKey();
             SessionState.SetString(key, raw);
@@ -219,6 +238,15 @@ namespace LyricParticleLive
                 foldTargets = draft.foldTargets; foldAdvancedTargets = draft.foldAdvancedTargets;
                 foldPrompt = draft.foldPrompt; foldAnswer = draft.foldAnswer; foldOutput = draft.foldOutput;
             }
+            if (draft.version >= 4)
+            {
+                visualPostMode = Math.Max(0, Math.Min(2, draft.visualPostMode));
+                visualBloomStrength = Mathf.Clamp(draft.bloomStrength, 0f, 3f);
+                visualBloomThreshold = Mathf.Clamp(draft.bloomThreshold, 0f, .99f);
+                visualBloomRadius = Mathf.Clamp(draft.bloomRadius, .5f, 6f);
+                visualCustomProfileEnabled = draft.useCustomPreviewProfile;
+                visualCustomProfile = DraftAsset<UnityEngine.Object>(draft.customPreviewProfileGuid, draft.customPreviewProfilePath);
+            }
             // Validation, diff, preview and export preflight MUST be rerun after reopening.
             Invalidate();
             Say("制作下書きを復元しました。JSONは再検証してから適用してください。", MessageType.Info);
@@ -233,6 +261,10 @@ namespace LyricParticleLive
             excluded.Clear();
             outputFolder = "Assets"; prefabName = "";
             tab = 0;
+            // Each performance has its own saved preview preferences, do not carry a different song's PPS profile.
+            visualPostMode = 2; visualBloomStrength = .8f; visualBloomThreshold = .65f; visualBloomRadius = 2f;
+            visualCustomProfileEnabled = false; visualCustomProfile = null;
+            visualProfilePreview.Dispose(); visualBloom.Dispose();
             Invalidate();
         }
 
@@ -504,6 +536,7 @@ namespace LyricParticleLive
             visualPrepared = false;
             visualProposed = false;
             visualError = null;
+            visualProfileIssue = null;
         }
 
         void StartVisualAudio()
@@ -582,7 +615,7 @@ namespace LyricParticleLive
         {
             EditorGUILayout.BeginVertical(EditorStyles.helpBox);
             GUILayout.Label("4. 動きのプレビュー", EditorStyles.boldLabel);
-            EditorGUILayout.HelpBox("歌詞の位置・時間・動きの簡易プレビューです。GPU文字の色、Typography、InkMesh、Particle Fusion、Spatial FX、Bloomはここでは再現しません。", MessageType.Info);
+            EditorGUILayout.HelpBox("歌詞の時間・文字モーションを確認する簡易プレビューです。ポストプロセスは元の歌詞プレビューと同じ方式で表示しますが、GPU文字のHDR色・Typography・InkMesh・Particle Fusion・Spatial FXの最終出力は再現しません。", MessageType.Info);
             EditorGUILayout.BeginHorizontal();
             using (new EditorGUI.DisabledScope(!performance))
                 if (GUILayout.Button("現在の演出を表示", GUILayout.Height(26))) RebuildVisual(false);
@@ -591,6 +624,7 @@ namespace LyricParticleLive
             using (new EditorGUI.DisabledScope(!canPreviewPlan))
                 if (GUILayout.Button("AI案を仮表示（文字モーションのみ）", GUILayout.Height(26))) RebuildVisual(true);
             EditorGUILayout.EndHorizontal();
+            DrawVisualPostEffects();
             if (!string.IsNullOrEmpty(visualError))
                 EditorGUILayout.HelpBox(visualError, MessageType.Warning);
             // A changed JSON/mood selection invalidates the temporary AI proposal immediately.
@@ -629,12 +663,88 @@ namespace LyricParticleLive
             EditorGUILayout.EndVertical();
         }
 
+
+        // A performance can have multiple Songs and therefore multiple previewProfiles.
+        // Prefer the Original track's Profile, as it is usually the main song; never modify
+        // any LyricSong's previewProfile when the operator chooses a different one here.
+        UnityEngine.Object VisualDefaultProfile(out string sourceName, out bool conflicting)
+        {
+            sourceName = null;
+            conflicting = false;
+            if (!performance) return null;
+            var profiles = performance.tracks
+                .Where((t, i) => t != null && t.enabled && t.previewVisible && t.song &&
+                    !excluded.Contains(i) && t.song.previewProfile)
+                .OrderBy(t => t.role == LyricTrackRole.Original ? 0 : 1).ToList();
+            if (profiles.Count == 0) return null;
+            var preferred = profiles[0];
+            sourceName = string.IsNullOrEmpty(preferred.name) ? preferred.song.name : preferred.name;
+            conflicting = profiles.Any(t => t.song.previewProfile != preferred.song.previewProfile);
+            return preferred.song.previewProfile;
+        }
+
+        UnityEngine.Object VisualEffectiveProfile()
+        {
+            if (visualCustomProfileEnabled) return visualCustomProfile;
+            string ignored;
+            bool unused;
+            return VisualDefaultProfile(out ignored, out unused);
+        }
+
+        void DrawVisualPostEffects()
+        {
+            int nextMode = EditorGUILayout.Popup("ポストプロセス", visualPostMode,
+                new[] { "なし", "簡易ブルーム", "既存プロファイル" });
+            if (nextMode != visualPostMode)
+            {
+                visualPostMode = nextMode;
+                visualProfilePreview.Dispose();
+                if (visualPostMode != 1) visualBloom.Dispose();
+                visualProfileIssue = null;
+                Repaint();
+            }
+            if (visualPostMode == 1)
+            {
+                visualBloomStrength = EditorGUILayout.Slider("光の強さ", visualBloomStrength, 0f, 3f);
+                visualBloomThreshold = EditorGUILayout.Slider("光る明るさの境界", visualBloomThreshold, 0f, .99f);
+                visualBloomRadius = EditorGUILayout.Slider("光の広がり", visualBloomRadius, .5f, 6f);
+                EditorGUILayout.LabelField("元の歌詞プレビューと同じ簡易Bloomです。VRChatワールドのBloomとは異なります。", EditorStyles.wordWrappedMiniLabel);
+            }
+            else if (visualPostMode == 2)
+            {
+                string sourceName;
+                bool conflicting;
+                var defaultProfile = VisualDefaultProfile(out sourceName, out conflicting);
+                if (conflicting)
+                    EditorGUILayout.HelpBox("対象トラックのPost-process Profileが異なります。既定では「" +
+                        sourceName + "」のProfileを使用します。", MessageType.Warning);
+                else if (defaultProfile)
+                    EditorGUILayout.LabelField("自動選択: 「" + sourceName + "」のProfile", EditorStyles.wordWrappedMiniLabel);
+
+                visualCustomProfileEnabled = EditorGUILayout.ToggleLeft("別のProfileを指定（歌詞Assetは変更しない）", visualCustomProfileEnabled);
+                if (!LyricProfilePreview.Available)
+                    EditorGUILayout.HelpBox("既存プロファイル表示にはUnity公式Post Processing（com.unity.postprocessing）が必要です。未導入の場合はPackage Managerで確認してください。", MessageType.Warning);
+                else if (visualCustomProfileEnabled)
+                    visualCustomProfile = EditorGUILayout.ObjectField("Profile", visualCustomProfile, LyricProfilePreview.ProfileType, false);
+                if (visualCustomProfileEnabled && !visualCustomProfile)
+                    EditorGUILayout.HelpBox("Profileを指定してください。指定するまではポストエフェクトなしで表示します。", MessageType.Info);
+                else if (!visualCustomProfileEnabled && !defaultProfile)
+                    EditorGUILayout.HelpBox("対象トラックのLyricSongにpreviewProfileがありません。歌詞プレビュー側で設定するか、別のProfileを指定してください。", MessageType.Info);
+                if (!string.IsNullOrEmpty(visualProfileIssue))
+                    EditorGUILayout.HelpBox(visualProfileIssue, MessageType.Warning);
+            }
+        }
+
         void RenderVisual(Rect rect)
         {
             bool opened = false;
             try
             {
                 if (visualRenderer == null) visualRenderer = new PreviewRenderUtility();
+                visualRenderer.camera.allowHDR = true;
+                // The official Profile is applied directly to the preview Camera before rendering.
+                // Modes None and Simple Bloom actively detach any previously configured Profile.
+                visualProfilePreview.TryConfigure(visualRenderer, visualPostMode == 2 ? VisualEffectiveProfile() : null, out visualProfileIssue);
                 visualRenderer.BeginPreview(rect, EditorStyles.helpBox); opened = true;
                 Bounds bounds;
                 if (!visualSession.TryGetBounds(out bounds)) bounds = new Bounds(Vector3.zero, new Vector3(1f, 1f, 1f));
@@ -651,7 +761,10 @@ namespace LyricParticleLive
                 visualSession.Draw(visualRenderer, visualClock.Time);
                 visualRenderer.Render(true);
                 var frame = visualRenderer.EndPreview(); opened = false;
-                GUI.DrawTexture(rect, frame, ScaleMode.StretchToFill, false);
+                // Simple Bloom is a post-pass over the rendered frame, exactly as in LyricPreviewWindow.
+                GUI.DrawTexture(rect, visualPostMode == 1
+                    ? visualBloom.Apply(frame, visualBloomStrength, visualBloomThreshold, visualBloomRadius)
+                    : frame, ScaleMode.StretchToFill, false);
             }
             catch (Exception ex) { visualError = ex.GetBaseException().Message; }
             finally { if (opened) visualRenderer.EndPreview(); }
