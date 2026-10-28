@@ -391,6 +391,52 @@ static class InkEmissionTests
         Console.WriteLine("c15 peaks: arrive-only " + arrOld.peakParticlesGlobal + " -> " + arrNew.peakParticlesGlobal + ", whole plan " + allOld.peakParticlesGlobal + " -> " + allNew.peakParticlesGlobal + ", emitted " + emitted(allOld) + " -> " + emitted(allNew));
     }
 
+    // Unity emits every particle of a Mesh-shaped burst from a vertex of the WHOLE Mesh of its Particle System, so a window whose Mesh holds the ink of
+    // several glyphs lets each burst emit from the others' ink. perGlyph windows hold one glyph: the Mesh then only has that glyph's ink.
+    // The same bursts (times, counts, ink times) must come out, only the window split changes.
+    static void WindowPurityTests()
+    {
+        var layout = Layout(); var events = LyricGpuEvents.Build(layout.glyphs); var atlas = Ring();
+        var glyphs = new Dictionary<string, LyricGpuGlyph>();
+        foreach (var g in layout.glyphs) glyphs[LyricInkSampler.GlyphKey(g)] = g;
+        Func<LyricFusionWindow, int> glyphsIn = w => w.bursts.Select(b => b.track + "|" + b.line + "|" + b.character).Distinct().Count();
+        Func<LyricFusionPlan, IEnumerable<LyricFusionWindow>> inkWindows = p => p.emitters.Where(e => e.layer.shape == LyricParticleShape.InkMesh).SelectMany(e => e.windows);
+
+        var sMixed = LyricParticleFusionSettings.CreateDefault(); LyricParticleHdrPresets.ApplyInkDensity(sMixed, LyricParticleHdrPresets.Density.Standard5k);
+        var sPure = LyricParticleFusionSettings.CreateDefault(); LyricParticleHdrPresets.ApplyInkDensity(sPure, LyricParticleHdrPresets.Density.Standard5k);
+        foreach (var l in sPure.layers) if (l.shape == LyricParticleShape.InkMesh) l.inkPerGlyph = true;
+        var mixed = LyricFusionPlanner.Plan(events, sMixed, layout.duration, Names);
+        var pure = LyricFusionPlanner.Plan(events, sPure, layout.duration, Names);
+
+        // the mixed plan really does share Meshes between glyphs (the bug), and the Mesh cloud of such a window really contains other glyphs' ink
+        var mixedWin = inkWindows(mixed).Where(w => glyphsIn(w) > 1).ToList();
+        T.Ok(mixedWin.Count > 0, "purity: the default plan has ink windows shared by several glyphs (" + mixedWin.Count + " of " + inkWindows(mixed).Count() + ")");
+        var mixedErrs = new List<string>();
+        var cloudMixed = LyricInkSampler.BuildCloud(mixedWin[0], sMixed.layers.First(l => l.shape == LyricParticleShape.InkMesh), glyphs, atlas, mixedErrs);
+        T.Ok(cloudMixed.glyphs.Count > 1 && cloudMixed.glyphOfPoint.Distinct().Count() > 1, "purity: a shared Mesh holds the ink of more than one glyph (the cross-glyph emission)");
+
+        // the per-glyph plan: no window mixes glyphs, and its Mesh cloud holds one glyph only
+        T.Ok(inkWindows(pure).All(w => glyphsIn(w) == 1), "purity: every ink window of a per-glyph layer holds the bursts of one glyph");
+        var pureErrs = new List<string>();
+        bool cloudsPure = true;
+        foreach (var w in inkWindows(pure).Take(40))
+        {
+            var cloud = LyricInkSampler.BuildCloud(w, sPure.layers.First(l => l.shape == LyricParticleShape.InkMesh), glyphs, atlas, pureErrs);
+            if (cloud.glyphs.Count != 1 || cloud.glyphOfPoint.Any(i => i != 0)) cloudsPure = false;
+        }
+        T.Ok(cloudsPure && pureErrs.Count == 0, "purity: the Mesh cloud of a per-glyph window holds only that glyph's points");
+
+        // nothing else changes: same bursts (absolute time, count, ink time) and the same total
+        Func<LyricFusionPlan, string> bursts = p => string.Join(";", p.emitters.SelectMany(e => e.windows).SelectMany(w => w.bursts)
+            .Select(b => b.absolute.ToString("R") + "/" + b.count + "/" + b.inkTime.ToString("R") + "/" + b.track + "|" + b.line + "|" + b.character).OrderBy(x => x, StringComparer.Ordinal));
+        T.Ok(pure.IsValid && mixed.IsValid, "purity: both plans are valid");
+        T.Ok(bursts(pure) == bursts(mixed) && pure.burstsTotal == mixed.burstsTotal, "purity: the per-glyph plan keeps every burst time, count, ink time and glyph (" + pure.burstsTotal + ")");
+        T.Ok(pure.maxBurstsPerSystem <= 8, "purity: still at most 8 bursts per Particle System");
+        int mixedInk = inkWindows(mixed).Count(), pureInk = inkWindows(pure).Count();
+        Console.WriteLine("purity: ink windows " + mixedInk + " -> " + pureInk + " (mixed glyph windows " + mixedWin.Count + " -> 0), systems " + mixed.systemCount + " -> " + pure.systemCount
+            + ", ink vertices " + mixed.inkVertices + " -> " + pure.inkVertices + ", peak particles " + mixed.peakParticlesGlobal + " -> " + pure.peakParticlesGlobal);
+    }
+
     public static void Run()
     {
         SamplerTests();
@@ -400,5 +446,6 @@ static class InkEmissionTests
         TriangleTests();
         ArrivalTimingTests();
         C15Tests();
+        WindowPurityTests();
     }
 }
