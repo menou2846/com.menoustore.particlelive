@@ -13,7 +13,7 @@ namespace LyricParticleLive
     public sealed class LyricMotionKnowledgeWindow : EditorWindow
     {
         const string RelativePath = "Assets/LyricLiveMotionLibrary/MotionKnowledge.json";
-        static readonly string[] Tabs = { "参考作品", "観察記録", "演出レシピ", "Unity検証" };
+        static readonly string[] Tabs = { "参考作品", "観察記録", "演出レシピ", "実装対応", "Unity検証" };
         static readonly string[] StatusLabels = { "候補（未確認）", "外部AI解析（未検証）", "映像を自分で確認" };
         static readonly string[] CapabilityLabels = { "既存機能で対応", "既存機能で一部近似", "将来の拡張が必要" };
         static readonly string[] TestLabels = { "未検証", "Unity Editorで確認", "VRChat実機で確認" };
@@ -145,7 +145,7 @@ namespace LyricParticleLive
             GUILayout.Label("Motion Knowledge Library  /  作品・観察・レシピ・実機評価", EditorStyles.boldLabel);
             EditorGUILayout.LabelField("映像の事実・推測・制作レシピを分離して蓄積。外部解析の候補は検証済みとみなしません。", EditorStyles.wordWrappedMiniLabel);
             EditorGUILayout.LabelField("作品 " + library.references.Count + "  / 観察 " + library.observations.Count +
-                "  / レシピ " + library.recipes.Count + "  / 検証 " + library.feedback.Count +
+                "  / レシピ " + library.recipes.Count + "  / 対応 " + library.capabilities.Count + "  / 検証 " + library.feedback.Count +
                 (dirty ? "   ● 未保存" : ""), EditorStyles.miniLabel);
             EditorGUILayout.BeginHorizontal();
             if (GUILayout.Button("保存", GUILayout.Width(90))) Save(true);
@@ -209,6 +209,9 @@ namespace LyricParticleLive
                     Matches(x.id, x.title, x.family, x.intention)))
                     Row(r.id, r.title, r.capability);
             }
+            else if (currentTab == 3)
+                foreach (var c in library.capabilities.Where(x => Matches(x.id, x.feature, x.mapping, x.limits)))
+                    Row(c.id, c.feature, c.status);
             else
                 foreach (var f in library.feedback.Where(x => Matches(x.id, x.recipeId, x.project, x.result)))
                     Row(f.id, f.recipeId + "  " + f.project, f.status);
@@ -227,6 +230,7 @@ namespace LyricParticleLive
             if (currentTab == 0) DrawReference(library.references.FirstOrDefault(x => x.id == selectedId));
             else if (currentTab == 1) DrawObservation(library.observations.FirstOrDefault(x => x.id == selectedId));
             else if (currentTab == 2) DrawRecipe(library.recipes.FirstOrDefault(x => x.id == selectedId));
+            else if (currentTab == 3) DrawCapability(library.capabilities.FirstOrDefault(x => x.id == selectedId));
             else DrawFeedback(library.feedback.FirstOrDefault(x => x.id == selectedId));
         }
 
@@ -305,6 +309,7 @@ namespace LyricParticleLive
             r.status = Choice("根拠の状態", r.status, LyricMotionKnowledge.EvidenceStatuses, StatusLabels);
             r.capability = Choice("現行実装への対応", r.capability, LyricMotionKnowledge.CapabilityStatuses, CapabilityLabels);
             r.observationIds = EditorGUILayout.TextField("関連する観察ID（カンマ区切り）", r.observationIds);
+            r.capabilityIds = EditorGUILayout.TextField("関連するCapability ID（カンマ区切り）", r.capabilityIds);
             r.intention = Area("使う場面・狙い", r.intention);
             r.motion = Area("文字の動き（登場/中間/退場）", r.motion, 70);
             r.typography = Area("文字・レイアウト", r.typography);
@@ -323,11 +328,39 @@ namespace LyricParticleLive
                 status = "AI Directorを開き、演出希望にレシピを渡しました（自動適用はしません）。";
             }
             GUILayout.Label("検証記録 " + library.feedback.Count(x => x.recipeId == r.id) + " 件", EditorStyles.miniLabel);
+            if (GUILayout.Button("関連Capabilityを開く"))
+            {
+                string cap = LyricMotionKnowledge.Ids(r.capabilityIds).FirstOrDefault();
+                if (!string.IsNullOrEmpty(cap)) { currentTab = 3; selectedId = cap; }
+                else status = "このレシピにはCapabilityの紐付けがありません。";
+            }
             if (GUILayout.Button("このレシピのUnity検証記録を追加")) AddFeedback(r.id);
             if (GUILayout.Button("レシピを削除"))
             {
                 if (library.feedback.Any(x => x.recipeId == r.id)) status = "検証記録から参照中です。先に検証記録を整理してください。";
                 else if (ConfirmDelete(r.title)) { library.recipes.Remove(r); selectedId = ""; dirty = true; }
+            }
+        }
+
+        void DrawCapability(MotionCapability c)
+        {
+            if (c == null) { EditorGUILayout.LabelField("実装対応を選択するか追加してください。"); return; }
+            GUILayout.Label("実装対応  /  " + c.id, EditorStyles.boldLabel);
+            EditorGUI.BeginChangeCheck();
+            c.feature = EditorGUILayout.TextField("Unity機能名", c.feature);
+            c.status = Choice("現行の実装状態", c.status, LyricMotionKnowledge.CapabilityStatuses, CapabilityLabels);
+            c.mapping = Area("現在のAPI・show/1項目との対応（正確なIDのみ記載）", c.mapping, 85);
+            c.limits = Area("できないこと・VRChatの負荷や制約", c.limits, 85);
+            c.note = Area("Unity実機の検証メモ", c.note, 65);
+            if (EditorGUI.EndChangeCheck()) dirty = true;
+            GUILayout.Label("このCapabilityを参照するレシピ " +
+                library.recipes.Count(r => LyricMotionKnowledge.Ids(r.capabilityIds).Contains(c.id)) + " 件",
+                EditorStyles.miniLabel);
+            if (GUILayout.Button("Capabilityを削除"))
+            {
+                if (library.recipes.Any(r => LyricMotionKnowledge.Ids(r.capabilityIds).Contains(c.id)))
+                    status = "レシピがこのCapabilityを参照しています。レシピとの紐付けを整理してください。";
+                else if (ConfirmDelete(c.feature)) { library.capabilities.Remove(c); selectedId = ""; dirty = true; }
             }
         }
 
@@ -357,6 +390,7 @@ namespace LyricParticleLive
             if (currentTab == 0) AddReference();
             else if (currentTab == 1) AddObservation("");
             else if (currentTab == 2) AddRecipe("");
+            else if (currentTab == 3) AddCapability();
             else AddFeedback("");
         }
 
@@ -387,6 +421,15 @@ namespace LyricParticleLive
             library.recipes.Add(r); currentTab = 2; selectedId = r.id; dirty = true;
         }
 
+        void AddCapability()
+        {
+            var c = new MotionCapability {
+                id = LyricMotionKnowledge.UniqueId(library.capabilities.Select(x => x.id), "cap"),
+                feature = "新しい技術対応", status = "future"
+            };
+            library.capabilities.Add(c); currentTab = 3; selectedId = c.id; dirty = true;
+        }
+
         void AddFeedback(string recipeId)
         {
             if (library.recipes.Count == 0) { status = "先にレシピを作成してください。"; return; }
@@ -395,7 +438,7 @@ namespace LyricParticleLive
                 recipeId = string.IsNullOrEmpty(recipeId) ? library.recipes[0].id : recipeId,
                 project = "制作曲 / Unity 2022.3", status = "not_tested"
             };
-            library.feedback.Add(f); currentTab = 3; selectedId = f.id; dirty = true;
+            library.feedback.Add(f); currentTab = 4; selectedId = f.id; dirty = true;
         }
 
         void MergeStarter()
