@@ -76,3 +76,9 @@ AI Directorのshow/1は従来の厳格Schemaと検証・差分・Undoを維持�
 \`bash tests/direction/run.sh\` はEditor UIをMonoの簡易APIスタブでコンパイル確認し、データとAI Directorの既存テストを実行します。**本PR作成時点ではMono実行結果・Unity 2022.3コンパイル・実UI動作・ファイル保存・Domain Reload・VRChat実機は未検証**。Claude Localでこれらを確認し、修正が必要な場合は本ブランチへ積みます。
 
 将来は、この蓄積とUnity/VRChatでの検証結果から候補を推薦し、実装可能な要素のみを検証付きshow/1へ変換するMotion Compilerを追加できます。**本V1は保存・編集・手動選択・自然言語でのAI Director連携まで**で、自動コンパイラや外部動画解析は含みません。
+
+## Stacked PRのテスト分離
+
+PR #15以下を含めて `bash tests/direction/run.sh` を実行した初回CIでは、MonoのEditor UIコンパイルはPASSし、全回帰で **2972 PASS / 1 FAIL** でした。失敗は依存元の既存 `ShowTests` の「show ink: per-glyph and followLyric apply to the planned ink layers with a visible diff」で、本ライブラリのコードではありません。このPRで既存のInkMesh演出を変更して見かけ上テストを通すことはしません。
+
+`MOTION_LIBRARY_ONLY=1 bash tests/direction/run.sh` で **Editor UIコンパイル＋Motion Knowledge Library専用テスト** を独立実行できます。GitHub Actionsはこのモードで必須部分を確認します。フル回帰は従来どおり通常の `bash tests/direction/run.sh` で実行し、未解決の依存元テストは別途追跡します。

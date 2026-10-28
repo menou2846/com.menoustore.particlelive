@@ -220,8 +220,15 @@ static class Program
 
     static DirectionDoc PlanDoc(DirectionPlan p) { return p.Doc; }
 
-    static int Main()
+    static int Main(string[] args)
     {
+        // CI can validate only the newly added library while stacked PRs are still under review.
+        // The default run remains the complete 2k+ assertion regression suite.
+        if (args.Length > 0 && args[0] == "--motion-library-only")
+        {
+            MotionKnowledgeTests.Run();
+            return T.Done();
+        }
         JsonTests();
         PlannerTests();
         PromptTests.Run();

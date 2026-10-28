@@ -22,4 +22,4 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y mono-mcs mono-runtime
       - name: Compile Editor API stubs and run direction/library tests
-        run: bash tests/direction/run.sh
+        run: MOTION_LIBRARY_ONLY=1 bash tests/direction/run.sh

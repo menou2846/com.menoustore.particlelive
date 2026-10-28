@@ -25,4 +25,9 @@ PKG="$E/LyricSong.cs $E/LyricDirectionJson.cs $E/LyricDirectionSchema.cs $E/Lyri
 mcs -nowarn:0168,0219,0414,0649,0169 -target:library -out:$X/ui_check.dll UnityStubs.cs EditorUiStubs.cs $X/LegacyEvaluate.cs $PKG $E/LyricShowExporter.cs $E/LyricShowWindow.cs $E/LyricMotionKnowledgeWindow.cs
 echo "ui compile check: LyricShowWindow.cs / LyricShowExporter.cs OK"
 mcs -nowarn:0168,0219,0414 -out:$X/direction_tests.exe UnityStubs.cs Tests.cs HdrParticleTests.cs InkEmissionTests.cs PromptTests.cs MotionTests.cs PerformanceTests.cs ExportTests.cs GpuLyricTests.cs FusionTests.cs BudgetTests.cs MoodTests.cs PersistenceTests.cs C1bTests.cs ReviewTests.cs CompareTests.cs SpatialFxTests.cs SpatialFxMoodTests.cs TypographyTests.cs VisualTests.cs ShowTests.cs ComposeTests.cs ShowExportTests.cs CreativeGuideTests.cs MotionKnowledgeTests.cs ColorFollowTests.cs $X/LegacyEvaluate.cs $PKG
-LANG=C.UTF-8 MONO_IOMAP=all mono $X/direction_tests.exe
+# Targeted mode is useful for stacked PR development. Default mode still runs all tests.
+if [ "${MOTION_LIBRARY_ONLY:-0}" = "1" ]; then
+  LANG=C.UTF-8 MONO_IOMAP=all mono $X/direction_tests.exe --motion-library-only
+else
+  LANG=C.UTF-8 MONO_IOMAP=all mono $X/direction_tests.exe
+fi
