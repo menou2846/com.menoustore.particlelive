@@ -18,12 +18,20 @@ namespace LyricParticleLive
             visible = "", inference = "", status = "candidate", note = "";
     }
 
+    [Serializable] public sealed class MotionCapability
+    {
+        // A reusable technical mapping; recipes refer to these IDs rather than duplicating
+        // current implementation assumptions in every observation.
+        public string id = "", feature = "", status = "partial", mapping = "",
+            limits = "", note = "";
+    }
+
     [Serializable] public sealed class MotionRecipe
     {
         public string id = "", title = "", family = "", intention = "",
             motion = "", typography = "", particles = "", timing = "",
             capability = "partial", safety = "", status = "candidate",
-            observationIds = "";
+            observationIds = "", capabilityIds = "";
     }
 
     [Serializable] public sealed class MotionFeedback
@@ -37,6 +45,7 @@ namespace LyricParticleLive
         public string schema = LyricMotionKnowledge.Schema;
         public List<MotionReference> references = new List<MotionReference>();
         public List<MotionObservation> observations = new List<MotionObservation>();
+        public List<MotionCapability> capabilities = new List<MotionCapability>();
         public List<MotionRecipe> recipes = new List<MotionRecipe>();
         public List<MotionFeedback> feedback = new List<MotionFeedback>();
     }
@@ -83,12 +92,13 @@ namespace LyricParticleLive
         {
             var e = new List<string>();
             if (doc == null || doc.schema != Schema) { e.Add("Motion Knowledge Libraryのschemaが違います（show/1とは別形式です）。"); return e; }
-            if (doc.references == null || doc.observations == null || doc.recipes == null || doc.feedback == null)
-            { e.Add("references/observations/recipes/feedback は配列が必要です。"); return e; }
+            if (doc.references == null || doc.observations == null || doc.capabilities == null ||
+                doc.recipes == null || doc.feedback == null)
+            { e.Add("references/observations/capabilities/recipes/feedback は配列が必要です。"); return e; }
             if (doc.references.Count > MaxEntries || doc.observations.Count > MaxEntries ||
-                doc.recipes.Count > MaxEntries || doc.feedback.Count > MaxEntries)
+                doc.capabilities.Count > MaxEntries || doc.recipes.Count > MaxEntries || doc.feedback.Count > MaxEntries)
             { e.Add("項目数の上限（各1000件）を超えています。"); return e; }
-            var refs = new HashSet<string>(); var obs = new HashSet<string>();
+            var refs = new HashSet<string>(); var obs = new HashSet<string>(); var caps = new HashSet<string>();
             var recipes = new HashSet<string>(); var feedback = new HashSet<string>();
             foreach (var s in doc.references)
             {
@@ -111,6 +121,15 @@ namespace LyricParticleLive
                 if (!TimeCode(o.start) || !TimeCode(o.end)) e.Add(o.id + ": 時刻はmm:ssまたはhh:mm:ss（または空欄）で記入してください。");
                 foreach (var v in new[] { o.visible, o.inference, o.note }) Error(e, o.id, "text", v, MaxText);
             }
+            foreach (var c in doc.capabilities)
+            {
+                if (c == null) { e.Add("capabilitiesにnullがあります。"); continue; }
+                CheckId(e, "実装対応", c.id, caps);
+                if (string.IsNullOrWhiteSpace(c.feature)) e.Add(c.id + ": 対応機能名が空です。");
+                if (!Has(c.status, CapabilityStatuses)) e.Add(c.id + ": 実装対応状態が不正です。");
+                foreach (var v in new[] { c.feature, c.mapping, c.limits, c.note })
+                    Error(e, c.id, "text", v, MaxText);
+            }
             foreach (var r in doc.recipes)
             {
                 if (r == null) { e.Add("recipesにnullがあります。"); continue; }
@@ -118,13 +137,19 @@ namespace LyricParticleLive
                 if (string.IsNullOrWhiteSpace(r.title)) e.Add(r.id + ": レシピ名が空です。");
                 if (!Has(r.status, EvidenceStatuses)) e.Add(r.id + ": レシピの確認状態が不正です。");
                 if (!Has(r.capability, CapabilityStatuses)) e.Add(r.id + ": 実装状態はsupported/partial/futureです。");
-                foreach (var v in new[] { r.title, r.family, r.intention, r.motion, r.typography, r.particles, r.timing, r.safety, r.observationIds })
+                foreach (var v in new[] { r.title, r.family, r.intention, r.motion, r.typography, r.particles, r.timing, r.safety, r.observationIds, r.capabilityIds })
                     Error(e, r.id, "text", v, MaxText);
                 var seen = new HashSet<string>();
                 foreach (string id in Ids(r.observationIds))
                 {
                     if (!seen.Add(id)) e.Add(r.id + ": 観察IDが重複しています: " + id);
                     if (!obs.Contains(id)) e.Add(r.id + ": 観察IDが見つかりません: " + id);
+                }
+                seen.Clear();
+                foreach (string id in Ids(r.capabilityIds))
+                {
+                    if (!seen.Add(id)) e.Add(r.id + ": Capability IDが重複しています: " + id);
+                    if (!caps.Contains(id)) e.Add(r.id + ": Capability IDが見つかりません: " + id);
                 }
             }
             foreach (var f in doc.feedback)
@@ -171,7 +196,8 @@ namespace LyricParticleLive
             var result = Obj("schema", Schema);
             result.Add("references", WriteArray(d.references, r => Obj("id", r.id, "work", r.work, "creator", r.creator, "url", r.url, "status", r.status, "provenance", r.provenance, "note", r.note)));
             result.Add("observations", WriteArray(d.observations, r => Obj("id", r.id, "referenceId", r.referenceId, "start", r.start, "end", r.end, "visible", r.visible, "inference", r.inference, "status", r.status, "note", r.note)));
-            result.Add("recipes", WriteArray(d.recipes, r => Obj("id", r.id, "title", r.title, "family", r.family, "intention", r.intention, "motion", r.motion, "typography", r.typography, "particles", r.particles, "timing", r.timing, "capability", r.capability, "safety", r.safety, "status", r.status, "observationIds", r.observationIds)));
+            result.Add("capabilities", WriteArray(d.capabilities, r => Obj("id", r.id, "feature", r.feature, "status", r.status, "mapping", r.mapping, "limits", r.limits, "note", r.note)));
+            result.Add("recipes", WriteArray(d.recipes, r => Obj("id", r.id, "title", r.title, "family", r.family, "intention", r.intention, "motion", r.motion, "typography", r.typography, "particles", r.particles, "timing", r.timing, "capability", r.capability, "safety", r.safety, "status", r.status, "observationIds", r.observationIds, "capabilityIds", r.capabilityIds)));
             result.Add("feedback", WriteArray(d.feedback, r => Obj("id", r.id, "recipeId", r.recipeId, "project", r.project, "result", r.result, "problems", r.problems, "status", r.status, "note", r.note)));
             string json = LyricJsonWriter.Write(result);
             // The shared strict parser has a 2MB limit: never save a library that it cannot reopen.
@@ -209,7 +235,7 @@ namespace LyricParticleLive
         public static MotionKnowledgeDocument Deserialize(string json)
         {
             var root = Object(LyricJsonReader.Parse(json), "root");
-            Keys(root, "schema", "references", "observations", "recipes", "feedback");
+            Keys(root, "schema", "references", "observations", "capabilities", "recipes", "feedback");
             if (String(root, "schema") != Schema) throw new LyricJsonException("schemaが違います。show/1をここへ入力しないでください。");
             var d = new MotionKnowledgeDocument();
             foreach (var item in Array(root, "references"))
@@ -231,15 +257,27 @@ namespace LyricParticleLive
                     status = String(o, "status"), note = String(o, "note")
                 });
             }
+            // Allow early motion-library/1 files without the optional capability table.
+            if (root.Contains("capabilities"))
+                foreach (var item in Array(root, "capabilities"))
+                {
+                    var o = Object(item, "capability");
+                    Keys(o, "id", "feature", "status", "mapping", "limits", "note");
+                    d.capabilities.Add(new MotionCapability {
+                        id = String(o, "id"), feature = String(o, "feature"), status = String(o, "status"),
+                        mapping = String(o, "mapping"), limits = String(o, "limits"), note = String(o, "note")
+                    });
+                }
             foreach (var item in Array(root, "recipes"))
             {
                 var o = Object(item, "recipe");
-                Keys(o, "id", "title", "family", "intention", "motion", "typography", "particles", "timing", "capability", "safety", "status", "observationIds");
+                Keys(o, "id", "title", "family", "intention", "motion", "typography", "particles", "timing", "capability", "safety", "status", "observationIds", "capabilityIds");
                 d.recipes.Add(new MotionRecipe {
                     id = String(o, "id"), title = String(o, "title"), family = String(o, "family"),
                     intention = String(o, "intention"), motion = String(o, "motion"), typography = String(o, "typography"),
                     particles = String(o, "particles"), timing = String(o, "timing"), capability = String(o, "capability"),
-                    safety = String(o, "safety"), status = String(o, "status"), observationIds = String(o, "observationIds")
+                    safety = String(o, "safety"), status = String(o, "status"), observationIds = String(o, "observationIds"),
+                    capabilityIds = o.Contains("capabilityIds") ? String(o, "capabilityIds") : ""
                 });
             }
             foreach (var item in Array(root, "feedback"))
@@ -325,6 +363,8 @@ namespace LyricParticleLive
                 if (!target.references.Any(x => x.id == r.id)) { target.references.Add(r); added++; }
             foreach (var r in incoming.observations)
                 if (!target.observations.Any(x => x.id == r.id)) { target.observations.Add(r); added++; }
+            foreach (var r in incoming.capabilities)
+                if (!target.capabilities.Any(x => x.id == r.id)) { target.capabilities.Add(r); added++; }
             foreach (var r in incoming.recipes)
                 if (!target.recipes.Any(x => x.id == r.id)) { target.recipes.Add(r); added++; }
             foreach (var r in incoming.feedback)
