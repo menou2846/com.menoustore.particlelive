@@ -1,0 +1,25 @@
+name: Lyric Particle Live Mono tests
+
+on:
+  pull_request:
+    paths:
+      - 'packages/com.menoustore.lyricparticlelive/Editor/**'
+      - 'tests/direction/**'
+      - '.github/workflows/motion-library-mono.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  direction-and-library:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Mono C# compiler/runtime
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y mono-mcs mono-runtime
+      - name: Compile Editor API stubs and run direction/library tests
+        run: MOTION_LIBRARY_ONLY=1 bash tests/direction/run.sh

@@ -220,8 +220,15 @@ static class Program
 
     static DirectionDoc PlanDoc(DirectionPlan p) { return p.Doc; }
 
-    static int Main()
+    static int Main(string[] args)
     {
+        // CI can validate only the newly added library while stacked PRs are still under review.
+        // The default run remains the complete 2k+ assertion regression suite.
+        if (args.Length > 0 && args[0] == "--motion-library-only")
+        {
+            MotionKnowledgeTests.Run();
+            return T.Done();
+        }
         JsonTests();
         PlannerTests();
         PromptTests.Run();
@@ -246,6 +253,7 @@ static class Program
         ComposeTests.Run();
         ShowExportTests.Run();
         CreativeGuideTests.Run();
+        MotionKnowledgeTests.Run();
         ColorFollowTests.Run();
         // writer round trip: parse(write(x)) preserves structure and special characters
         var o = new JsonObject(); o.Add("s", "a\"b\\c\n\u0001光"); o.Add("n", 0.22f); o.Add("l", new List<object> { 1, 2.5f, true, null });
