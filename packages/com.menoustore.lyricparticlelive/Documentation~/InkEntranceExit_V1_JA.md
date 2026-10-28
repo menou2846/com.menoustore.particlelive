@@ -48,3 +48,28 @@ Particle System 数はおよそ 2 倍になる。VRChat の負荷に直結する
 - Unity 2022.3 の Mesh 形状が、窓内の全頂点から発生することの実機確認
 - `inkPerGlyph` の有効時に、発生位置が対象文字の形に合うこと
 - 実曲での Particle System 数と負荷
+
+## AI Director（show/1）から指定
+
+`particles.layers[].inkPerGlyph` を `true` にすると、対応する InkMesh レイヤーの粒子が対象文字のインクから発生する。
+`false`（省略時）は従来と同じ。設定する文字の発生点だけを正確に使いたい演出向け。
+
+以下は **既存の show/1 の particles.layers[] 内に追記する項目の例**。既存のEPHEMERAの歌詞・色・粒子数・演出設定を置き換えないこと。
+
+```json
+{
+  "particles": {
+    "layers": [
+      { "layer": "LiveArrive", "inkPerGlyph": true, "colorMode": "followLyric" },
+      { "layer": "LiveSparkle", "inkPerGlyph": true, "colorMode": "followLyric" },
+      { "layer": "LiveGlow", "inkPerGlyph": true, "colorMode": "followLyric" }
+    ]
+  }
+}
+```
+
+完全なshow/1 JSONには `"schema": "lyricparticlelive.show/1"` が必要。
+対象レイヤーは `shape == InkMesh` であること。InkMeshでないレイヤーに `true` を指定すると警告する。
+`inkDensity` は既存レイヤー構成を置き換えるので、**既存の出力設定が完成している場合は安易に指定しない**。
+本機能は常時の文字追従を追加せず、各Burstの発生位置を文字単位に限定する。
+System数の増加は意図したトレードオフであり、作品品質を優先して選択できる。
