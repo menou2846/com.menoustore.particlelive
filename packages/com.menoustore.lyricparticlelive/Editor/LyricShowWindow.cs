@@ -464,7 +464,11 @@ namespace LyricParticleLive
             genre = EditorGUILayout.TextField("ジャンルの目安", genre);
             GUILayout.Label("曲の印象");
             impression = EditorGUILayout.TextArea(impression ?? "", GUILayout.MinHeight(36));
+            EditorGUILayout.BeginHorizontal();
             GUILayout.Label("演出の希望（自由な日本語。例: サビで派手に、導入は控えめに）");
+            if (GUILayout.Button("Motion Knowledge Libraryを開く", GUILayout.Width(230)))
+                LyricMotionKnowledgeWindow.Open();
+            EditorGUILayout.EndHorizontal();
             wishes = EditorGUILayout.TextArea(wishes ?? "", GUILayout.MinHeight(48));
             avoid = EditorGUILayout.TextField("避けたい表現", avoid);
             artist = EditorGUILayout.TextField("アーティスト（任意）", artist);

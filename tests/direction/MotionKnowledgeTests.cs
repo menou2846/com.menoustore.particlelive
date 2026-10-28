@@ -112,11 +112,11 @@ static class MotionKnowledgeTests
 
         string guidance = LyricMotionKnowledge.ForAiDirector(seed.recipes[0], seed);
         T.Ok(guidance.Length <= LyricMotionKnowledge.MaxGuidance &&
-            guidance.Contains("未検証の可能性") && guidance.Contains("show/1") &&
+            guidance.Contains("未検証情報") && guidance.Contains("show/1") &&
             guidance.Contains("Glitch Signal Cascade"),
             "library: prompt guidance is bounded and provenance-aware");
         T.Ok(!guidance.Contains("\"schema\"") &&
-            !guidance.StartsWith("{") && guidance.Contains("連続点滅"),
+            !guidance.StartsWith("{") && guidance.Contains("ストロボ禁止"),
             "library: recipe guidance does not masquerade as executable show/1 JSON");
         T.Ok(LyricMotionKnowledge.UniqueId(new[] { "recipe-001", "recipe-003" }, "recipe") == "recipe-002",
             "library: unique ID avoids collision");

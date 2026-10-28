@@ -50,8 +50,8 @@ namespace LyricParticleLive
         void OnEnable() { Load(); }
         void OnDisable()
         {
-            // On first open the user must explicitly Save the starter; no asset files are silently created.
-            if (dirty && hasSavedFile && !storageBroken) Save(false);
+            // Opening does not write files. Any edits are persisted on close, including the first session.
+            if (dirty && !storageBroken) Save(false);
         }
 
         void Load()

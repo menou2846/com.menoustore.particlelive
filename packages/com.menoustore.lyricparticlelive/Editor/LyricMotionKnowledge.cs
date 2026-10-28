@@ -258,18 +258,37 @@ namespace LyricParticleLive
         public static string ForAiDirector(MotionRecipe r, MotionKnowledgeDocument library)
         {
             if (r == null) throw new ArgumentNullException("r");
+            // Keep the trusted instructions at the front so a long user-entered recipe
+            // cannot truncate the crucial 'not verified / valid show/1 only' boundary.
+            bool unverified = r.status != "user_checked" || library == null ||
+                !Ids(r.observationIds).Any() ||
+                Ids(r.observationIds).Any(id => library.observations == null ||
+                    !library.observations.Any(o => o != null && o.id == id && o.status == "user_checked"));
             var note = new StringBuilder();
-            note.Append("参考演出候補「").Append(r.title).Append("」(").Append(r.family).Append("): ");
-            if (!string.IsNullOrWhiteSpace(r.intention)) note.Append(r.intention).Append("。");
-            if (!string.IsNullOrWhiteSpace(r.motion)) note.Append("動き:").Append(r.motion).Append("。");
-            if (!string.IsNullOrWhiteSpace(r.typography)) note.Append("文字:").Append(r.typography).Append("。");
-            if (!string.IsNullOrWhiteSpace(r.particles)) note.Append("粒子:").Append(r.particles).Append("。");
-            if (!string.IsNullOrWhiteSpace(r.safety)) note.Append("VR安全:").Append(r.safety).Append("。");
-            note.Append("再現性:").Append(r.capability).Append(" / 資料確認:").Append(r.status);
-            note.Append("。参考作品の観察は未検証の可能性あり。演出を直輸入せず曲に合わせて取捨選択し、show/1で許可された項目だけを記述する。");
+            note.Append("参考演出候補（観察を自動検証したものではありません）。")
+                .Append("このレシピは").Append(r.capability).Append(" / ")
+                .Append(unverified ? "出典・映像の未検証情報を含む。" : "紐付けられた観察はユーザー確認済み。")
+                .Append("現行show/1で許可された項目だけで再現可能な部分を選び、未対応はnotesに明記。")
+                .Append("歌詞本文は変更せず、VR負荷・眩しさ・点滅を抑える。");
+            AppendHint(note, "名前", r.title, 90);
+            AppendHint(note, "系統", r.family, 70);
+            AppendHint(note, "目的", r.intention, 120);
+            AppendHint(note, "動き", r.motion, 180);
+            AppendHint(note, "文字", r.typography, 120);
+            AppendHint(note, "粒子", r.particles, 120);
+            AppendHint(note, "タイミング", r.timing, 80);
+            AppendHint(note, "VR安全", r.safety, 110);
             string value = note.ToString().Replace('\r', ' ').Replace('\n', ' ');
             if (value.Length > MaxGuidance) value = value.Substring(0, MaxGuidance - 1) + "…";
             return value;
+        }
+
+        static void AppendHint(StringBuilder b, string label, string text, int limit)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return;
+            string clean = text.Trim().Replace('\r', ' ').Replace('\n', ' ');
+            if (clean.Length > limit) clean = clean.Substring(0, limit - 1) + "…";
+            b.Append(' ').Append(label).Append(':').Append(clean).Append('。');
         }
 
         // Safe merge is additive: existing IDs and their user edits always win.
