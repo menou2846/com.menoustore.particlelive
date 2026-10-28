@@ -76,7 +76,8 @@ namespace LyricParticleLive
             B("scaleAbsolute", "true で scale をプリセットの基準に掛けず絶対値として使う"),
             V("position", LyricTypographyParams.MaxCoordinate, "行の中心のライブ空間座標（m）。指定すると自動配置より優先"),
             V("rotation", 3600, "Euler角（度）。指定するとプリセットの回転を置き換える"),
-            F("charSpacing", 0, LyricTypographyParams.MaxSpacing, "文字間隔（m）")
+            F("charSpacing", 0, LyricTypographyParams.MaxSpacing, "文字間隔（m）"),
+            E("fontRole", LyricFontRole.Ids, "フォントの役割（名前ではなく役割だけを指定）。default=通常・読みやすさ、dream=幻想・静けさ・繊細さ、impact=サビ・重要語句、digital=デジタル・サイバー。役割のフォントは制作者がTypography設定で登録する。未指定=曲のフォントのまま")
         };
         public static readonly ShowField[] TypographyEmphasis = { F("scale", LyricTypographyParams.MinEmphasis, LyricTypographyParams.MaxEmphasisScale, "文字の拡大率（" + LyricTypographyParams.SoftEmphasis + "を超えると警告）") };
         public static readonly ShowField[] Stage =

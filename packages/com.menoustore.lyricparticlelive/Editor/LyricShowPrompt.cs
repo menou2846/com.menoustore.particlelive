@@ -82,6 +82,7 @@ namespace LyricParticleLive
             sb.Append("stage（任意・曲全体で1つ）:\n"); foreach (var f in LyricShowFields.Stage) sb.Append("- ").Append(LyricShowFields.Describe(f)).Append('\n');
             sb.Append("lines[] の項目:\n"); foreach (var f in LyricShowFields.TypographyLine) sb.Append("- ").Append(LyricShowFields.Describe(f)).Append('\n');
             sb.Append("emphasis[]（重要な文字を大きくする）:\n"); foreach (var f in LyricShowFields.TypographyEmphasis) sb.Append("- ").Append(LyricShowFields.Describe(f)).Append('\n');
+            sb.Append("- fontRole は役割名だけを書く（フォント名は書かない）。サビ・重要語句は impact、幻想・静けさは dream、デジタル・サイバーは digital、通常の行は省略するか default。役割が未登録でも別の役割に置き換えず、指定したままにする（登録は制作者が行う）。\n");
             sb.Append("- 1行あたり emphasis は最大 ").Append(LyricTypographyParams.MaxEmphasis).Append(" 件。複数行の構成は、行ごとに preset / side / depth を変えて作ります（例: 1行目 left、2行目 right、背景に backgroundGiant の1語）。\n\n");
 
             sb.Append("### visual: 発光・輪郭・HDR（D3B）\n");

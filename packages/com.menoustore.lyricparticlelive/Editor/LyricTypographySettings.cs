@@ -12,6 +12,7 @@ namespace LyricParticleLive
         public LyricPerformance performance;                 // optional: used by the editor to list the lines and to export
         public LyricStageComposition stage = new LyricStageComposition();
         public List<LyricLineLayout> lines = new List<LyricLineLayout>();
+        public List<LyricFontRoleEntry> fontRoles = new List<LyricFontRoleEntry>();   // Font Direction V1: the font of each role, per language (ja / en)
 
         public LyricLineLayout Find(int trackIndex, int lineIndex)
         {
@@ -33,6 +34,14 @@ namespace LyricParticleLive
                 string label = "行設定" + (i + 1) + (l == null ? "" : "（トラック" + l.trackIndex + " / " + (l.lineIndex + 1) + "行目）") + "：";
                 LyricTypographyParams.ValidateLine(l, label, errors);
                 if (l != null && !seen.Add(l.trackIndex + "/" + l.lineIndex)) errors.Add(label + "同じ行の設定が重複しています。");
+                if (l != null && !string.IsNullOrEmpty(l.fontRole) && !LyricFontRole.IsKnown(l.fontRole)) errors.Add(label + "フォントRole「" + l.fontRole + "」は不明です。");
+            }
+            var roles = new HashSet<string>();
+            foreach (var r in fontRoles ?? new List<LyricFontRoleEntry>())
+            {
+                if (r == null) continue;
+                if (!LyricFontRole.IsKnown(r.role)) errors.Add("フォントRole「" + r.role + "」は不明です。");
+                else if (!roles.Add(r.role)) errors.Add("フォントRole「" + r.role + "」が重複しています。");
             }
             return errors;
         }
@@ -43,6 +52,7 @@ namespace LyricParticleLive
             c.name = name; c.performance = performance;
             c.stage = (LyricStageComposition)JsonCopy(stage);
             foreach (var l in lines) c.lines.Add(l == null ? null : l.Copy());
+            foreach (var r in fontRoles) c.fontRoles.Add(r == null ? null : r.Copy());
             return c;
         }
 

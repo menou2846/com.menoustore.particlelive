@@ -50,6 +50,7 @@ namespace LyricParticleLive
         public bool spacingOverride;
         public float charSpacing;                                     // m, between characters (song-local units); used when spacingOverride
         public List<LyricCharEmphasis> emphasis = new List<LyricCharEmphasis>();
+        public string fontRole = "";                                  // Font Direction V1: a LyricFontRole id (default / dream / impact / digital); "" = the song's own font, unchanged
 
         public LyricLineLayout Copy()
         {
@@ -57,7 +58,7 @@ namespace LyricParticleLive
             c.emphasis = emphasis == null ? new List<LyricCharEmphasis>() : emphasis.Select(e => e == null ? null : e.Copy()).ToList();
             return c;
         }
-        public bool IsDefault { get { return preset == LyricLayoutPreset.Default && !positionOverride && !rotationOverride && !scaleOverride && !spacingOverride && scale == 1 && (emphasis == null || emphasis.Count == 0); } }
+        public bool IsDefault { get { return preset == LyricLayoutPreset.Default && !positionOverride && !rotationOverride && !scaleOverride && !spacingOverride && scale == 1 && (emphasis == null || emphasis.Count == 0) && string.IsNullOrEmpty(fontRole); } }
     }
 
     // The stage: where the avatar is assumed to stand, and the distances the presets use. All in live space, metres.
