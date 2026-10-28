@@ -464,7 +464,8 @@ namespace LyricParticleLive
             string path = performance ? AssetDatabase.GetAssetPath(performance) : "";
             string parent = string.IsNullOrEmpty(path) ? "Assets" : Path.GetDirectoryName(path).Replace('\\', '/');
             if (string.IsNullOrEmpty(parent)) parent = "Assets";
-            string child = LyricExportNaming.Sanitize(performance ? performance.name : "LyricLive", "LyricLive") + "_AIDirector";
+            string identity = !string.IsNullOrEmpty(path) ? Path.GetFileNameWithoutExtension(path) : (performance ? performance.name : "LyricLive");
+            string child = LyricExportNaming.Sanitize(identity, "LyricLive") + "_AIDirector";
             return parent + "/" + child;
         }
 
