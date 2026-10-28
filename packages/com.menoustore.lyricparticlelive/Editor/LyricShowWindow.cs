@@ -16,17 +16,60 @@ namespace LyricParticleLive
     {
         const int MaxRows = 400;
         const string SessionKey = "LyricParticleLive.AIDirector.ProductionDraft.V1";
+        const int DraftVersion = 2;
+        static readonly string[] Steps = { "全工程", "1 曲・トラック", "2 AI指示", "3 JSON・差分", "4 Prefab出力" };
 
-        // EditorWindow instances are destroyed by Close. Save the unsent prompt inputs/AI answer
-        // for this Unity editor session; never store generated assets or modify the scene.
+        // Persist only on this PC and in this Unity project; no scene or asset writes.
+        static string ProjectDraftKey()
+        {
+            string path = Application.dataPath.Replace('\\', '/').ToLowerInvariant();
+            unchecked
+            {
+                uint hash = 2166136261u;
+                foreach (char c in path) { hash ^= c; hash *= 16777619u; }
+                return SessionKey + "." + hash.ToString("x8");
+            }
+        }
+
+        // Keep a separate draft for each saved Performance: changing songs must not erase an earlier AI answer.
+        static string PerformanceDraftKey(LyricPerformance selected)
+        {
+            string guid = GuidOf(selected);
+            return string.IsNullOrEmpty(guid) ? "" : ProjectDraftKey() + ".performance." + guid;
+        }
+
+        static string ReadDraft(string key)
+        {
+            if (string.IsNullOrEmpty(key)) return "";
+            string value = SessionState.GetString(key, "");
+            return string.IsNullOrEmpty(value) ? EditorPrefs.GetString(key, "") : value;
+        }
+
+        static string GuidOf(UnityEngine.Object asset)
+        {
+            string path = asset ? AssetDatabase.GetAssetPath(asset) : "";
+            return string.IsNullOrEmpty(path) ? "" : AssetDatabase.AssetPathToGUID(path);
+        }
+
+        static T DraftAsset<T>(string guid, string oldPath) where T : UnityEngine.Object
+        {
+            string path = string.IsNullOrEmpty(guid) ? "" : AssetDatabase.GUIDToAssetPath(guid);
+            if (string.IsNullOrEmpty(path)) path = oldPath;
+            return string.IsNullOrEmpty(path) ? null : AssetDatabase.LoadAssetAtPath<T>(path);
+        }
+
+        // Save unsubmitted inputs + references locally. Restoring never reuses a validation or applies changes.
         [Serializable]
         sealed class ProductionDraft
         {
+            public int version, activeStep, previewTab;
             public string performancePath, typographyPath, visualPath, fusionPath, spatialPath;
+            public string performanceGuid, typographyGuid, visualGuid, fusionGuid, spatialGuid;
             public string title, artist, genre, impression, wishes, avoid;
-            public string json, outputFolder, prefabName;
+            public string json, prompt, outputFolder, prefabName;
             public float bpm;
             public bool audioAttached, useMood;
+            public bool foldTargets, foldAdvancedTargets, foldPrompt, foldAnswer, foldOutput;
             public List<int> excluded;
         }
         static readonly string[] Tabs = { "演出の流れ", "差分（正確な一覧）", "警告・未反映" };
@@ -45,6 +88,7 @@ namespace LyricParticleLive
         [SerializeField] int tab;
         [SerializeField] string outputFolder = "Assets", prefabName = "";
         [SerializeField] bool foldOutput = true;
+        [SerializeField] int activeStep = 1;
 
         [NonSerialized] string prompt, json = "", status, checkedKey;
         [NonSerialized] DirectionPromptResult promptResult;
@@ -70,49 +114,99 @@ namespace LyricParticleLive
 
         void OnEnable() { minSize = new Vector2(600, 600); Undo.undoRedoPerformed += OnChanged; RestoreDraft(); LoadExistingSettings(); }
         void OnDisable() { SaveDraft(); Undo.undoRedoPerformed -= OnChanged; ResetDefaultFusion(); }
+        void OnLostFocus() { SaveDraft(); }
         void OnFocus() { CheckStale(); }
         void OnProjectChange() { CheckStale(); Repaint(); }
         void OnChanged() { CheckStale(); Repaint(); }
 
         void SaveDraft()
         {
-            var d = new ProductionDraft
+            var draft = new ProductionDraft
             {
+                version = DraftVersion, activeStep = activeStep, previewTab = tab,
                 performancePath = AssetDatabase.GetAssetPath(performance),
                 typographyPath = AssetDatabase.GetAssetPath(typography),
                 visualPath = AssetDatabase.GetAssetPath(visual),
                 fusionPath = AssetDatabase.GetAssetPath(fusion),
                 spatialPath = AssetDatabase.GetAssetPath(spatial),
+                performanceGuid = GuidOf(performance), typographyGuid = GuidOf(typography),
+                visualGuid = GuidOf(visual), fusionGuid = GuidOf(fusion), spatialGuid = GuidOf(spatial),
                 title = title, artist = artist, genre = genre, impression = impression,
-                wishes = wishes, avoid = avoid, json = json, bpm = bpm, audioAttached = audioAttached,
-                useMood = useMood, excluded = new List<int>(excluded),
-                outputFolder = outputFolder, prefabName = prefabName
+                wishes = wishes, avoid = avoid, json = json, prompt = prompt, bpm = bpm, audioAttached = audioAttached,
+                useMood = useMood, excluded = excluded == null ? new List<int>() : new List<int>(excluded),
+                outputFolder = outputFolder, prefabName = prefabName,
+                foldTargets = foldTargets, foldAdvancedTargets = foldAdvancedTargets,
+                foldPrompt = foldPrompt, foldAnswer = foldAnswer, foldOutput = foldOutput
             };
-            SessionState.SetString(SessionKey, JsonUtility.ToJson(d));
+            string raw = JsonUtility.ToJson(draft), key = ProjectDraftKey();
+            SessionState.SetString(key, raw);
+            EditorPrefs.SetString(key, raw);
+            string performanceKey = PerformanceDraftKey(performance);
+            if (!string.IsNullOrEmpty(performanceKey))
+            {
+                SessionState.SetString(performanceKey, raw);
+                EditorPrefs.SetString(performanceKey, raw);
+            }
         }
 
         void RestoreDraft()
         {
-            string raw = SessionState.GetString(SessionKey, "");
-            if (string.IsNullOrEmpty(raw)) return;
-            ProductionDraft d;
-            try { d = JsonUtility.FromJson<ProductionDraft>(raw); }
-            catch (Exception) { return; }
-            if (d == null) return;
-            if (!performance && !string.IsNullOrEmpty(d.performancePath))
-                performance = AssetDatabase.LoadAssetAtPath<LyricPerformance>(d.performancePath);
-            if (!performance || AssetDatabase.GetAssetPath(performance) != d.performancePath) return;
-            if (!typography) typography = AssetDatabase.LoadAssetAtPath<LyricTypographySettings>(d.typographyPath);
-            if (!visual) visual = AssetDatabase.LoadAssetAtPath<LyricVisualSettings>(d.visualPath);
-            if (!fusion) fusion = AssetDatabase.LoadAssetAtPath<LyricParticleFusionSettings>(d.fusionPath);
-            if (!spatial) spatial = AssetDatabase.LoadAssetAtPath<LyricSpatialFxSettings>(d.spatialPath);
-            title = d.title ?? ""; artist = d.artist ?? ""; genre = d.genre ?? "";
-            impression = d.impression ?? ""; wishes = d.wishes ?? ""; avoid = d.avoid ?? "";
-            json = d.json ?? ""; bpm = d.bpm; audioAttached = d.audioAttached;
-            useMood = d.useMood; excluded = d.excluded ?? new List<int>();
-            outputFolder = string.IsNullOrEmpty(d.outputFolder) ? "Assets" : d.outputFolder;
-            prefabName = d.prefabName ?? "";
-            // A restored JSON draft is never automatically trusted or applied: Validate must be run again.
+            // Assembly reload can preserve the serialized Performance even when the most recent
+            // project-wide draft points to another song. Prefer this Performance's own draft.
+            if (performance && RestoreDraftFrom(ReadDraft(PerformanceDraftKey(performance)), performance)) return;
+            if (RestoreDraftFrom(ReadDraft(ProjectDraftKey()), performance)) return;
+            // Original same-session draft from older releases, only if no project draft was usable.
+            if (!performance) RestoreDraftFrom(SessionState.GetString(SessionKey, ""), null);
+        }
+
+        bool RestoreDraftFrom(string raw, LyricPerformance expected)
+        {
+            if (string.IsNullOrEmpty(raw)) return false;
+            ProductionDraft draft;
+            try { draft = JsonUtility.FromJson<ProductionDraft>(raw); }
+            catch (Exception) { return false; }
+            if (draft == null) return false;
+            LyricPerformance saved = DraftAsset<LyricPerformance>(draft.performanceGuid, draft.performancePath);
+            // A missing/deleted reference must never attach a different song's answer.
+            if (expected)
+            {
+                if (saved != expected) return false;
+            }
+            else if (!saved && (!string.IsNullOrEmpty(draft.performanceGuid) || !string.IsNullOrEmpty(draft.performancePath)))
+                return false;
+            performance = expected ? expected : saved;
+            if (!typography) typography = DraftAsset<LyricTypographySettings>(draft.typographyGuid, draft.typographyPath);
+            if (!visual) visual = DraftAsset<LyricVisualSettings>(draft.visualGuid, draft.visualPath);
+            if (!fusion) fusion = DraftAsset<LyricParticleFusionSettings>(draft.fusionGuid, draft.fusionPath);
+            if (!spatial) spatial = DraftAsset<LyricSpatialFxSettings>(draft.spatialGuid, draft.spatialPath);
+            title = draft.title ?? ""; artist = draft.artist ?? ""; genre = draft.genre ?? "";
+            impression = draft.impression ?? ""; wishes = draft.wishes ?? ""; avoid = draft.avoid ?? "";
+            json = draft.json ?? ""; prompt = draft.prompt; promptResult = null;
+            bpm = draft.bpm; audioAttached = draft.audioAttached;
+            useMood = draft.useMood; excluded = draft.excluded ?? new List<int>();
+            outputFolder = string.IsNullOrEmpty(draft.outputFolder) ? "Assets" : draft.outputFolder;
+            prefabName = draft.prefabName ?? "";
+            if (draft.version >= DraftVersion)
+            {
+                activeStep = Math.Max(0, Math.Min(draft.activeStep, Steps.Length - 1));
+                tab = Math.Max(0, Math.Min(draft.previewTab, Tabs.Length - 1));
+                foldTargets = draft.foldTargets; foldAdvancedTargets = draft.foldAdvancedTargets;
+                foldPrompt = draft.foldPrompt; foldAnswer = draft.foldAnswer; foldOutput = draft.foldOutput;
+            }
+            // Validation, diff, preview and export preflight MUST be rerun after reopening.
+            Invalidate();
+            Say("制作下書きを復元しました。JSONは再検証してから適用してください。", MessageType.Info);
+            return true;
+        }
+
+        void ResetProductionInputs()
+        {
+            title = artist = genre = impression = wishes = avoid = "";
+            bpm = 0f; audioAttached = false; useMood = true;
+            json = ""; prompt = null; promptResult = null;
+            excluded.Clear();
+            outputFolder = "Assets"; prefabName = "";
+            tab = 0;
             Invalidate();
         }
 
@@ -186,14 +280,37 @@ namespace LyricParticleLive
         void OnGUI()
         {
             mainScroll = EditorGUILayout.BeginScrollView(mainScroll);
-            EditorGUILayout.HelpBox("曲・歌詞・複数トラックの演出を、AIの回答（show/1 JSON）1つでまとめて作ります。AIには接続せず、プロンプトをコピーして外部のAIに貼り付けます。検証と差分の確認が済むまで何も変更されず、適用はUndoできます。", MessageType.Info);
-            DrawTargets();
-            DrawPrompt();
-            DrawAnswer();
-            DrawResult();
-            DrawOutput();
+            DrawHeader();
+            GUILayout.Space(7);
+            if (activeStep == 0 || activeStep == 1) { DrawTargets(); GUILayout.Space(7); }
+            if (activeStep == 0 || activeStep == 2) { DrawPrompt(); GUILayout.Space(7); }
+            if (activeStep == 0 || activeStep == 3) { DrawAnswer(); DrawResult(); GUILayout.Space(7); }
+            if (activeStep == 0 || activeStep == 4) DrawOutput();
             if (!string.IsNullOrEmpty(status)) EditorGUILayout.HelpBox(status, statusType);
             EditorGUILayout.EndScrollView();
+            // Also save while typing, so unexpected editor shutdowns lose less work.
+            if (GUI.changed && Event.current.type != EventType.Layout) SaveDraft();
+        }
+
+        void DrawHeader()
+        {
+            EditorGUILayout.BeginVertical(EditorStyles.helpBox);
+            var heading = new GUIStyle(EditorStyles.boldLabel) { fontSize = 16 };
+            EditorGUILayout.LabelField("AI Director  /  統合演出制作", heading, GUILayout.Height(24));
+            EditorGUILayout.LabelField("歌詞・粒子・書体の演出指示  →  AI回答  →  差分確認  →  Prefab出力", EditorStyles.wordWrappedMiniLabel);
+            if (performance)
+                EditorGUILayout.LabelField("制作中: " + performance.name + "  /  対象 " + Selected().Count + " / " + performance.tracks.Count + " トラック", EditorStyles.wordWrappedMiniLabel);
+            else
+                EditorGUILayout.LabelField("制作するLyricPerformanceを選択してください", EditorStyles.wordWrappedMiniLabel);
+            EditorGUILayout.BeginHorizontal();
+            GUILayout.Label("下書き自動保存：このPC・このUnityプロジェクト", EditorStyles.miniLabel);
+            GUILayout.FlexibleSpace();
+            GUILayout.Label("JSONは自動適用されません", EditorStyles.miniLabel);
+            EditorGUILayout.EndHorizontal();
+            GUILayout.Space(3);
+            int chosen = GUILayout.Toolbar(activeStep, Steps, GUILayout.Height(29));
+            if (chosen != activeStep) { activeStep = chosen; mainScroll = new Vector2(0f, 0f); GUI.FocusControl(null); }
+            EditorGUILayout.EndVertical();
         }
 
         void DrawTargets()
@@ -205,16 +322,17 @@ namespace LyricParticleLive
             var chosen = (LyricPerformance)EditorGUILayout.ObjectField("LyricPerformance（曲・トラック）", performance, typeof(LyricPerformance), false);
             if (EditorGUI.EndChangeCheck() && chosen != performance)
             {
+                SaveDraft(); // Save the OLD song before changing the reference or clearing its JSON.
                 ResetDefaultFusion();
                 performance = chosen;
-                // Do not silently carry another song's settings or its AI answer into this one.
                 typography = null; visual = null; fusion = null; spatial = null;
+                ResetProductionInputs();
+                if (performance) RestoreDraftFrom(ReadDraft(PerformanceDraftKey(performance)), performance);
                 LoadExistingSettings();
-                excluded.Clear(); json = ""; prompt = null; promptResult = null;
-                Invalidate();
+                SaveDraft();
             }
 
-            EditorGUILayout.HelpBox("新曲では曲・歌詞トラックだけ指定してください。配置・発光・空間FXはAI回答の適用時に必要なものだけ作成し、粒子は既存の標準プリセットを自動使用します。生成前の設定アセット作成は不要です。", MessageType.None);
+            EditorGUILayout.LabelField("新曲はLyricPerformanceだけで開始できます。詳細設定は必要な場合のみ開いてください。", EditorStyles.wordWrappedMiniLabel);
             foldAdvancedTargets = EditorGUILayout.Foldout(foldAdvancedTargets, "詳細設定（既存アセットを使う場合のみ）", true);
             if (foldAdvancedTargets)
             {
@@ -260,10 +378,13 @@ namespace LyricParticleLive
             audioAttached = EditorGUILayout.ToggleLeft("音源も一緒にAIへ渡す（音源を聴いた事実だけをAIが書けるようになります）", audioAttached);
             using (new EditorGUI.DisabledScope(!performance))
                 if (GUILayout.Button("プロンプトを生成", GUILayout.Height(24))) Guard(GeneratePrompt);
-            if (promptResult == null) return;
-            foreach (string e in promptResult.Errors) EditorGUILayout.HelpBox(e, MessageType.Error);
-            foreach (string w in promptResult.Warnings) EditorGUILayout.HelpBox(w, MessageType.Warning);
+            if (promptResult != null)
+            {
+                foreach (string e in promptResult.Errors) EditorGUILayout.HelpBox(e, MessageType.Error);
+                foreach (string w in promptResult.Warnings) EditorGUILayout.HelpBox(w, MessageType.Warning);
+            }
             if (prompt == null) return;
+            if (promptResult == null) EditorGUILayout.HelpBox("前回の生成プロンプトです。歌詞・設定に変更があれば再生成してください。", MessageType.Warning);
             promptScroll = EditorGUILayout.BeginScrollView(promptScroll, GUILayout.Height(110));
             EditorGUILayout.SelectableLabel(prompt, EditorStyles.textArea, GUILayout.Height(Mathf.Min(8000, 15 * (prompt.Split('\n').Length + 1))));
             EditorGUILayout.EndScrollView();
@@ -279,6 +400,7 @@ namespace LyricParticleLive
             var request = new MoodPromptRequest { Title = title, Artist = artist, GenreHint = genre, Impression = impression, Wishes = wishes, Avoid = avoid, UserBpm = bpm, AudioWillBeAttached = audioAttached };
             promptResult = LyricShowPrompt.Build(Targets(), request);
             prompt = promptResult.Ok ? promptResult.Text : null;
+            SaveDraft();
         }
 
         void DrawAnswer()
@@ -306,6 +428,7 @@ namespace LyricParticleLive
             if (new FileInfo(path).Length > LyricJsonReader.MaxLength) { Say("ファイルが大きすぎます（上限 2MB）。", MessageType.Error); return; }
             json = File.ReadAllText(path, Encoding.UTF8);
             Invalidate();
+            SaveDraft(); // File selection may not set GUI.changed; persist the new answer now.
             Say("読み込みました: " + path + "\n「検証して差分をプレビュー」を押してください。", MessageType.Info);
             GUI.FocusControl(null);
         }
@@ -450,7 +573,7 @@ namespace LyricParticleLive
         {
             foldOutput = EditorGUILayout.Foldout(foldOutput, "4. 統合Prefabを出力", true);
             if (!foldOutput) return;
-            EditorGUILayout.HelpBox("適用済みの設定から、GPU歌詞（全トラック）・Typography・Visual/HDR・粒子・Spatial FXを1つのPrefab（ルートAnimator1つ・共通クリップ1つ）にまとめます。毎回、新しい一意のフォルダーに出力し、既存の出力は上書きしません。失敗した場合は出力を残しません。", MessageType.None);
+            EditorGUILayout.LabelField("GPU歌詞・粒子・空間FXを、共通AnimationClipの統合Prefabへ出力します。既存の出力は上書きしません。", EditorStyles.wordWrappedMiniLabel);
             EditorGUILayout.BeginHorizontal();
             outputFolder = EditorGUILayout.TextField("出力先フォルダー（Assets内）", outputFolder);
             if (GUILayout.Button("選択…", GUILayout.Width(70)))

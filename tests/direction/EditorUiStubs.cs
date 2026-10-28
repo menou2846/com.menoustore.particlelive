@@ -8,8 +8,16 @@ namespace UnityEngine
 {
     [AttributeUsage(AttributeTargets.Field)] public sealed class SerializeField : Attribute { }
     public sealed class GUILayoutOption { }
-    public sealed class GUIStyle { }
-    public static class GUI { public static void FocusControl(string name) { } }
+    public sealed class GUIStyle { public int fontSize; public GUIStyle() { } public GUIStyle(GUIStyle other) { } }
+    public static class Application { public static string dataPath = "/stub-project/Assets"; }
+    public static class JsonUtility
+    {
+        public static string ToJson(object data) { return ""; }
+        public static T FromJson<T>(string json) { return default(T); }
+    }
+    public enum EventType { Layout, Repaint }
+    public sealed class Event { public EventType type; public static Event current = new Event(); }
+    public static class GUI { public static bool changed; public static void FocusControl(string name) { } }
     public static class Debug { public static void LogException(Exception e) { } }
     public static class Resources { public static T[] FindObjectsOfTypeAll<T>() where T : Object { return new T[0]; } }
     public static class GUILayout
@@ -23,7 +31,7 @@ namespace UnityEngine
         public static void Label(string text, params GUILayoutOption[] o) { }
         public static void Label(string text, GUIStyle style, params GUILayoutOption[] o) { }
         public static void FlexibleSpace() { }
-        public static int Toolbar(int selected, string[] texts) { return selected; }
+        public static int Toolbar(int selected, string[] texts, params GUILayoutOption[] o) { return selected; }
     }
 }
 
@@ -40,7 +48,7 @@ namespace UnityEditor
     }
     public static class EditorStyles
     {
-        public static GUIStyle boldLabel, miniBoldLabel, helpBox, textArea, wordWrappedLabel, wordWrappedMiniLabel;
+        public static GUIStyle boldLabel, miniBoldLabel, miniLabel, helpBox, textArea, wordWrappedLabel, wordWrappedMiniLabel;
     }
     public static class EditorGUILayout
     {
@@ -57,7 +65,7 @@ namespace UnityEditor
         public static void EndHorizontal() { }
         public static void BeginVertical(GUIStyle style) { }
         public static void EndVertical() { }
-        public static void LabelField(string label, GUIStyle style) { }
+        public static void LabelField(string label, GUIStyle style, params GUILayoutOption[] o) { }
         public static void LabelField(string label) { }
         public static void SelectableLabel(string text, GUIStyle style, params GUILayoutOption[] o) { }
     }
@@ -77,8 +85,20 @@ namespace UnityEditor
         public static bool DisplayDialog(string title, string message, string ok, string cancel) { return false; }
         public static void SetDirty(UnityEngine.Object o) { }
     }
+    public static class EditorPrefs
+    {
+        public static string GetString(string key, string fallback) { return fallback; }
+        public static void SetString(string key, string value) { }
+    }
+    public static class SessionState
+    {
+        public static string GetString(string key, string fallback) { return fallback; }
+        public static void SetString(string key, string value) { }
+    }
     public static class AssetDatabase
     {
+        public static string AssetPathToGUID(string path) { return ""; }
+        public static string GUIDToAssetPath(string guid) { return ""; }
         public static string GetAssetPath(UnityEngine.Object o) { return ""; }
         public static string GenerateUniqueAssetPath(string p) { return p; }
         public static string CreateFolder(string parent, string name) { return "guid"; }
