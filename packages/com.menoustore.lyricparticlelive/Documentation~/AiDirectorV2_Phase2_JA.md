@@ -60,3 +60,13 @@ Unity上部の `Meno Tools > Lyric Particle Live` は、普段の制作を優先
 - **ユーティリティ**: 生成済みFBXのRead/Write修復。
 
 変更したのはUnity Editorの`MenuItem`登録パスと表示順だけです。従来の処理、出力先、設定、アセット、Sceneは変更していません。旧メニューのパス文字列を外部Editorスクリプトから `EditorApplication.ExecuteMenuItem` 等で指定していた場合は、新しいパスへ変更する必要があります。Unity 2022.3の実表示は未確認です。
+
+## AI Director内の動きプレビュー（V1）
+- 工程タブの「4 動きプレビュー」（元の「4 Prefab出力」は「5 Prefab出力」）から使う。従来の下書きV2で出力工程を開いていた場合も、V3移行時は出力工程を維持。
+- 「現在の演出を表示」では対象トラックの既存の文字モーションを再生。再生・一時停止・停止・シーク・ズーム、原曲トラックの音声同期に対応。
+- 「AI案を仮表示（文字モーションのみ）」は**show/1 JSONを検証済みで、検証後に対象が変わっていない**場合に選択可能。既存 `LyricShowCompose.Plan` のマージ済みDirectionDocだけを**一時コピーしたLyricSong**へ適用し、英語・日本語の対象トラックを同時プレビューする。
+- 一時Song・Performanceは `HideAndDontSave`、既存の `LyricPerformanceSession` を再利用。切替、再検証、Windowを閉じる際にプレビューリグ・一時データ・Rendererを解放する。元のLyricSong、Typography等の設定アセット、Scene、Prefabには書き込まない。
+- **重要**：これは従来の文字モーション評価器による**簡易見た目**で、最終出力プレビューではない。GPU文字アトラス・文字色/HDR、Typographyレイアウト、InkMesh、Particle Fusion、Spatial FX、Bloomは再現しない。これらは出力PrefabをUnityで表示して最終確認する（本番と一致するプレビューは別途開発）。
+- 粒子や色を含むAI案の変更もJSON検証・差分プレビューの対象だが、この簡易モーションビューには描かれない。案を仮表示しただけでは、一括適用やPrefab出力を行わない。
+- `EditorUiStubs.cs` はMonoでのWindow compile-checkを支えるAPI定義のみであり、実際のPreviewRenderUtility/Audio動作を検証するものではない。
+- **未確認**：Unity 2022.3でのCompile、英日82行の実描画、シーク/音声同期、再読み込み後のプレビュー解放、EPHEMERAの色/粒子との表示差。Claude Localで確認するまで実機PASSとはみなさない。
