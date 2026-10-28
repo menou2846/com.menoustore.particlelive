@@ -593,6 +593,9 @@ namespace LyricParticleLive
             EditorGUILayout.EndHorizontal();
             if (!string.IsNullOrEmpty(visualError))
                 EditorGUILayout.HelpBox(visualError, MessageType.Warning);
+            // A changed JSON/mood selection invalidates the temporary AI proposal immediately.
+            if (visualPrepared && visualProposed && (stale || checkedKey != InputKey()))
+                ReleaseVisual();
             if (!visualPrepared)
             {
                 EditorGUILayout.HelpBox("表示したいモードを選んでください。AI案はJSON検証後、元の歌詞を変更せず一時コピーで表示します。", MessageType.Info);
