@@ -173,7 +173,11 @@ namespace LyricParticleLive
             result.Add("observations", WriteArray(d.observations, r => Obj("id", r.id, "referenceId", r.referenceId, "start", r.start, "end", r.end, "visible", r.visible, "inference", r.inference, "status", r.status, "note", r.note)));
             result.Add("recipes", WriteArray(d.recipes, r => Obj("id", r.id, "title", r.title, "family", r.family, "intention", r.intention, "motion", r.motion, "typography", r.typography, "particles", r.particles, "timing", r.timing, "capability", r.capability, "safety", r.safety, "status", r.status, "observationIds", r.observationIds)));
             result.Add("feedback", WriteArray(d.feedback, r => Obj("id", r.id, "recipeId", r.recipeId, "project", r.project, "result", r.result, "problems", r.problems, "status", r.status, "note", r.note)));
-            return LyricJsonWriter.Write(result);
+            string json = LyricJsonWriter.Write(result);
+            // The shared strict parser has a 2MB limit: never save a library that it cannot reopen.
+            if (json.Length > LyricJsonReader.MaxLength)
+                throw new InvalidOperationException("ライブラリJSONが2MBを超えています。分割してエクスポートしてください。");
+            return json;
         }
 
         static JsonObject Object(object value, string context)
@@ -289,6 +293,26 @@ namespace LyricParticleLive
             string clean = text.Trim().Replace('\r', ' ').Replace('\n', ' ');
             if (clean.Length > limit) clean = clean.Substring(0, limit - 1) + "…";
             b.Append(' ').Append(label).Append(':').Append(clean).Append('。');
+        }
+
+
+        // Copy-only guidance for Gemini or another external video research tool.
+        // The model must say when it could not actually watch the video. No YouTube
+        // access, frame extraction or AI API is implemented in the Unity package.
+        public static string ResearchPrompt(MotionReference reference)
+        {
+            if (reference == null) throw new ArgumentNullException("reference");
+            var b = new StringBuilder();
+            b.Append("次の参考MVについて、視聴可能な場合だけ時間帯別の演出観察記録を作成してください。\n");
+            b.Append("作品: ").Append(reference.work).Append("\n作者: ").Append(reference.creator).Append("\n");
+            if (!string.IsNullOrWhiteSpace(reference.url)) b.Append("URL: ").Append(reference.url).Append("\n");
+            else b.Append("URL: 未特定。映像を特定できない場合は推測で埋めないでください。\n");
+            b.Append("重要: 動画を直接視聴できなかった場合、視聴済みやフレーム確認済みと名乗らず「映像未確認」と明記してください。\n");
+            b.Append("出力: 各シーンの開始/終了mm:ss、観察できた文字の動き・配置・色・粒子、そこから推測した制作方法、確かめるべき点を別欄に記載。\n");
+            b.Append("文字が見えた事実と演出上の推測を混ぜず、実際に確認できなかった時間・速度・BPM・数値を創作しないでください。\n");
+            b.Append("VRChat用途: 歌詞の可読性・視界遮断・強い連続点滅・HDR白飛び・粒子の負荷についても指摘してください。\n");
+            b.Append("歌詞本文の長い転載は不要です。解析結果は未検証の候補としてMotion Knowledge Libraryへ取り込み、ユーザーが後で原映像と照合します。");
+            return b.ToString();
         }
 
         // Safe merge is additive: existing IDs and their user edits always win.

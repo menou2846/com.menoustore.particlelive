@@ -82,3 +82,9 @@ AI Directorのshow/1は従来の厳格Schemaと検証・差分・Undoを維持�
 PR #15以下を含めて `bash tests/direction/run.sh` を実行した初回CIでは、MonoのEditor UIコンパイルはPASSし、全回帰で **2972 PASS / 1 FAIL** でした。失敗は依存元の既存 `ShowTests` の「show ink: per-glyph and followLyric apply to the planned ink layers with a visible diff」で、本ライブラリのコードではありません。このPRで既存のInkMesh演出を変更して見かけ上テストを通すことはしません。
 
 `MOTION_LIBRARY_ONLY=1 bash tests/direction/run.sh` で **Editor UIコンパイル＋Motion Knowledge Library専用テスト** を独立実行できます。GitHub Actionsはこのモードで必須部分を確認します。フル回帰は従来どおり通常の `bash tests/direction/run.sh` で実行し、未解決の依存元テストは別途追跡します。
+
+## 動画解析の依頼と検索の補助
+
+作品詳細の **「外部AIへの動画解析依頼文をコピー」** は、登録済みの動画URLや作品名からGemini向けの依頼文を作ります。UnityからYouTubeをダウンロード・視聴したり、AI APIへ送信したりはしません。AIが動画を実視聴できなかった場合は「映像未確認」と出力するよう指定します。時間帯・観察事実・推測・未確認点・VR安全性を分けて取得し、記録内容はユーザーが確認するまで外部AIの候補扱いです。
+
+レシピ一覧では、自由検索に加えて**演出系統**と**現行の実装状態（supported / partial / future）**で候補を絞れます。未実装のものはレシピ自体は保持し、できる部分だけAI Directorの希望へ渡します。ライブラリ全体の保存ファイルは、既存のJSON解析器と同じ2MB上限で制限し、再び開けない大きさのファイルを書き出しません。

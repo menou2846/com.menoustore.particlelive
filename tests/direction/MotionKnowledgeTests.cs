@@ -118,6 +118,11 @@ static class MotionKnowledgeTests
         T.Ok(!guidance.Contains("\"schema\"") &&
             !guidance.StartsWith("{") && guidance.Contains("ストロボ禁止"),
             "library: recipe guidance does not masquerade as executable show/1 JSON");
+        var research = LyricMotionKnowledge.ResearchPrompt(seed.references.First(x => x.id == "ref-hinako"));
+        T.Ok(research.Contains("AA0KoNnG0E4") && research.Contains("映像未確認") && research.Contains("観察"),
+            "library: Gemini handoff retains URL and refuses to claim unseen frames");
+        T.Ok(LyricMotionKnowledge.ResearchPrompt(seed.references.First(x => x.id == "ref-kanji")).Contains("URL: 未特定"),
+            "library: missing reference URL is not invented");
         T.Ok(LyricMotionKnowledge.UniqueId(new[] { "recipe-001", "recipe-003" }, "recipe") == "recipe-002",
             "library: unique ID avoids collision");
     }

@@ -21,6 +21,7 @@ namespace LyricParticleLive
         MotionKnowledgeDocument library;
         string selectedId = "", search = "", status = "", diskHash;
         int currentTab;
+        int recipeFamilyFilter, recipeCapabilityFilter;
         bool dirty, hasSavedFile, storageBroken;
         Vector2 rowsScroll, detailScroll;
 
@@ -163,6 +164,15 @@ namespace LyricParticleLive
             int tab = GUILayout.Toolbar(currentTab, Tabs);
             if (tab != currentTab) { currentTab = tab; selectedId = ""; }
             search = EditorGUILayout.TextField("検索（ID / 名前 / 説明）", search);
+            if (currentTab == 2)
+            {
+                var families = new[] { "すべて" }.Concat(library.recipes.Select(r => r.family)
+                    .Where(s => !string.IsNullOrEmpty(s)).Distinct().OrderBy(s => s)).ToArray();
+                recipeFamilyFilter = Math.Max(0, Math.Min(recipeFamilyFilter, families.Length - 1));
+                recipeFamilyFilter = EditorGUILayout.Popup("系統で絞り込み", recipeFamilyFilter, families);
+                recipeCapabilityFilter = EditorGUILayout.Popup("現在の実装状態", recipeCapabilityFilter,
+                    new[] { "すべて", "対応済み", "部分的に再現", "将来拡張" });
+            }
             EditorGUILayout.BeginHorizontal();
             EditorGUILayout.BeginVertical(EditorStyles.helpBox, GUILayout.Width(320));
             GUILayout.Label("一覧", EditorStyles.boldLabel);
@@ -188,8 +198,17 @@ namespace LyricParticleLive
                 foreach (var o in library.observations.Where(x => Matches(x.id, x.referenceId, x.visible, x.inference)))
                     Row(o.id, o.referenceId + "   " + o.start + "–" + o.end, o.status);
             else if (currentTab == 2)
-                foreach (var r in library.recipes.Where(x => Matches(x.id, x.title, x.family, x.intention)))
+            {
+                var families = new[] { "すべて" }.Concat(library.recipes.Select(r => r.family)
+                    .Where(s => !string.IsNullOrEmpty(s)).Distinct().OrderBy(s => s)).ToArray();
+                string family = families[Math.Max(0, Math.Min(recipeFamilyFilter, families.Length - 1))];
+                foreach (var r in library.recipes.Where(x =>
+                    (recipeFamilyFilter == 0 || x.family == family) &&
+                    (recipeCapabilityFilter == 0 ||
+                      x.capability == LyricMotionKnowledge.CapabilityStatuses[recipeCapabilityFilter - 1]) &&
+                    Matches(x.id, x.title, x.family, x.intention)))
                     Row(r.id, r.title, r.capability);
+            }
             else
                 foreach (var f in library.feedback.Where(x => Matches(x.id, x.recipeId, x.project, x.result)))
                     Row(f.id, f.recipeId + "  " + f.project, f.status);
@@ -238,6 +257,11 @@ namespace LyricParticleLive
             if (EditorGUI.EndChangeCheck()) dirty = true;
             if (!string.IsNullOrWhiteSpace(r.url))
                 if (GUILayout.Button("URLをコピー")) EditorGUIUtility.systemCopyBuffer = r.url;
+            if (GUILayout.Button("外部AIへの動画解析依頼文をコピー", GUILayout.Height(25)))
+            {
+                EditorGUIUtility.systemCopyBuffer = LyricMotionKnowledge.ResearchPrompt(r);
+                status = "Geminiなど外部AIへ貼り付ける依頼文をコピーしました。解析結果は未検証として記録してください。";
+            }
             GUILayout.Label("観察記録 " + library.observations.Count(x => x.referenceId == r.id) + " 件", EditorStyles.miniLabel);
             if (GUILayout.Button("この作品の観察を追加")) AddObservation(r.id);
             if (GUILayout.Button("作品を削除"))
