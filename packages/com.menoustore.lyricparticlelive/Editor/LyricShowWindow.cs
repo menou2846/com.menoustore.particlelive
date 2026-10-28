@@ -400,6 +400,7 @@ namespace LyricParticleLive
             var request = new MoodPromptRequest { Title = title, Artist = artist, GenreHint = genre, Impression = impression, Wishes = wishes, Avoid = avoid, UserBpm = bpm, AudioWillBeAttached = audioAttached };
             promptResult = LyricShowPrompt.Build(Targets(), request);
             prompt = promptResult.Ok ? promptResult.Text : null;
+            SaveDraft();
         }
 
         void DrawAnswer()
@@ -427,6 +428,7 @@ namespace LyricParticleLive
             if (new FileInfo(path).Length > LyricJsonReader.MaxLength) { Say("ファイルが大きすぎます（上限 2MB）。", MessageType.Error); return; }
             json = File.ReadAllText(path, Encoding.UTF8);
             Invalidate();
+            SaveDraft(); // File selection may not set GUI.changed; persist the new answer now.
             Say("読み込みました: " + path + "\n「検証して差分をプレビュー」を押してください。", MessageType.Info);
             GUI.FocusControl(null);
         }
