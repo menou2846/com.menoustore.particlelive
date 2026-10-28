@@ -478,6 +478,182 @@ namespace LyricParticleLive
             else Say("検証に成功しました。「演出の流れ」と「差分」を確認して適用してください。", MessageType.Info);
         }
 
+        // ---------- read-only motion preview ----------
+        void VisualTick()
+        {
+            if (!visualClock.IsPlaying) return;
+            if (!visualClock.Tick(EditorApplication.timeSinceStartup)) StopVisualAudio();
+            Repaint();
+        }
+
+        void StopVisualAudio()
+        {
+            if (visualOwnsAudio) AudioPreview.Stop();
+            visualOwnsAudio = false;
+        }
+
+        void ReleaseVisual()
+        {
+            visualClock.Stop();
+            StopVisualAudio();
+            visualSession.Dispose();
+            foreach (var song in visualClones) if (song) DestroyImmediate(song);
+            visualClones.Clear();
+            if (visualPerformance) DestroyImmediate(visualPerformance);
+            visualPerformance = null;
+            visualPrepared = false;
+            visualProposed = false;
+            visualError = null;
+        }
+
+        void StartVisualAudio()
+        {
+            StopVisualAudio();
+            if (!visualPerformance) return;
+            var track = visualPerformance.tracks
+                .Where(t => t != null && t.Visible && t.song.music)
+                .OrderBy(t => t.role == LyricTrackRole.Original ? 0 : 1).FirstOrDefault();
+            if (track == null) return;
+            AudioPreview.Play(track.song.music, Mathf.Max(0, track.SongTime(visualClock.Time)));
+            visualOwnsAudio = true;
+        }
+
+        void RebuildVisual(bool proposed)
+        {
+            ReleaseVisual();
+            if (!performance) { visualError = "LyricPerformanceを選択してください。"; return; }
+            if (proposed)
+            {
+                CheckStale();
+                if (plan == null || plan.Show == null || plan.Errors.Count > 0 || stale || checkedKey != InputKey())
+                {
+                    visualError = "先にAI回答JSONを検証してください。変更後は再検証が必要です。";
+                    return;
+                }
+            }
+            try
+            {
+                visualPerformance = CreateInstance<LyricPerformance>();
+                visualPerformance.hideFlags = HideFlags.HideAndDontSave;
+                for (int i = 0; i < performance.tracks.Count; i++)
+                {
+                    var t = performance.tracks[i];
+                    if (t == null || !t.enabled || !t.song || excluded.Contains(i)) continue;
+                    var song = UnityEngine.Object.Instantiate(t.song);
+                    song.hideFlags = HideFlags.HideAndDontSave;
+                    visualClones.Add(song);
+                    if (proposed)
+                    {
+                        DirectionDoc direction;
+                        if (plan.Show.MergedDirections.TryGetValue(t.song, out direction))
+                        {
+                            var applied = LyricDirectionPlanner.ApplyChecked(song, direction, null);
+                            if (applied.Errors.Count > 0)
+                                throw new InvalidOperationException(string.Join(" / ", applied.Errors.ToArray()));
+                        }
+                    }
+                    visualPerformance.tracks.Add(new LyricTrack
+                    {
+                        song = song, name = t.name, language = t.language, role = t.role,
+                        enabled = t.enabled, previewVisible = t.previewVisible,
+                        timeOffset = t.timeOffset, positionOffset = t.positionOffset, scale = t.scale
+                    });
+                }
+                if (visualPerformance.tracks.Count == 0)
+                    throw new InvalidOperationException("表示対象トラックがありません。");
+                visualSession.Rebuild(visualPerformance);
+                if (visualSession.Errors.Count > 0)
+                    throw new InvalidOperationException(string.Join(" / ", visualSession.Errors.ToArray()));
+                if (!visualSession.HasRigs)
+                    throw new InvalidOperationException("歌詞のプレビューを作成できませんでした。");
+                visualClock.Duration = visualPerformance.Duration;
+                visualPrepared = true;
+                visualProposed = proposed;
+            }
+            catch (Exception ex)
+            {
+                string error = ex.GetBaseException().Message;
+                ReleaseVisual();
+                visualError = error;
+            }
+        }
+
+        void DrawVisualPreview()
+        {
+            EditorGUILayout.BeginVertical(EditorStyles.helpBox);
+            GUILayout.Label("4. 動きのプレビュー", EditorStyles.boldLabel);
+            EditorGUILayout.HelpBox("歌詞の位置・時間・動きの簡易プレビューです。GPU文字の色、Typography、InkMesh、Particle Fusion、Spatial FX、Bloomはここでは再現しません。", MessageType.Info);
+            EditorGUILayout.BeginHorizontal();
+            using (new EditorGUI.DisabledScope(!performance))
+                if (GUILayout.Button("現在の演出を表示", GUILayout.Height(26))) RebuildVisual(false);
+            bool canPreviewPlan = performance && plan != null && plan.Show != null && plan.Errors.Count == 0
+                && !stale && checkedKey == InputKey();
+            using (new EditorGUI.DisabledScope(!canPreviewPlan))
+                if (GUILayout.Button("AI案を仮表示（文字モーションのみ）", GUILayout.Height(26))) RebuildVisual(true);
+            EditorGUILayout.EndHorizontal();
+            if (!string.IsNullOrEmpty(visualError))
+                EditorGUILayout.HelpBox(visualError, MessageType.Warning);
+            if (!visualPrepared)
+            {
+                EditorGUILayout.HelpBox("表示したいモードを選んでください。AI案はJSON検証後、元の歌詞を変更せず一時コピーで表示します。", MessageType.Info);
+                EditorGUILayout.EndVertical();
+                return;
+            }
+            EditorGUILayout.LabelField(visualProposed ? "表示中: AI案の文字モーション（仮）" : "表示中: 現在の文字モーション", EditorStyles.miniBoldLabel);
+            EditorGUILayout.BeginHorizontal();
+            if (GUILayout.Button(visualClock.IsPlaying ? "一時停止" : "再生", GUILayout.Width(75)))
+            {
+                if (visualClock.IsPlaying) { visualClock.Pause(); StopVisualAudio(); }
+                else { visualClock.Play(EditorApplication.timeSinceStartup); StartVisualAudio(); }
+            }
+            if (GUILayout.Button("停止", GUILayout.Width(55)))
+            {
+                visualClock.Stop();
+                StopVisualAudio();
+            }
+            if (GUILayout.Button("更新", GUILayout.Width(55))) RebuildVisual(visualProposed);
+            float duration = Mathf.Max(.1f, visualClock.Duration);
+            float seek = EditorGUILayout.Slider(visualClock.Time, 0f, duration);
+            if (Mathf.Abs(seek - visualClock.Time) > 1e-4f)
+            {
+                visualClock.Seek(seek, EditorApplication.timeSinceStartup);
+                if (visualClock.IsPlaying) StartVisualAudio();
+            }
+            EditorGUILayout.EndHorizontal();
+            visualZoom = EditorGUILayout.Slider("ズーム", visualZoom, LyricPreviewZoom.Min, LyricPreviewZoom.Max);
+            Rect rect = GUILayoutUtility.GetRect(100f, 260f, GUILayout.ExpandWidth(true), GUILayout.Height(260f));
+            if (Event.current.type == EventType.Repaint) RenderVisual(rect);
+            EditorGUILayout.EndVertical();
+        }
+
+        void RenderVisual(Rect rect)
+        {
+            bool opened = false;
+            try
+            {
+                if (visualRenderer == null) visualRenderer = new PreviewRenderUtility();
+                visualRenderer.BeginPreview(rect, EditorStyles.helpBox); opened = true;
+                Bounds bounds;
+                if (!visualSession.TryGetBounds(out bounds)) bounds = new Bounds(Vector3.zero, new Vector3(1f, 1f, 1f));
+                float aspect = Mathf.Max(.25f, rect.width / Mathf.Max(1f, rect.height));
+                var cam = visualRenderer.camera;
+                cam.clearFlags = CameraClearFlags.SolidColor;
+                cam.backgroundColor = new Color(.025f, .035f, .06f);
+                cam.orthographic = true;
+                cam.transform.rotation = Quaternion.Euler(Vector3.zero);
+                cam.orthographicSize = Mathf.Max(.05f, bounds.extents.magnitude / Mathf.Min(1f, aspect)) * visualZoom;
+                cam.transform.position = bounds.center + new Vector3(0f, 0f, -20f);
+                cam.nearClipPlane = .01f;
+                cam.farClipPlane = 100f;
+                visualSession.Draw(visualRenderer, visualClock.Time);
+                visualRenderer.Render(true);
+                var frame = visualRenderer.EndPreview(); opened = false;
+                GUI.DrawTexture(rect, frame, ScaleMode.StretchToFill, false);
+            }
+            catch (Exception ex) { visualError = ex.GetBaseException().Message; }
+            finally { if (opened) visualRenderer.EndPreview(); }
+        }
+
         // ---------- result ----------
         void DrawResult()
         {
