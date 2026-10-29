@@ -56,8 +56,8 @@ static class OptimizeTests
 
         // Lean: pos.y, opacity, scatter stay; 8 transform + glitch/warp/glow + unneeded phase go
         var lean = LyricClipChannels.Plan(samples, initial, LyricClipOptions.Lean, true, true);
-        T.Ok(Kept(lean) == 3 && lean.keep[1] && lean.keep[LyricClipChannels.Opacity] && lean.keep[LyricClipChannels.Scatter], "opt: default style keeps only pos.y/opacity/scatter");
-        T.Ok(lean.droppedTransform == 8 && lean.droppedShader == 3 && lean.droppedPhase == 1, "opt: dropped 8 transform + 3 shader + phase");
+        T.Ok(Kept(lean) == 5 && lean.keep[0] && lean.keep[1] && lean.keep[2] && lean.keep[LyricClipChannels.Opacity] && lean.keep[LyricClipChannels.Scatter], "opt: default style keeps position XYZ (Y animated) + opacity/scatter");
+        T.Ok(lean.droppedTransform == 6 && lean.droppedShader == 3 && lean.droppedPhase == 1, "opt: dropped rotation+scale (6) + 3 shader + phase");
 
         // Evaluation equality: what a player sees (animated sample, or the Prefab/Material value) equals the former curve at every sample
         bool same = true;
@@ -96,13 +96,13 @@ static class OptimizeTests
         DefaultStyle(out off, out offInit);
         offInit[6] = 1f;                     // Prefab scale differs from the clip's constant 0.22
         var offPlan = LyricClipChannels.Plan(off, offInit, LyricClipOptions.Lean, true, true);
-        T.Ok(offPlan.keep[6] && !offPlan.keep[7], "opt: constant that differs from the live value is kept");
+        T.Ok(offPlan.keep[6] && offPlan.keep[7] && offPlan.keep[8] && offPlan.droppedTransform == 3, "opt: constant that differs from the live value is kept (whole scale group)");
 
         // State not verified by the caller -> nothing of that group is dropped
         var noTransform = LyricClipChannels.Plan(samples, initial, LyricClipOptions.Lean, false, true);
         T.Ok(Enumerable.Range(0, 9).All(n => noTransform.keep[n]) && noTransform.droppedShader == 3, "opt: unverified Transform state keeps all transform curves");
         var noShader = LyricClipChannels.Plan(samples, initial, LyricClipOptions.Lean, true, false);
-        T.Ok(Enumerable.Range(9, 6).All(n => noShader.keep[n]) && noShader.droppedTransform == 8 && noShader.droppedPhase == 0, "opt: unverified Material state keeps all shader curves");
+        T.Ok(Enumerable.Range(9, 6).All(n => noShader.keep[n]) && noShader.droppedTransform == 6 && noShader.droppedPhase == 0, "opt: unverified Material state keeps all shader curves");
 
         // Option groups are independent (FBX Prefab: shader channels only)
         var shaderOnly = LyricClipChannels.Plan(samples, initial, new LyricClipOptions { dropConstantShader = true }, true, true);
@@ -126,9 +126,115 @@ static class OptimizeTests
 
         // 26 bindings per glyph -> 6 for a default-style glyph (pos x/y/z are separate from the 3 kept here: x,z constant in this synthetic sample)
         int perGlyphBefore = 15 + 1 + 10, perGlyphAfter = Kept(lean) + 1;
-        T.Ok(perGlyphBefore == 26 && perGlyphAfter == 4, "opt: synthetic per-glyph binding count");
+        T.Ok(perGlyphBefore == 26 && perGlyphAfter == 6, "opt: synthetic per-glyph binding count");
 
+        TransformGroupTests();
         MetricsTests();
+    }
+
+    // Regression (PR #7): a Transform component without a curve is not read back as the Prefab value once a sibling is animated,
+    // so Position/Rotation/Scale are kept or dropped as XYZ groups.
+    static float[] Rest()
+    {
+        var r = new float[LyricClipChannels.Count];
+        r[0] = 0.87f; r[1] = 0.5f; r[2] = -0.25f;       // non-zero fixed Position
+        r[3] = 10f; r[4] = 20f; r[5] = 30f;             // non-zero fixed Rotation
+        r[6] = 0.22f; r[7] = 0.33f; r[8] = 0.44f;       // non-zero fixed Scale
+        r[LyricClipChannels.Glow] = 1;
+        return r;
+    }
+
+    static LyricChannelPlan PlanWithMoving(int channel, out float[][] samples, out float[] initial)
+    {
+        initial = Rest(); samples = Constant(initial);
+        for (int k = 0; k < N; k++) samples[channel][k] = initial[channel] + 0.01f * k;
+        return LyricClipChannels.Plan(samples, initial, LyricClipOptions.Lean, true, true);
+    }
+
+    static void GroupKept(string name, LyricChannelPlan p, int first, bool expected)
+    {
+        T.Ok(p.keep[first] == expected && p.keep[first + 1] == expected && p.keep[first + 2] == expected, name);
+    }
+
+    static void TransformGroupTests()
+    {
+        float[][] s; float[] init;
+        // Only Y moves, X/Z fixed non-zero: X and Z must stay (the reported bug: X was read as 0)
+        var y = PlanWithMoving(1, out s, out init);
+        GroupKept("opt-group: only Y moves -> position XYZ all kept", y, 0, true);
+        GroupKept("opt-group: only Y moves -> rotation XYZ dropped together", y, 3, false);
+        GroupKept("opt-group: only Y moves -> scale XYZ dropped together", y, 6, false);
+        T.Ok(y.droppedTransform == 6, "opt-group: only Y moves -> droppedTransform counts the 6 really dropped");
+        // Only X moves, Y/Z fixed
+        var x = PlanWithMoving(0, out s, out init);
+        GroupKept("opt-group: only X moves -> position XYZ all kept", x, 0, true);
+        T.Ok(x.droppedTransform == 6, "opt-group: only X moves -> dropped 6");
+        // Only Z moves
+        GroupKept("opt-group: only Z moves -> position XYZ all kept", PlanWithMoving(2, out s, out init), 0, true);
+        // One Rotation component changes
+        var rot = PlanWithMoving(4, out s, out init);
+        GroupKept("opt-group: one rotation component -> rotation XYZ all kept", rot, 3, true);
+        GroupKept("opt-group: one rotation component -> position dropped", rot, 0, false);
+        GroupKept("opt-group: one rotation component -> scale dropped", rot, 6, false);
+        T.Ok(rot.droppedTransform == 6, "opt-group: one rotation component -> dropped 6");
+        // One Scale component changes
+        var sc = PlanWithMoving(8, out s, out init);
+        GroupKept("opt-group: one scale component -> scale XYZ all kept", sc, 6, true);
+        GroupKept("opt-group: one scale component -> position/rotation dropped", sc, 0, false);
+        T.Ok(!sc.keep[3] && !sc.keep[4] && !sc.keep[5] && sc.droppedTransform == 6, "opt-group: one scale component -> dropped 6");
+        // Every channel of a group moving keeps the group; moving in all groups keeps all 9
+        init = Rest(); s = Constant(init);
+        for (int k = 0; k < N; k++) { s[0][k] += k; s[4][k] += k; s[7][k] += k; }
+        var all = LyricClipChannels.Plan(s, init, LyricClipOptions.Lean, true, true);
+        T.Ok(Enumerable.Range(0, 9).All(n => all.keep[n]) && all.droppedTransform == 0, "opt-group: every group animated keeps all nine, none counted dropped");
+
+        // Everything constant and equal to the Prefab: all 9 transform channels go together (and shader channels as before)
+        init = Rest(); s = Constant(init);
+        var none = LyricClipChannels.Plan(s, init, LyricClipOptions.Lean, true, true);
+        T.Ok(Enumerable.Range(0, 9).All(n => !none.keep[n]) && none.droppedTransform == 9, "opt-group: all XYZ constant -> three groups (9 curves) dropped");
+        GroupKept("opt-group: all XYZ constant -> position dropped together", none, 0, false);
+
+        // Constant but different from the Prefab value: never dropped (whole group kept)
+        init = Rest(); s = Constant(init);
+        init[0] = 0f;                       // the Prefab holds 0 but the clip would write 0.87
+        var mismatch = LyricClipChannels.Plan(s, init, LyricClipOptions.Lean, true, true);
+        GroupKept("opt-group: Prefab value differs -> position XYZ kept", mismatch, 0, true);
+        T.Ok(mismatch.droppedTransform == 6, "opt-group: Prefab mismatch only blocks its own group");
+
+        // Evaluated values equal the full curves for every sample in all of the above
+        init = Rest(); s = Constant(init);
+        for (int k = 0; k < N; k++) s[1][k] += 0.02f * k;
+        var p = LyricClipChannels.Plan(s, init, LyricClipOptions.Lean, true, true);
+        bool same = true;
+        for (int n = 0; n < LyricClipChannels.TransformCount; n++)
+            for (int k = 0; k < N; k++) if (LyricClipChannels.Effective(p, n, s[n][k], init[n]) != s[n][k]) same = false;
+        T.Ok(same, "opt-group: evaluated transform values equal the full curves");
+
+        // Shader channels are independent of the transform grouping (drop of fixed/constant shader channels unchanged)
+        init = Rest(); s = Constant(init);
+        for (int k = 0; k < N; k++) { s[1][k] += 0.02f * k; s[LyricClipChannels.Opacity][k] = k / 40f; }
+        init[LyricClipChannels.Opacity] = 0;
+        var mixed = LyricClipChannels.Plan(s, init, LyricClipOptions.Lean, true, true);
+        T.Ok(mixed.keep[LyricClipChannels.Opacity] && !mixed.keep[LyricClipChannels.Scatter] && !mixed.keep[LyricClipChannels.Glitch] && !mixed.keep[LyricClipChannels.Warp] && !mixed.keep[LyricClipChannels.Glow] && mixed.droppedShader == 5 && mixed.droppedPhase == 0,
+            "opt-group: shader channel dropping is unaffected by transform grouping");
+        var shaderOnly = LyricClipChannels.Plan(s, init, new LyricClipOptions { dropConstantShader = true }, true, true);
+        T.Ok(Enumerable.Range(0, 9).All(n => shaderOnly.keep[n]) && shaderOnly.droppedTransform == 0, "opt-group: dropConstantTransform off keeps all transform curves");
+        // Fixed Material curves (dropFixedMaterial) are not part of Plan and stay an independent option
+        T.Ok(new LyricClipOptions { dropFixedMaterial = true }.dropFixedMaterial && !LyricClipOptions.Legacy.dropFixedMaterial && LyricClipOptions.Lean.dropFixedMaterial, "opt-group: fixed-material option untouched by the fix");
+
+        // Legacy keeps everything, counts nothing as dropped
+        init = Rest(); s = Constant(init);
+        var leg = LyricClipChannels.Plan(s, init, LyricClipOptions.Legacy, true, true);
+        T.Ok(leg.keep.All(b => b) && leg.droppedTransform == 0 && leg.droppedShader == 0 && leg.droppedPhase == 0, "opt-group: Legacy still writes all 15 channels");
+
+        // Stats: dropped counts feed LyricClipStats consistently
+        var st = new LyricClipStats { bindings = 6, keys = 100 };
+        st.droppedConstantTransform += y.droppedTransform; st.droppedConstantShader += y.droppedShader;
+        st.droppedKeysEstimate += (y.droppedTransform + y.droppedShader) * 2;
+        T.Ok(st.DroppedBindings == y.droppedTransform + y.droppedShader && st.BindingsBefore == 6 + st.DroppedBindings, "opt-group: stats use the corrected droppedTransform");
+
+        // m_Enabled is not a Plan channel (written separately as a constant-tangent curve): the 15 planned channels never contain it
+        T.Ok(!LyricClipChannels.Properties.Contains("m_Enabled") && LyricClipChannels.Count == 15, "opt-group: m_Enabled stays outside the droppable channels");
     }
 
     static void MetricsTests()

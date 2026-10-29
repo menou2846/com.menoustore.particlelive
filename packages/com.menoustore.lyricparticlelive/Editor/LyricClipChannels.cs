@@ -67,6 +67,14 @@ namespace LyricParticleLive
                 if (n < TransformCount) { if (dropTransform && constant) { plan.keep[n] = false; plan.droppedTransform++; } }
                 else if (dropShader && constant) { plan.keep[n] = false; plan.droppedShader++; }
             }
+            // Position, Rotation and Scale are written as XYZ groups: Unity does not evaluate a component that has no curve
+            // as the Prefab value once its sibling is animated (it can read 0). One animated component keeps all three.
+            for (int g = 0; g < TransformCount; g += 3)
+            {
+                bool any = plan.keep[g] || plan.keep[g + 1] || plan.keep[g + 2];
+                for (int k = g; any && k < g + 3; k++)
+                    if (!plan.keep[k]) { plan.keep[k] = true; plan.droppedTransform--; }
+            }
             // The shader reads _Phase only through _Warp (vertex wobble). With _Warp fixed at 0 the value cannot be seen.
             if (dropShader && plan.keep[Phase] && IsConstant(samples[Warp], 0f) && initial[Warp] == 0f) { plan.keep[Phase] = false; plan.droppedPhase++; }
             return plan;
