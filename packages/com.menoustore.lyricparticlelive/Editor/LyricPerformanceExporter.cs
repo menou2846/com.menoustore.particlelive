@@ -14,6 +14,14 @@ namespace LyricParticleLive
         public string folder, prefabPath, clipPath, controllerPath;
         public int glyphCount;
         public readonly List<string> trackNames = new List<string>();
+        public LyricExportMetrics metrics;
+    }
+
+    public sealed class LyricExportOptions
+    {
+        // Leaves out clip channels that only repeat what the Prefab/Material already holds (see LyricClipChannels). Off = former output.
+        public bool optimizeClips = true;
+        public bool logMetrics = true;
     }
 
     // Exports every enabled track of a LyricPerformance as ONE prefab + ONE AnimationClip on a shared time axis.
@@ -24,8 +32,14 @@ namespace LyricParticleLive
     {
         public const string ClipName = "LyricPerformance";
 
-        public static LyricPerformanceExportResult Export(LyricPerformance performance, string baseFolder)
+        // Throws OperationCanceledException when the user presses Cancel in the progress bar; the new folder is removed again.
+        public static LyricPerformanceExportResult Export(LyricPerformance performance, string baseFolder, LyricExportOptions options = null)
         {
+            options = options ?? new LyricExportOptions();
+            var metrics = new LyricExportMetrics { label = "Performance", optimized = options.optimizeClips };
+            var clipOptions = options.optimizeClips ? LyricClipOptions.Lean : LyricClipOptions.Legacy;
+            var clipStats = new LyricClipStats();
+            metrics.Start();
             var plan = LyricPerformanceExportPlan.Create(performance);
             if (!plan.IsValid) throw new InvalidOperationException(string.Join("\n", plan.errors.ToArray()));
             baseFolder = LyricExportPaths.NormalizeFolder(baseFolder);
@@ -36,18 +50,23 @@ namespace LyricParticleLive
             AnimationClip clip = null;
             string folder = null;
             bool created = false;
+            bool succeeded = false;
             try
             {
                 // 1. Build every track in memory first. Nothing is written to the project if a song cannot be built.
                 for (int i = 0; i < plan.tracks.Count; i++)
                 {
                     var tp = plan.tracks[i];
-                    EditorUtility.DisplayProgressBar("Performanceを出力", "「" + tp.track.name + "」を構築しています", .3f * i / plan.tracks.Count);
-                    try { rigs.Add(LyricTimelineBuilder.Build(tp.track.song)); }
-                    catch (Exception ex) { throw new InvalidOperationException("トラック「" + tp.track.name + "」：" + ex.GetBaseException().Message, ex); }
+                    Progress("「" + tp.track.name + "」を構築しています", .3f * i / plan.tracks.Count);
+                    using (metrics.Measure(LyricExportMetrics.PhaseRig))
+                    {
+                        try { rigs.Add(LyricTimelineBuilder.Build(tp.track.song)); }
+                        catch (Exception ex) { throw new InvalidOperationException("トラック「" + tp.track.name + "」：" + ex.GetBaseException().Message, ex); }
+                    }
                 }
 
                 // 2. A new, never-reused folder.
+                Progress("出力フォルダーを作成しています", .3f);
                 folder = AssetDatabase.GenerateUniqueAssetPath(baseFolder + "/" + LyricExportNaming.Sanitize(performance.name, "Performance"));
                 if (string.IsNullOrEmpty(AssetDatabase.CreateFolder(baseFolder, Path.GetFileName(folder)))) throw new IOException("出力フォルダーを作成できませんでした：" + folder);
                 created = true;
@@ -59,30 +78,50 @@ namespace LyricParticleLive
                 for (int i = 0; i < plan.tracks.Count; i++)
                 {
                     var tp = plan.tracks[i]; var rig = rigs[i]; var song = tp.track.song;
-                    EditorUtility.DisplayProgressBar("Performanceを出力", "「" + tp.track.name + "」のアセットを書き出しています", .3f + .4f * i / plan.tracks.Count);
+                    float trackBase = .3f + .4f * i / plan.tracks.Count, trackSpan = .4f / plan.tracks.Count;
+                    Progress("「" + tp.track.name + "」のアセットを書き出しています", trackBase);
                     string trackFolder = folder + "/" + tp.objectName;
-                    AssetDatabase.CreateFolder(folder, tp.objectName);
-                    AssetDatabase.CreateFolder(trackFolder, "Characters");
-                    var atlas = SaveAtlas(rig, trackFolder + "/GlyphAtlas.png");
-                    foreach (var glyph in rig.glyphs)
+                    Texture2D atlas;
+                    using (metrics.Measure(LyricExportMetrics.PhaseAssets))
                     {
-                        string stem = trackFolder + "/Characters/L" + glyph.lineIndex.ToString("D3") + "_" + glyph.gameObject.name;
-                        glyph.material.mainTexture = atlas;
-                        AssetDatabase.CreateAsset(glyph.mesh, stem + ".asset");
-                        AssetDatabase.CreateAsset(glyph.material, stem + ".mat");
+                        AssetDatabase.CreateFolder(folder, tp.objectName);
+                        AssetDatabase.CreateFolder(trackFolder, "Characters");
+                        atlas = SaveAtlas(rig, trackFolder + "/GlyphAtlas.png");
+                        // One batched import for the track's meshes/materials. Nothing else touches the AssetDatabase inside the batch,
+                        // and StopAssetEditing always runs (also on cancel/error) before the caller removes the folder again.
+                        AssetDatabase.StartAssetEditing();
+                        try
+                        {
+                            for (int g = 0; g < rig.glyphs.Count; g++)
+                            {
+                                var glyph = rig.glyphs[g];
+                                if (g % 25 == 0) Progress("「" + tp.track.name + "」のMesh/Materialを書き出しています " + g + " / " + rig.glyphs.Count, trackBase + trackSpan * g / rig.glyphs.Count);
+                                string stem = trackFolder + "/Characters/L" + glyph.lineIndex.ToString("D3") + "_" + glyph.gameObject.name;
+                                glyph.material.mainTexture = atlas;
+                                AssetDatabase.CreateAsset(glyph.mesh, stem + ".asset");
+                                AssetDatabase.CreateAsset(glyph.material, stem + ".mat");
+                            }
+                        }
+                        finally { AssetDatabase.StopAssetEditing(); }
                     }
+                    metrics.renderers += rig.glyphs.Count;
+                    foreach (var glyph in rig.glyphs) metrics.vertices += glyph.mesh.vertexCount;
 
                     // The track object carries Position Offset / Scale, so the song's own Visual pose is reset (the preview ignores it too).
                     var visual = rig.root.transform.Find("Visual");
                     visual.localPosition = Vector3.zero; visual.localEulerAngles = Vector3.zero;
-                    var single = LyricTimelineBuilder.MakeClip(rig, song.Duration, song.bakeFPS);
-                    try { AddShiftedCurves(single, tp.objectName, tp.timeOffset, bindings, curves); }
-                    finally { Object.DestroyImmediate(single); }
+                    using (metrics.Measure(LyricExportMetrics.PhaseClip))
+                    {
+                        var trackBindings = new List<EditorCurveBinding>();
+                        var trackCurves = new List<AnimationCurve>();
+                        LyricTimelineBuilder.BuildCurves(rig, song.Duration, song.bakeFPS, -1, 0, clipOptions, clipStats, trackBindings, trackCurves);
+                        AddShiftedCurves(trackBindings, trackCurves, tp.objectName, tp.timeOffset, bindings, curves);
+                    }
                     fps = Mathf.Max(fps, song.bakeFPS);
                 }
 
                 // 4. One prefab: root / <track object> / Visual / Line / Char.
-                EditorUtility.DisplayProgressBar("Performanceを出力", "Prefabを作成しています", .75f);
+                Progress("Prefabを作成しています", .75f);
                 root = new GameObject(plan.rootName);
                 var stage = plan.tracks[0].track.song;   // same placement the single-song export would use for the first track
                 root.transform.localPosition = stage.position; root.transform.localEulerAngles = stage.rotation;
@@ -97,10 +136,13 @@ namespace LyricParticleLive
                 }
 
                 // 5. One shared clip, played by an Animator on the prefab root. No Editor script / PlayableDirector needed at runtime.
+                Progress("AnimationClipを保存しています", .8f);
                 clip = new AnimationClip { name = ClipName, frameRate = fps };
-                AnimationUtility.SetEditorCurves(clip, bindings.ToArray(), curves.ToArray());
+                using (metrics.Measure(LyricExportMetrics.PhaseClip)) AnimationUtility.SetEditorCurves(clip, bindings.ToArray(), curves.ToArray());
+                metrics.bindings = bindings.Count;
+                foreach (var c in curves) metrics.keys += c.length;
                 string clipPath = folder + "/" + ClipName + ".anim";
-                AssetDatabase.CreateAsset(clip, clipPath);
+                using (metrics.Measure(LyricExportMetrics.PhaseAssets)) AssetDatabase.CreateAsset(clip, clipPath);
                 string controllerPath = folder + "/" + ClipName + "_Autoplay.controller";
                 var controller = AnimatorController.CreateAnimatorControllerAtPath(controllerPath);
                 var machine = controller.layers[0].stateMachine;
@@ -109,20 +151,32 @@ namespace LyricParticleLive
                 var animator = root.AddComponent<Animator>();
                 animator.cullingMode = AnimatorCullingMode.AlwaysAnimate; animator.runtimeAnimatorController = controller;
                 string prefabPath = folder + "/" + plan.rootName + ".prefab";
-                bool success;
-                var saved = PrefabUtility.SaveAsPrefabAsset(root, prefabPath, out success);
-                if (!success || !saved) throw new IOException("Prefabを保存できませんでした：" + prefabPath);
+                Progress("Prefabを保存しています", .9f);
+                using (metrics.Measure(LyricExportMetrics.PhaseAssets))
+                {
+                    bool success;
+                    var saved = PrefabUtility.SaveAsPrefabAsset(root, prefabPath, out success);
+                    if (!success || !saved) throw new IOException("Prefabを保存できませんでした：" + prefabPath);
 
-                File.WriteAllText(folder + "/SETUP.txt", SetupText(plan, plan.duration));
-                AssetDatabase.SaveAssets(); AssetDatabase.Refresh();
+                    File.WriteAllText(folder + "/SETUP.txt", SetupText(plan, plan.duration));
+                    AssetDatabase.SaveAssets(); AssetDatabase.Refresh();
+                }
+                succeeded = true;
                 var result = new LyricPerformanceExportResult { folder = folder, prefabPath = prefabPath, clipPath = clipPath, controllerPath = controllerPath };
                 foreach (var tp in plan.tracks) result.trackNames.Add(tp.objectName);
                 foreach (var rig in rigs) result.glyphCount += rig.glyphs.Count;
+                metrics.Stop();
+                metrics.tracks = plan.tracks.Count;
+                metrics.bindingsBeforeOptimization = clipStats.BindingsBefore;
+                metrics.keysBeforeEstimate = clipStats.KeysBeforeEstimate;
+                metrics.ScanFolder(folder);
+                result.metrics = metrics;
+                if (options.logMetrics) { Debug.Log(metrics.Summary()); Debug.Log(metrics.OneLine()); }
                 return result;
             }
             catch
             {
-                if (created) AssetDatabase.DeleteAsset(folder);   // never leave a half-written export behind
+                if (created) SafeDelete(folder);   // never leave a half-written export behind
                 throw;
             }
             finally
@@ -131,7 +185,22 @@ namespace LyricParticleLive
                 if (clip && !AssetDatabase.Contains(clip)) Object.DestroyImmediate(clip);
                 foreach (var rig in rigs) rig.Dispose();
                 EditorUtility.ClearProgressBar();
+                if (!succeeded) metrics.Stop();
             }
+        }
+
+        // Cancelable progress; Cancel aborts the export (the caller's catch removes the half-written folder).
+        static void Progress(string info, float progress)
+        {
+            if (EditorUtility.DisplayCancelableProgressBar("Performanceを出力", info, Mathf.Clamp01(progress)))
+                throw new OperationCanceledException("出力をキャンセルしました。");
+        }
+
+        // Cleanup must never hide the original error.
+        static void SafeDelete(string folder)
+        {
+            try { AssetDatabase.DeleteAsset(folder); }
+            catch (Exception ex) { Debug.LogWarning("作成途中のフォルダーを削除できませんでした。手動で削除してください：" + folder + "\n" + ex.Message); }
         }
 
         static Texture2D SaveAtlas(LyricRig rig, string path)
@@ -146,14 +215,14 @@ namespace LyricParticleLive
             return AssetDatabase.LoadAssetAtPath<Texture2D>(path);
         }
 
-        // Copies a single-song clip into the shared lists: path gets the track object as prefix, time gets the Time Offset.
-        static void AddShiftedCurves(AnimationClip source, string trackObject, float offset, List<EditorCurveBinding> bindings, List<AnimationCurve> curves)
+        // Copies one track's curves into the shared lists: path gets the track object as prefix, time gets the Time Offset.
+        static void AddShiftedCurves(List<EditorCurveBinding> source, List<AnimationCurve> sourceCurves, string trackObject, float offset, List<EditorCurveBinding> bindings, List<AnimationCurve> curves)
         {
-            foreach (var binding in AnimationUtility.GetCurveBindings(source))
+            for (int b = 0; b < source.Count; b++)
             {
-                var original = AnimationUtility.GetEditorCurve(source, binding);
+                var binding = source[b];
                 var keys = new List<ClipKey>();
-                foreach (var k in original.keys) keys.Add(new ClipKey(k.time, k.value));
+                foreach (var k in sourceCurves[b].keys) keys.Add(new ClipKey(k.time, k.value));
                 bool stepped = binding.propertyName == "m_Enabled";   // the only constant-tangent (visibility) curve MakeClip writes
                 var curve = new AnimationCurve();
                 foreach (var k in LyricClipRemap.Shift(keys, offset, stepped)) curve.AddKey(new Keyframe(k.time, k.value));

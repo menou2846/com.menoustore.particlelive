@@ -56,3 +56,26 @@ Prefab階層：`LyricPerformance_Output / <トラック名> / Visual / Line_xxx 
 ## テスト・未検証
 - `tests/direction/ExportTests.cs`（計画・命名・時間軸・カーブ移動・パス衝突・フォルダー検証）。Monoで実行可能。
 - Unity上でのコンパイル、アセット生成、Prefab/クリップの実再生、VRChatでの動作は未検証（Cloud環境にUnityなし）。
+
+---
+
+# Phase A0/A1：出力計測と生成の軽量化（Performance出力のみ）
+
+## 計測（A0）
+- 出力のたびにConsoleへ `[LyricPerf]`（要約）と `[LyricPerf.json]`（1行JSON、schema `lyricparticlelive.perf/1`）を出す。出力フォルダーには何も書かない。
+- 項目：合計時間・Rig構築・Clip生成・Asset生成/保存の時間、Track/Renderer数、Mesh頂点数、Binding数・キー数（軽量化前の値つき）、Mesh(.asset)/Material/Clip/Texture/Prefab等の個数とサイズ、.meta数、合計。
+- `mode` は現状 `perGlyphRenderer`。将来のGPU統合/SDF出力が同じ形式で報告すれば、同じ曲で並べて比較できる。
+- Performanceウィンドウのチェック「AnimationClipを軽量化」をOFFにすると従来どおりの全カーブを出力する（ON/OFF比較用）。
+
+## 生成の改善（A1）
+- トラックごとのMesh/Material保存を `StartAssetEditing / StopAssetEditing`（try/finally）で一括化。バッチ中は他のAssetDatabase操作をしない。
+- 進捗バーをキャンセル可能にし（25文字ごとに更新）、キャンセル・失敗時は作成フォルダーを削除。削除自体が失敗しても元のエラーを隠さない。
+- 単体クリップを作って読み戻す処理をやめ、`BuildCurves` が返すカーブを直接Offsetシフトして結合する（`GetEditorCurve`×全Binding の廃止）。
+
+## クリップの軽量化（Performance出力のみ。単体出力・FBX・「アニメーションのみ更新」は従来のまま）
+次の場合だけBindingを出力しない。いずれも、Prefab/Materialが同じ値をすでに持つことを生成時にライブオブジェクトで確認できたときに限る。
+- 固定Material値10本（`_Distance` `_Color.rgba` `_Background` `_BackColor.rgba`）：.matに同値が入っている。
+- 全サンプルがPrefab初期値と完全一致するTransform/`_Opacity` `_Scatter` `_Glitch` `_Warp` `_Phase` `_Glow`。
+- `_Warp` が全時刻で0なら `_Phase`（シェーダーが `_Warp` 経由でしか使わない）。
+維持するもの：`m_Enabled` の階段カーブ、Visualの6本、すべての相対パス、カーブのキー・タンジェント（キー間引きは行わない）。
+既定的なスタイル（glitch/warp/回転/拡縮の変化なし）では26本→約6本/文字になる見込み（コードからの推定。Unity実測は未実施）。
