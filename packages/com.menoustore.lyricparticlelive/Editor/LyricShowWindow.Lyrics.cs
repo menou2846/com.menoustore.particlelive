@@ -8,7 +8,7 @@ using UnityEngine;
 namespace LyricParticleLive
 {
     // AI Director "素材" page: 曲・音源 / トラック管理 / 歌詞・タイミング (lyric editor integration V1).
-    // Everything edits the same data the lyric editor (LyricLiveWindow) edits: LyricSong.lines[].text / start / end,
+    // Everything edits the same LyricSong data the retired lyric editor edited: LyricSong.lines[].text / start / end,
     // LyricSong.Parse for bulk input, and LyricWaveform for the waveform. Playback uses the AI Director's existing preview
     // clock + AudioPreview (shared with LyricShowPreviewWindow); no second audio system.
     // Lyric start / end (here) and the direction delay / endOffset ("手動仕上げ") are different values and are labelled so.
@@ -279,6 +279,7 @@ namespace LyricParticleLive
             DrawLyricTrackChips(tracks);
             DrawLyricTable(ti, track);
             DrawBulkLyrics(track.song);
+            DrawTapRecorder(track);
             EndCard();
         }
 
@@ -730,19 +731,24 @@ namespace LyricParticleLive
         }
 
         // Bulk input = the lyric editor's "入力から行を作成" (LyricSong.Parse, LRC time stamps supported).
+        // Paste several lines of lyrics: one LyricLine per non-blank line, appended to the selected track by default (existing lines,
+        // their timing and direction are untouched, so their line numbers and the AI answer stay valid). Replacing all lines is a
+        // separate, confirmed action. Lines without an LRC stamp get a provisional slot after the existing lines (仮配置, not a
+        // confirmed singing time) and are then placed on the waveform timeline above.
         void DrawBulkLyrics(LyricSong song)
         {
             GUILayout.Space(6);
-            foldBulkLyrics = EditorGUILayout.Foldout(foldBulkLyrics, "歌詞をまとめて入力（このトラックの行を置き換え）", true);
+            if (song.lines.Count == 0) foldBulkLyrics = true;
+            foldBulkLyrics = EditorGUILayout.Foldout(foldBulkLyrics, "歌詞をまとめて貼り付け（改行ごとに1行を追加）", true);
             if (!foldBulkLyrics) return;
             EditorGUILayout.BeginVertical(Ui.Inset);
-            GUILayout.Label("1行 = 歌詞1行。LRCの [mm:ss.xx] があればその時刻を使い、なければBPMと拍数で仮配置します。行ごとの演出設定と手動調整は置き換わります（Undo可）。", Ui.Note);
+            GUILayout.Label("歌詞を貼り付けると、改行ごとに歌詞1行を作ります（空行は除外・日本語/英語など言語は問いません）。「末尾に追加」は既存の行を変更しません（Undo可）。", Ui.Note);
             lyricDraftText = EditorGUILayout.TextArea(lyricDraftText ?? "", GUILayout.MinHeight(110));
-            float bpm = Mathf.Max(1f, EditorGUILayout.FloatField("BPM", song.bpm));
-            float offset = Mathf.Max(0f, EditorGUILayout.FloatField("最初の拍（秒）", song.beatOffset));
-            float beats = Mathf.Max(.25f, EditorGUILayout.FloatField("仮配置：1行の拍数", song.beatsPerLine));
-            if (bpm != song.bpm || offset != song.beatOffset || beats != song.beatsPerLine)
-                EditSong(song, "Edit lyric beat settings", () => { song.bpm = bpm; song.beatOffset = offset; song.beatsPerLine = beats; });
+            float startAt = song.lines.Count == 0 ? 0f : song.lines.Max(l => l.end);
+            var parsed = LyricSong.ParsePasted(lyricDraftText, startAt);
+            GUILayout.Label(parsed.Count == 0 ? "追加する行はありません。"
+                : parsed.Count + " 行を「" + song.name + "」に追加します。" + (lyricDraftText.Contains("[") ? "LRCの時刻 [mm:ss.xx] がある行はその時刻を使います。" : "")
+                  + "時刻のない行は既存の行の後ろに " + LyricSong.ProvisionalLineSeconds.ToString("0") + " 秒ずつ仮配置します（未確定。波形タイムラインで開始・終了を合わせてください）。", Ui.Muted);
             EditorGUILayout.BeginHorizontal();
             if (GUILayout.Button("TXT / LRC 読み込み", GUILayout.Width(150)))
             {
@@ -750,18 +756,27 @@ namespace LyricParticleLive
                 if (!string.IsNullOrEmpty(path)) Guard(delegate { lyricDraftText = File.ReadAllText(path); });
             }
             GUILayout.FlexibleSpace();
-            using (new EditorGUI.DisabledScope(string.IsNullOrWhiteSpace(lyricDraftText)))
-                if (GUILayout.Button("この歌詞で行を作り直す", GUILayout.Width(180))
-                    && EditorUtility.DisplayDialog("行を作り直す", "「" + song.name + "」の " + song.lines.Count + " 行を、入力した歌詞で置き換えます。行ごとの演出設定と手動調整も置き換わります（Undo可）。", "置き換える", "キャンセル"))
+            using (new EditorGUI.DisabledScope(parsed.Count == 0 || song.lines.Count == 0))
+                if (GUILayout.Button(new GUIContent("すべて置き換える…", "このトラックの既存の行を、貼り付けた歌詞で置き換えます（確認あり・Undo可）"), GUILayout.Width(130))
+                    && EditorUtility.DisplayDialog("歌詞をすべて置き換える", "「" + song.name + "」の " + song.lines.Count + " 行を削除し、貼り付けた " + parsed.Count + " 行に置き換えます。\n既存の行の演出設定・手動調整・文字別設定も消えます。Undoで戻せます。\n\n既存の行を残す場合は「末尾に追加」を使ってください。", "置き換える", "キャンセル"))
                 {
-                    var parsedLines = LyricSong.Parse(lyricDraftText, song.bpm, song.beatOffset, song.beatsPerLine);
-                    if (parsedLines.Count == 0) Say("歌詞の行が見つかりません。", MessageType.Warning);
-                    else
-                    {
-                        EditSong(song, "Replace lyric lines", () => { song.lines = parsedLines; foreach (var l in song.lines) l.SyncCharacters(); });
-                        tuneLine = 0;
-                        Say(parsedLines.Count + " 行を作成しました。波形タイムラインで開始・終了を調整してください。AI回答は再検証が必要です。", MessageType.Info);
-                    }
+                    var lines = LyricSong.ParsePasted(lyricDraftText, 0f);
+                    Undo.IncrementCurrentGroup();
+                    EditSong(song, "Replace lyric lines", () => song.lines = lines);
+                    tuneLine = 0;
+                    lyricDraftText = "";
+                    Say(lines.Count + " 行に置き換えました（Undo可）。時刻のない行は仮配置です。波形タイムラインで調整してください。AI回答は再検証が必要です。", MessageType.Info);
+                }
+            using (new EditorGUI.DisabledScope(parsed.Count == 0))
+                if (GUILayout.Button("末尾に追加（" + parsed.Count + " 行）", GUILayout.Width(150), GUILayout.Height(24)))
+                {
+                    int first = song.lines.Count;
+                    Undo.IncrementCurrentGroup();
+                    EditSong(song, "Add pasted lyric lines", () => song.lines.AddRange(parsed));
+                    tuneLine = first;
+                    lyricDraftText = "";
+                    GUI.FocusControl(null);
+                    Say(parsed.Count + " 行を追加しました（" + (first + 1) + "～" + song.lines.Count + "行目・Undo可）。時刻のない行は仮配置です。波形タイムラインで開始・終了を合わせてください。", MessageType.Info);
                 }
             EditorGUILayout.EndHorizontal();
             EditorGUILayout.EndVertical();

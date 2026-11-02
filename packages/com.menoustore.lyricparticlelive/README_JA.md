@@ -124,7 +124,7 @@ FBX Exporterの導入結果にエラー詳細がないと、更新処理で例�
 2. Project内のプロファイルを「Profile」欄へドラッグします。Volumeコンポーネント自体ではなく、そのProfile欄に入っているアセットを指定します。
 3. 指定プロファイルのBloomや色調補正をUnity公式Post Processingで描画します。「なし」と切り替えると比較できます。簡易ブルームは重ねません。
 
-Unity公式 `com.unity.postprocessing` が未導入なら「Post Processingを導入」を押してください。検証版は3.2.2です。パッケージがない状態でも歌詞エディター自体は使用できます。
+Unity公式 `com.unity.postprocessing` が未導入なら「Post Processingを導入」を押してください。検証版は3.2.2です。パッケージがない状態でもAI Director自体は使用できます。
 
 プロファイルの参照は歌詞プロジェクトへ保存します。ツールから元プロファイルを書き換えることはありません。Inspectorでご自身がプロファイルを編集した場合は、その変更をプレビューにも反映します。変更はそのプロファイルを共有する他のVolumeにも影響する通常のUnity操作です。
 
@@ -147,7 +147,7 @@ HDR対応のプレビュー専用カメラと専用Volumeで表示します。�
 
 ## 更新と起動
 
-VCCで `com.menoustore.lyricparticlelive` をインストール・更新します。旧Assets版がある場合は、スクリプトの二重導入を避けてください。`Meno Tools > Lyric Particle Live > 歌詞エディター` を開いてください。既存の歌詞プロジェクトも開けます。生成済みPrefabは自動更新しないので、調整後に再生成してください。
+VCCで `com.menoustore.lyricparticlelive` をインストール・更新します。旧Assets版がある場合は、スクリプトの二重導入を避けてください。`Meno Tools > Lyric Particle Live > AI Director（統合制作）` を開いてください（旧「歌詞エディター」は廃止し、歌詞入力・フォント・文字別設定・単体出力はAI Directorへ統合しました）。既存の歌詞プロジェクト（LyricSong）はLyricPerformanceのトラックに設定して開けます。生成済みPrefabは自動更新しないので、調整後に再生成してください。
 
 設定画面は4タブです。
 

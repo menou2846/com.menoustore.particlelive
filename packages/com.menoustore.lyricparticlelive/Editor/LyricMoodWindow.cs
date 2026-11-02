@@ -591,12 +591,6 @@ namespace LyricParticleLive
             Undo.SetCurrentGroupName("Apply lyric mood direction");
             foreach (var song in result.ChangedSongs) EditorUtility.SetDirty(song);
             if (result.FusionChanged && settings) EditorUtility.SetDirty(settings);
-            foreach (var window in Resources.FindObjectsOfTypeAll<LyricLiveWindow>())
-            {
-                if (!result.ChangedSongs.Contains(window.Song)) continue;
-                if (window.Rig != null) window.RefreshPreview();
-                window.Repaint();
-            }
             compare = null; compareKey = null; // the comparison was made against the state before this apply; the Before / After JSON stay as typed
             plan = LyricMoodDirector.Plan(selected, settings, parsed.Doc);
             Say(result.TotalChanges + " 件を適用しました。Ctrl+Zで元に戻せます。保存はプロジェクトの保存（Ctrl+S）で行われます。", MessageType.Info);

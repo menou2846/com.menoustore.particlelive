@@ -34,7 +34,7 @@ LyricPerformance / トラック選択 → AIプロンプト → show/1 JSON → 
 
 ## 未検証（Cloudでは確認できない）
 
-Unity上でのウィンドウの描画・操作、Undo/Redoの実動作、`AssetDatabase` によるアセット作成・削除、LyricLiveWindowのプレビュー更新。Monoでは、画面のコンパイル（API署名のみ）と、論理（検証・合成・差分・適用・復元）をテストしています。
+Unity上でのウィンドウの描画・操作、Undo/Redoの実動作、`AssetDatabase` によるアセット作成・削除、AI Directorの独立プレビューの更新。Monoでは、画面のコンパイル（API署名のみ）と、論理（検証・合成・差分・適用・復元）をテストしています。
 
 ## AI Director UI / 下書き復元（V1）
 
@@ -54,7 +54,7 @@ Unity上でのウィンドウの描画・操作、Undo/Redoの実動作、`Asset
 Unity上部の `Meno Tools > Lyric Particle Live` は、普段の制作を優先し次のように分類しています。
 
 - **AI Director（統合制作）**: show/1によるプロンプト作成→回答検証→一括適用→Prefab出力（推奨）。
-- **歌詞エディター / Performance（複数トラック） / プレビュー**: 歌詞やトラック、再生確認の入口。
+- **Performance（複数トラック） / AI Director ライブプレビュー**: トラックと再生確認の入口（旧「歌詞エディター」「プレビュー」はAI Directorへ統合して廃止）。
 - **詳細ツール**: 旧AI Director（mood/1、互換用）、演出JSON、GPU出力、Typography、Visual、Particle Fusion、Spatial FXの個別ツールと設定アセット作成。
 - **サンプル・検証**: 各種デモ生成、比較用出力（既存Assetの意図しない上書きをしないよう、従来どおりの処理を使用）。
 - **ユーティリティ**: 生成済みFBXのRead/Write修復。

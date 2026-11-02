@@ -23,7 +23,7 @@
 
 # Phase 1.5：複数トラック出力（Prefab + AnimationClip）
 
-`Meno Tools > Lyric Particle Live > Performance` ウィンドウの「Performanceを出力」から、有効な全トラックを **1つのPrefabと1つのAnimationClip** に出力する。既存の単体出力（歌詞エディターの「生成する」）は変更なし。
+`Meno Tools > Lyric Particle Live > Performance` ウィンドウの「Performanceを出力」から、有効な全トラックを **1つのPrefabと1つのAnimationClip** に出力する。既存の単体出力（AI Director「出力」の「単体の歌詞出力」）は変更なし。
 
 ## 出力物（`<出力先>/<Performance名>/` に毎回新規フォルダー。上書きなし）
 ```

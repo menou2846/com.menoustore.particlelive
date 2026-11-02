@@ -128,7 +128,7 @@ namespace LyricParticleLive
             line.manualFrozeStyle = false;
         }
 
-        // Same sequence as LyricLiveWindow.SaveLineStyle / the AI apply / ShiftLineTiming: freeze the resolved values.
+        // Same sequence as the old lyric editor's SaveLineStyle / the AI apply / ShiftLineTiming: freeze the resolved values.
         static void Freeze(LyricSong song, LyricLine line)
         {
             line.spacing = song.spacing; line.stagger = song.stagger; line.staggerOrder = song.staggerOrder;

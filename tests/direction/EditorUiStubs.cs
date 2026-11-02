@@ -14,7 +14,7 @@ namespace UnityEngine
     public sealed class GUIStyleState { public Color textColor; }
     public sealed class GUIStyle
     {
-        public int fontSize; public bool richText, wordWrap; public TextAnchor alignment; public TextClipping clipping;
+        public int fontSize; public float fixedHeight; public bool richText, wordWrap; public TextAnchor alignment; public TextClipping clipping;
         public RectOffset padding, margin; public GUIStyleState normal = new GUIStyleState();
         public GUIStyle() { } public GUIStyle(GUIStyle other) { }
         public static implicit operator GUIStyle(string name) { return new GUIStyle(); }
@@ -26,7 +26,7 @@ namespace UnityEngine
         public static T FromJson<T>(string json) { return default(T); }
     }
     public enum EventType { Layout, Repaint, ScrollWheel, MouseDrag, MouseDown, MouseUp, KeyDown }
-    public enum KeyCode { None, Space, LeftArrow, RightArrow }
+    public enum KeyCode { None, Space, LeftArrow, RightArrow, T }
     public enum FocusType { Passive, Keyboard }
     public static class GUIUtility { public static int hotControl; public static int GetControlID(FocusType f) { return 1; } }
     public sealed class GUIContent { public static readonly GUIContent none = new GUIContent(""); public GUIContent(string text) { } public GUIContent(string text, string tooltip) { } }
@@ -60,6 +60,7 @@ namespace UnityEngine
     public static class GUI
     {
         public static bool changed;
+        public static UnityEngine.Color backgroundColor;
         public static void FocusControl(string name) { }
         public static void DrawTexture(Rect rect, Texture texture, ScaleMode scale, bool alphaBlend) { }
         public static void Label(Rect rect, string text, GUIStyle style) { }
@@ -154,6 +155,10 @@ namespace UnityEditor
         public static Color ColorField(string label, Color c) { return c; }
         public static Color ColorField(GUIContent label, Color c, bool eyedropper, bool alpha, bool hdr, params GUILayoutOption[] o) { return c; }
         public static bool Toggle(bool value, params GUILayoutOption[] o) { return value; }
+        public static bool Toggle(string label, bool value, params GUILayoutOption[] o) { return value; }
+        public static int IntField(string label, int value, params GUILayoutOption[] o) { return value; }
+        public static int IntSlider(string label, int value, int min, int max, params GUILayoutOption[] o) { return value; }
+        public static int IntPopup(string label, int value, string[] names, int[] values, params GUILayoutOption[] o) { return value; }
         public static Vector3 Vector3Field(string label, Vector3 v, params GUILayoutOption[] o) { return v; }
         public static Vector2 Vector2Field(string label, Vector2 v, params GUILayoutOption[] o) { return v; }
         public static string TextField(string text, params GUILayoutOption[] o) { return text; }
@@ -178,6 +183,7 @@ namespace UnityEditor
     public static class EditorGUIUtility { public static bool isProSkin = true, editingTextField; public static string systemCopyBuffer; public static void PingObject(UnityEngine.Object o) { } }
     public static class EditorUtility
     {
+        public static void RevealInFinder(string path) { }
         public static string OpenFilePanel(string title, string dir, string ext) { return null; }
         public static string OpenFolderPanel(string title, string dir, string def) { return null; }
         public static string SaveFilePanel(string title, string dir, string def, string ext) { return null; }
@@ -190,6 +196,8 @@ namespace UnityEditor
     }
     public static class EditorPrefs
     {
+        public static float GetFloat(string key, float def) { return def; }
+        public static void SetFloat(string key, float value) { }
         public static string GetString(string key, string fallback) { return fallback; }
         public static void SetString(string key, string value) { }
     }
@@ -317,14 +325,17 @@ namespace LyricParticleLive
 
     public class LyricPerformanceWindow : UnityEditor.EditorWindow { public static void Open() { } }
 
-    // The real window (LyricLiveWindow.cs) is not compiled here.
-    public class LyricLiveWindow : UnityEditor.EditorWindow
+    // Legacy single-song export / fonts / lyric replace: real implementations need Unity and are not compiled here.
+    public static class LyricTimelineBuilder
     {
-        public LyricSong Song { get { return null; } }
-        public object Rig { get { return null; } }
-        public void RefreshPreview() { }
-        public static void OpenSong(LyricSong value) { }
+        public static string[] InstalledFonts() { return new string[0]; }
+        public static bool FbxAvailable { get { return false; } }
+        public static string Export(LyricSong song, bool fbx) { return "Assets"; }
     }
+    public static class LyricFontFavorites { public static bool Contains(string name) { return false; } public static void Toggle(string name) { } }
+    public static class LyricAnimationUpdate { public static void Run(LyricSong song, string folder) { } }
+    public static class LyricPrefabOutput { public static void Repair(string folder) { } }
+    public class LyricReplaceWindow : UnityEditor.EditorWindow { public static void Open(LyricSong song) { } }
 
     // Minimal compile-only signatures: real PPS / shader rendering requires Unity.
     public sealed class LyricProfilePreview : IDisposable
@@ -368,4 +379,14 @@ namespace LyricParticleLive
     public static class LyricParticleFusionExporter { public static LyricParticleFusionResult Export(LyricPerformance p, LyricParticleFusionSettings s, LyricGpuBuildOptions o, string baseFolder) { return null; } }
     public sealed class LyricSpatialFxExportResult { public LyricSpatialFxPlan plan; public string folder, meshPath, materialPath, clipPath; }
     public static class LyricSpatialFxExporter { public const string ChildName = "SpatialFx"; public static LyricSpatialFxExportResult Export(LyricSpatialFxSettings s, LyricPerformance p, string baseFolder, string name) { return null; } }
+}
+namespace UnityEditor.PackageManager
+{
+    public enum StatusCode { InProgress, Success, Failure }
+    public sealed class Error { public string message; }
+    public static class Client { public static Requests.AddRequest Add(string id) { return new Requests.AddRequest(); } }
+}
+namespace UnityEditor.PackageManager.Requests
+{
+    public sealed class AddRequest { public bool IsCompleted { get { return true; } } public StatusCode Status { get { return StatusCode.Success; } } public Error Error { get { return null; } } }
 }
