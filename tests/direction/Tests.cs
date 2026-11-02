@@ -257,6 +257,7 @@ static class Program
         ColorFollowTests.Run();
         OptimizeTests.Run();
         LineTimingTests.Run();
+        PasteLyricsTests.Run();
         ManualStyleTests.Run();
         WishesTests.Run();
         // writer round trip: parse(write(x)) preserves structure and special characters

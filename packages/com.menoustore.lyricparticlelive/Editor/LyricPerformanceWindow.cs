@@ -165,7 +165,7 @@ namespace LyricParticleLive
                     clock.Duration = p.Duration;
                 }
                 using (new EditorGUI.DisabledScope(!t.song))
-                    if (GUILayout.Button("このLyricSongを歌詞エディターで開く")) LyricLiveWindow.OpenSong(t.song);
+                    if (GUILayout.Button("AI Directorで歌詞・演出を編集")) LyricShowWindow.OpenPerformance(p, i);
                 EditorGUILayout.EndVertical();
             }
             if (remove >= 0) { Undo.RecordObject(p, "Remove lyric track"); p.Remove(remove); EditorUtility.SetDirty(p); Refresh(); }

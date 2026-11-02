@@ -223,7 +223,7 @@ namespace LyricParticleLive
                     continue;
                 }
                 if (dl.Chars.Count == 0) continue;
-                if (!InSync(line)) { plan.Errors.Add("lines index " + dl.Index + ": 文字データが歌詞と同期していません。歌詞エディターで行を一度開いてから再実行してください。"); continue; }
+                if (!InSync(line)) { plan.Errors.Add("lines index " + dl.Index + ": 文字データが歌詞と同期していません。AI Directorの「手動仕上げ」でその行の「詳細」タブを一度開いてから再実行してください。"); continue; }
                 foreach (var dc in dl.Chars)
                 {
                     if (dc.Index >= line.text.Length) { plan.Errors.Add("lines index " + dl.Index + " 文字 index " + dc.Index + ": 範囲外です（0〜" + (line.text.Length - 1) + "）。"); continue; }
@@ -274,7 +274,7 @@ namespace LyricParticleLive
             {
                 if (!line.customStyle)
                 {
-                    // Same sequence as LyricLiveWindow.SaveLineStyle: freeze the current resolved values.
+                    // Same sequence as the old lyric editor's SaveLineStyle: freeze the current resolved values.
                     line.spacing = song.spacing; line.stagger = song.stagger; line.staggerOrder = song.staggerOrder;
                     line.style = song.LineStyle(line);
                     line.customStyle = true;

@@ -185,6 +185,17 @@ namespace LyricParticleLive
             w.Show();
         }
 
+        // Entry from the Performance window (replaces the retired lyric editor's "open this LyricSong"): opens the track's lyrics.
+        public static void OpenPerformance(LyricPerformance target, int track)
+        {
+            Open();
+            var w = GetWindow<LyricShowWindow>("AI Director");
+            if (target && target != w.performance) w.SetPerformance(target);
+            w.tuneTrack = track; w.tuneLine = 0;
+            w.activeStep = PageMaterial; w.materialTab = 2;
+            w.Repaint();
+        }
+
         // The detached live preview (LyricShowPreviewWindow) draws this window's preview state; there is only one session / clock / audio.
         internal static LyricShowWindow Instance { get; private set; }
 
@@ -747,6 +758,7 @@ namespace LyricParticleLive
         void VisualTick()
         {
             FlushStyleSave();
+            if (fbxPackageRequest != null) { PollFbxPackage(); Repaint(); }
             WatchSongEdits();
             if (!visualClock.IsPlaying) return;
             // The music decodes asynchronously: hold the motion clock until the sound is ready so both start together.
@@ -863,7 +875,7 @@ namespace LyricParticleLive
             if (muted != AudioPreview.Muted) AudioPreview.Muted = muted;
             EditorGUILayout.EndHorizontal();
             if (track == null)
-                EditorGUILayout.HelpBox("音源（AudioClip）が未設定のため、プレビューは無音です。歌詞エディターで曲の「音源」を設定すると、再生・停止・シークに合わせて音楽が鳴ります。", MessageType.Info);
+                EditorGUILayout.HelpBox("音源（AudioClip）が未設定のため、プレビューは無音です。「素材 → 曲・音源」で曲の「音源」を設定すると、再生・停止・シークに合わせて音楽が鳴ります。", MessageType.Info);
             else if (visualOwnsAudio && !string.IsNullOrEmpty(AudioPreview.Error))
                 EditorGUILayout.HelpBox(AudioPreview.Error, MessageType.Warning);
             else
@@ -1326,6 +1338,8 @@ namespace LyricParticleLive
             int edited = LyricManualStyle.EditedCount(line);
             Prop("動き・見た目・粒子の手動変更", edited == 0 ? "なし" : edited + " 項目（" + string.Join(", ", line.manualEdits.Select(m => m.field).ToArray()) + "）");
             Prop("曲アセット", song.name);
+            DrawLineFont(song, line);
+            DrawCharacterStyleEditor(song, line);
         }
 
         // ----- pieces shared with the detached LyricShowPreviewWindow (same session, clock and AudioPreview) -----
@@ -1642,7 +1656,7 @@ namespace LyricParticleLive
                 visualSession.Draw(renderer, visualClock.Time);
                 renderer.Render(true);
                 var frame = renderer.EndPreview(); opened = false;
-                // Simple Bloom is a post-pass over the rendered frame, exactly as in LyricPreviewWindow.
+                // Simple Bloom is a post-pass over the rendered frame, same pass the former FBX preview window used.
                 GUI.DrawTexture(rect, visualPostMode == 1
                     ? bloom.Apply(frame, visualBloomStrength, visualBloomThreshold, visualBloomRadius)
                     : frame, ScaleMode.StretchToFill, false);
@@ -1730,6 +1744,7 @@ namespace LyricParticleLive
             }
             EndCard();
             DrawAdvancedTargets();
+            DrawSongCommonSettings();
             BeginCard("下書き");
             GUILayout.Label("入力・AI回答・設定の参照は、このPC・このUnityプロジェクトにLyricPerformanceごとに自動保存されます。検証結果は保存されないため、開き直したら再検証してください。", Ui.Note);
             EndCard();
@@ -1831,6 +1846,7 @@ namespace LyricParticleLive
             BeginCard("統合Prefabを出力", "GPU歌詞・粒子・空間FXを、共通AnimationClipの統合Prefabへ出力します。既存の出力は上書きしません。");
             DrawOutput();
             EndCard();
+            DrawLegacyExport();
         }
 
         void DrawOutput()
@@ -1992,11 +2008,6 @@ namespace LyricParticleLive
                 else if (c is LyricSpatialFxSettings) spatial = (LyricSpatialFxSettings)c;
             }
             AssetDatabase.SaveAssets();
-            foreach (var window in Resources.FindObjectsOfTypeAll<LyricLiveWindow>())
-            {
-                if (window.Song != null && plan.Directions.Any(d => d.Song == window.Song) && window.Rig != null) window.RefreshPreview();
-                window.Repaint();
-            }
             int count = result.Changes;
             Validate();   // plan again: what is left to apply should be nothing
             Say(count + " 件を適用しました（" + string.Join("・", result.Areas.ToArray()) + "）。再検証の結果: " + (plan != null && plan.Changes.Count == 0 ? "差分なし" : "差分あり（内容を確認してください）") + "。Ctrl+ZでUndoできます。", MessageType.Info);

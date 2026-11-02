@@ -275,6 +275,38 @@ namespace LyricParticleLive
             if(index>0)lines[index-1].end=target;
         }
 
+        // Pasted lyrics (AI Director 素材 → 歌詞・タイミング): one LyricLine per non-blank line, in paste order, any language.
+        // An LRC stamp [mm:ss.xx] is the only timing taken as given. Lines without one get a provisional slot (ProvisionalLineSeconds each)
+        // starting at startAt, i.e. after the existing lines, so nothing overlaps; they are meant to be placed on the waveform timeline.
+        public const float ProvisionalLineSeconds = 3f;
+        public static List<LyricLine> ParsePasted(string input, float startAt)
+        {
+            var result = new List<LyricLine>();
+            if (string.IsNullOrEmpty(input)) return result;
+            var stamp = new Regex(@"\[(\d+):(\d{2}(?:\.\d+)?)\]");
+            float cursor = Mathf.Max(0f, startAt);
+            foreach (string raw in input.Replace("\r", "").Split('\n'))
+            {
+                string value = raw.Replace("\t", " ").Trim();
+                if (value.Length == 0) continue;
+                var matches = stamp.Matches(value);
+                string words = matches.Count > 0 ? stamp.Replace(value, "").Trim() : value;
+                if (words.Length == 0) continue;
+                if (matches.Count == 0) { result.Add(new LyricLine { text = words, start = cursor, end = cursor + ProvisionalLineSeconds }); cursor += ProvisionalLineSeconds; continue; }
+                foreach (Match m in matches)
+                {
+                    float time = int.Parse(m.Groups[1].Value) * 60 + float.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture);
+                    result.Add(new LyricLine { text = words, start = time, end = time + ProvisionalLineSeconds });
+                    cursor = Mathf.Max(cursor, time + ProvisionalLineSeconds);
+                }
+            }
+            // A stamped line ends where the next stamped line starts (as LRC means), when that comes first.
+            for (int i = 0; i < result.Count - 1; i++)
+                if (result[i + 1].start > result[i].start && result[i + 1].start < result[i].end) result[i].end = result[i + 1].start;
+            foreach (var line in result) line.SyncCharacters();
+            return result;
+        }
+
         public static List<LyricLine> Parse(string input, float bpm, float offset, float beats)
         {
             var result = new List<LyricLine>();

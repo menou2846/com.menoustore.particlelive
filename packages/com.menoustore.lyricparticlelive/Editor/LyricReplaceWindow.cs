@@ -16,7 +16,7 @@ namespace LyricParticleLive {
    return copy;
   }
   void OnGUI(){
-   if(!source||targets==null){EditorGUILayout.HelpBox("歌詞エディターの①から開いてください。",MessageType.Info);return;}
+   if(!source||targets==null){EditorGUILayout.HelpBox("AI Director「素材 → 歌詞・タイミング」の「歌詞を差し替えた別版を作る…」から開いてください。",MessageType.Info);return;}
    EditorGUILayout.HelpBox("元のプロジェクトを残し、開始・終了時刻、行の演出・フォントを引き継ぐ別版を作ります。英語1行に日本語が複数行ある場合は、対応する欄で1行にまとめてください。",MessageType.Info);
    bulk=EditorGUILayout.TextArea(bulk,GUILayout.Height(65));
    if(GUILayout.Button("貼り付けた歌詞を行番号で割り当て")){var rows=bulk.Replace("\r","").Split('\n').Where(l=>!string.IsNullOrWhiteSpace(l)).ToArray();if(rows.Length!=targets.Length)status="入力は"+rows.Length+"行、元は"+targets.Length+"行です。行数を合わせるか、下の対応欄を直接編集してください。";else{targets=rows;status=null;}}
@@ -28,7 +28,7 @@ namespace LyricParticleLive {
    EditorGUILayout.EndScrollView();
    if(GUILayout.Button("別プロジェクトとして保存して開く",GUILayout.Height(30))){
     LyricSong copy=null;
-    try{copy=CreateVariant(source,targets,transferCharacters);string path=EditorUtility.SaveFilePanelInProject("差し替え版を保存",source.name+"_日本語","asset","");if(path.Length==0){DestroyImmediate(copy);return;}AssetDatabase.CreateAsset(copy,path);AssetDatabase.SaveAssets();LyricLiveWindow.OpenSong(copy);status="保存しました："+path;}
+    try{copy=CreateVariant(source,targets,transferCharacters);string path=EditorUtility.SaveFilePanelInProject("差し替え版を保存",source.name+"_日本語","asset","");if(path.Length==0){DestroyImmediate(copy);return;}AssetDatabase.CreateAsset(copy,path);AssetDatabase.SaveAssets();Selection.activeObject=copy;EditorGUIUtility.PingObject(copy);status="保存しました："+path;}
     catch(Exception e){if(copy&&!AssetDatabase.Contains(copy))DestroyImmediate(copy);status=e.Message;}
    }
   }

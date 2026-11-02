@@ -50,11 +50,6 @@ namespace LyricParticleLive
 
         void OnGUI()
         {
-            if (!song)
-            {
-                var open = Resources.FindObjectsOfTypeAll<LyricLiveWindow>().FirstOrDefault(w => w.Song);
-                if (open) song = open.Song;
-            }
             mainScroll = EditorGUILayout.BeginScrollView(mainScroll);
             EditorGUI.BeginChangeCheck();
             song = (LyricSong)EditorGUILayout.ObjectField("歌詞プロジェクト", song, typeof(LyricSong), false);
@@ -221,12 +216,6 @@ namespace LyricParticleLive
                 return;
             }
             EditorUtility.SetDirty(target);
-            foreach (var window in Resources.FindObjectsOfTypeAll<LyricLiveWindow>())
-            {
-                if (window.Song != target) continue;
-                if (window.Rig != null) window.RefreshPreview();
-                window.Repaint();
-            }
             plan = LyricDirectionPlanner.Plan(target, parsed.Doc);
             Say(result.Changes.Count + " 件を適用しました。Ctrl+Zで元に戻せます。保存はプロジェクトの保存（Ctrl+S）で行われます。", MessageType.Info);
         }
