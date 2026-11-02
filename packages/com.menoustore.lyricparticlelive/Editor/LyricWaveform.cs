@@ -8,6 +8,10 @@ namespace LyricParticleLive
     {
         public readonly float[] peaks;
         public readonly string source;
+        // Same resolution rule as the lyric editor's waveform panel (200 bins per second, 2048..262144).
+        public static LyricWaveform For(AudioClip clip){return new LyricWaveform(clip,Mathf.Clamp(Mathf.CeilToInt(clip.length*200),2048,262144));}
+        // Display gain that makes the loudest peak full height (as in the lyric editor).
+        public float NormalGain(){float peak=0;foreach(float p in peaks)peak=Mathf.Max(peak,p);return peak>0?Mathf.Min(100,1/peak):1;}
         public LyricWaveform(AudioClip clip,int bins=2048)
         {
             peaks=new float[bins];

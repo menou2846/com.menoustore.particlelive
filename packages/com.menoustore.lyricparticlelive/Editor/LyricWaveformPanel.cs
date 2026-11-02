@@ -25,9 +25,8 @@ namespace LyricParticleLive
                 retry=EditorApplication.timeSinceStartup+2;
                 try
                 {
-                    wave=new LyricWaveform(clip,Mathf.Clamp(Mathf.CeilToInt(clip.length*200),2048,262144));
-                    float peak=0;foreach(float p in wave.peaks)peak=Mathf.Max(peak,p);
-                    gain=peak>0?Mathf.Min(100,1/peak):1;error=null;
+                    wave=LyricWaveform.For(clip);
+                    gain=wave.NormalGain();error=null;
                 }
                 catch(Exception ex){error=ex.Message;}
             }

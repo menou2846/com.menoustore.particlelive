@@ -72,6 +72,10 @@ namespace UnityEngine
         public static int FloorToInt(float v) { return (int)System.Math.Floor(v); }
         public static int CeilToInt(float v) { return (int)System.Math.Ceiling(v); }
         public static float Lerp(float a, float b, float t) { return a + (b - a) * Clamp01(t); }
+        // Added for the lyric timeline editor
+        public static float Round(float v) { return (float)System.Math.Round(v); }
+        public static float Ceil(float v) { return (float)System.Math.Ceiling(v); }
+        public static float Exp(float v) { return (float)System.Math.Exp(v); }
     }
     public struct Vector2
     {
