@@ -762,6 +762,7 @@ namespace LyricParticleLive
         // ---------- read-only motion preview ----------
         void VisualTick()
         {
+            FlushStyleSave();
             WatchSongEdits();
             if (!visualClock.IsPlaying) return;
             // The music decodes asynchronously: hold the motion clock until the sound is ready so both start together.
@@ -1146,7 +1147,7 @@ namespace LyricParticleLive
                 Rect r = GUILayoutUtility.GetRect(10f, Ui.RowHeight, GUILayout.ExpandWidth(true), GUILayout.Height(Ui.RowHeight));
                 bool selected = row.Track == tuneTrack && row.Line == tuneLine;
                 bool playing = hasTime && now >= row.Start && now < row.End;   // several rows when parts sing together
-                bool tuned = l.manualAppearShift != 0 || l.manualExitShift != 0;
+                bool tuned = l.manualAppearShift != 0 || l.manualExitShift != 0 || LyricManualStyle.EditedCount(l) > 0;
                 Color tc = TrackColor(row.Track);
                 if (e.type == EventType.Repaint)
                 {
@@ -1248,19 +1249,12 @@ namespace LyricParticleLive
             switch (lineTab)
             {
                 case 0: DrawTimingTab(track, line); break;
-                case 1: DrawMotionTab(song, line); break;
-                case 2: DrawLookTab(song, line); break;
-                case 3: DrawParticleTab(song, line); break;
+                case 1: DrawMotionTab(track, line); break;
+                case 2: DrawLookTab(track, line); break;
+                case 3: DrawParticleTab(track, line); break;
                 default: DrawLineDetailTab(song, line); break;
             }
             EditorGUILayout.EndVertical();
-        }
-
-        // Read-only tabs say so plainly and point to the existing editor; nothing here looks editable.
-        void ReadOnlyNotice(LyricSong song, string what)
-        {
-            EditorGUILayout.HelpBox(what + "の編集はこの画面では未実装です（現在値の確認のみ）。値を変える場合は歌詞エディターを使ってください。", MessageType.None);
-            if (GUILayout.Button("この曲を歌詞エディターで開く", GUILayout.Width(200))) LyricLiveWindow.OpenSong(song);
         }
 
         static string Name(string[] names, int i) { return i >= 0 && i < names.Length ? names[i] : "#" + i; }
@@ -1334,54 +1328,6 @@ namespace LyricParticleLive
             else TuneLine(song, index, "Move direction start", () => song.MoveLineDirection(index, Mathf.Max(0f, target)));
         }
 
-        void DrawMotionTab(LyricSong song, LyricLine line)
-        {
-            var s = song.LineStyle(line);
-            Prop("登場の動き", Name(CharacterStyle.EntranceNames, s.entrance) + (s.assembleOnEnter ? "（粒子から集合）" : ""));
-            Prop("退場の動き", Name(CharacterStyle.ExitNames, s.exit));
-            Prop("出現時間", F(s.enter) + " 秒");
-            Prop("移動の経路", Name(LyricDirectionSchema.PathIds, s.path));
-            Prop("移動量（move）", V(s.move));
-            Prop("ゆらぎ（drift）", F(s.drift));
-            Prop("ジッター / グリッチ / ワープ", F(s.jitter) + " / " + F(s.glitch) + " / " + F(s.warp));
-            GUILayout.Space(6);
-            ReadOnlyNotice(song, "動き");
-        }
-
-        void DrawLookTab(LyricSong song, LyricLine line)
-        {
-            var s = song.LineStyle(line);
-            EditorGUILayout.BeginHorizontal();
-            GUILayout.Label("色", Ui.PropLabel, GUILayout.Width(150));
-            Rect sw = GUILayoutUtility.GetRect(40f, 16f, GUILayout.Width(40), GUILayout.Height(16));
-            if (Event.current.type == EventType.Repaint) EditorGUI.DrawRect(sw, new Color(s.color.r, s.color.g, s.color.b, 1f));
-            GUILayout.Label("RGB " + F(s.color.r) + ", " + F(s.color.g) + ", " + F(s.color.b), Ui.PropValue);
-            EditorGUILayout.EndHorizontal();
-            Prop("明るさ（brightness）", F(s.brightness));
-            Prop("文字サイズ（height）", F(s.height));
-            Prop("縦横比（proportions）", "(" + F(s.proportions.x) + ", " + F(s.proportions.y) + ")");
-            Prop("位置のずれ（offset）", V(s.offset));
-            Prop("回転（rotation）", V(s.rotation));
-            Prop("背景", s.background ? "あり" : "なし");
-            GUILayout.Space(6);
-            ReadOnlyNotice(song, "見た目");
-        }
-
-        void DrawParticleTab(LyricSong song, LyricLine line)
-        {
-            var s = song.LineStyle(line);
-            GUILayout.Label("この行の文字の粒子化（歌詞スタイル）", EditorStyles.miniBoldLabel);
-            Prop("退場時に粒子へ散る", s.scatterWithExit ? "はい" : "いいえ");
-            Prop("散る時間", F(s.scatterTime) + " 秒");
-            Prop("散る距離", F(s.scatterDistance));
-            Prop("登場時に粒子から集合", s.assembleOnEnter ? "はい" : "いいえ");
-            GUILayout.Space(6);
-            GUILayout.Label("曲全体の粒子（Particle Fusion）", EditorStyles.miniBoldLabel);
-            Prop("設定アセット", fusion ? fusion.name : "未保存（既定プリセットを使用）");
-            EditorGUILayout.HelpBox("行ごとの粒子（Particle Fusion）の編集は未実装です。この画面は粒子の設定値を変更しません。", MessageType.None);
-            ReadOnlyNotice(song, "文字の粒子化");
-        }
-
         void DrawLineDetailTab(LyricSong song, LyricLine line)
         {
             Prop("行", (tuneLine + 1) + "（index " + tuneLine + "） / 全 " + song.lines.Count + " 行");
@@ -1392,6 +1338,8 @@ namespace LyricParticleLive
             Prop("文字間隔（spacing）", F(line.customStyle ? line.spacing : song.spacing));
             Prop("時間差の順序", (line.customStyle ? line.staggerOrder : song.staggerOrder) == 1 ? "後ろの文字から" : "前の文字から");
             Prop("手動調整の記録", "登場 " + Signed(line.manualAppearShift) + " 秒 / 退場 " + Signed(line.manualExitShift) + " 秒");
+            int edited = LyricManualStyle.EditedCount(line);
+            Prop("動き・見た目・粒子の手動変更", edited == 0 ? "なし" : edited + " 項目（" + string.Join(", ", line.manualEdits.Select(m => m.field).ToArray()) + "）");
             Prop("曲アセット", song.name);
         }
 

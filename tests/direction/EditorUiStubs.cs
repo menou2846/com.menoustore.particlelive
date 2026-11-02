@@ -29,7 +29,7 @@ namespace UnityEngine
     public enum KeyCode { None, Space, LeftArrow, RightArrow }
     public enum FocusType { Passive, Keyboard }
     public static class GUIUtility { public static int hotControl; public static int GetControlID(FocusType f) { return 1; } }
-    public sealed class GUIContent { public GUIContent(string text) { } public GUIContent(string text, string tooltip) { } }
+    public sealed class GUIContent { public static readonly GUIContent none = new GUIContent(""); public GUIContent(string text) { } public GUIContent(string text, string tooltip) { } }
     public enum CameraClearFlags { SolidColor }
     public enum ScaleMode { StretchToFill }
     public struct Rect
@@ -149,6 +149,10 @@ namespace UnityEditor
         public static string DelayedTextField(GUIContent label, string text) { return text; }
         public static string DelayedTextField(string text, params GUILayoutOption[] o) { return text; }
         public static Color ColorField(string label, Color c) { return c; }
+        public static Color ColorField(GUIContent label, Color c, bool eyedropper, bool alpha, bool hdr, params GUILayoutOption[] o) { return c; }
+        public static bool Toggle(bool value, params GUILayoutOption[] o) { return value; }
+        public static Vector3 Vector3Field(string label, Vector3 v, params GUILayoutOption[] o) { return v; }
+        public static Vector2 Vector2Field(string label, Vector2 v, params GUILayoutOption[] o) { return v; }
         public static string TextField(string text, params GUILayoutOption[] o) { return text; }
         public static void BeginHorizontal() { }
         public static void BeginHorizontal(GUIStyle style, params GUILayoutOption[] o) { }

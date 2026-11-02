@@ -25,6 +25,13 @@ namespace LyricParticleLive
         // The nudge is already baked into style.delay / style.endOffset (and the custom characters' styles); these two values only
         // remember how much was added, so the AI-applied timing (= current - nudge) can be restored. line.start / line.end never move.
         public float manualAppearShift, manualExitShift;
+        // Manual finishing of motion / look / particles (AI Director 手動仕上げ), per field: the value the field had before its
+        // first manual edit (= the AI-applied baseline). The edited value itself lives in style / spacing / stagger as before,
+        // so the builder, preview and export read it unchanged. Empty in older assets (= nothing edited by hand).
+        public List<LyricManualEdit> manualEdits = new List<LyricManualEdit>();
+        // True when a manual edit (not the AI) switched this line from the common settings to its own style; resetting every
+        // manual edit then lets the line follow the common settings again (only if that looks exactly the same).
+        public bool manualFrozeStyle;
 
         public void SyncCharacters()
         {

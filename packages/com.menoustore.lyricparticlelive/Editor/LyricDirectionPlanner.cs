@@ -251,6 +251,8 @@ namespace LyricParticleLive
                 ResolvedTiming(song, line, out delaysAfter, out endsAfter);
                 if (!delaysBefore.SequenceEqual(delaysAfter)) line.manualAppearShift = 0;
                 if (!endsBefore.SequenceEqual(endsAfter)) line.manualExitShift = 0;
+                // Same for the motion / look / particle fields edited by hand: what the AI specifies becomes the new baseline.
+                LyricManualStyle.OnDirectionApplied(line, dl.Ops.Select(op => op.Field.Name));
             }
         }
 
