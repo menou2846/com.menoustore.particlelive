@@ -6,6 +6,11 @@ namespace LyricParticleLive
 {
     public enum LyricTrackRole { Original, Translation, Other }
 
+    // Marks LyricTrack fields that only change how the AI Director lists a track (name shown, singer / part, colour, list visibility).
+    // They are never used for export names, AI prompts, previews or the plan digest.
+    [AttributeUsage(AttributeTargets.Field)]
+    public sealed class LyricDisplayOnlyAttribute : Attribute { }
+
     // One lyric layer of a performance. Only references a LyricSong; the song asset itself is never modified.
     [Serializable]
     public class LyricTrack
@@ -19,6 +24,23 @@ namespace LyricParticleLive
         public float timeOffset;
         public Vector3 positionOffset;
         public float scale = 1;
+        // AI Director list presentation (added in 2.0). Zero values = the previous behaviour, so older assets need no migration:
+        // empty displayName -> name, empty singer -> not shown, listColor.a == 0 -> automatic colour, listHidden false -> listed.
+        // Language (language) and singer / part (singer) are separate: several singers can share a language and vice versa.
+        [LyricDisplayOnly] public string displayName = "";
+        [LyricDisplayOnly] public string singer = "";
+        [LyricDisplayOnly] public Color listColor;
+        [LyricDisplayOnly] public bool listHidden;
+
+        public string DisplayLabel
+        {
+            get
+            {
+                if (!string.IsNullOrWhiteSpace(displayName)) return displayName.Trim();
+                if (!string.IsNullOrWhiteSpace(name)) return name;
+                return song ? song.name : "Track";
+            }
+        }
 
         // Shared performance time -> this song's own time. Lines keep their own start/end.
         public float SongTime(float performanceTime) { return performanceTime - timeOffset; }

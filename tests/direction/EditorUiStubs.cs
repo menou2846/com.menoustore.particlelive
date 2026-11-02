@@ -8,20 +8,34 @@ namespace UnityEngine
 {
     [AttributeUsage(AttributeTargets.Field)] public sealed class SerializeField : Attribute { }
     public sealed class GUILayoutOption { }
-    public sealed class GUIStyle { public int fontSize; public GUIStyle() { } public GUIStyle(GUIStyle other) { } }
+    public enum TextAnchor { UpperLeft, MiddleLeft, MiddleCenter, MiddleRight }
+    public enum TextClipping { Overflow, Clip }
+    public sealed class RectOffset { public RectOffset(int left, int right, int top, int bottom) { } }
+    public sealed class GUIStyleState { public Color textColor; }
+    public sealed class GUIStyle
+    {
+        public int fontSize; public bool richText, wordWrap; public TextAnchor alignment; public TextClipping clipping;
+        public RectOffset padding, margin; public GUIStyleState normal = new GUIStyleState();
+        public GUIStyle() { } public GUIStyle(GUIStyle other) { }
+        public static implicit operator GUIStyle(string name) { return new GUIStyle(); }
+    }
     public static class Application { public static string dataPath = "/stub-project/Assets"; }
     public static class JsonUtility
     {
         public static string ToJson(object data) { return ""; }
         public static T FromJson<T>(string json) { return default(T); }
     }
-    public enum EventType { Layout, Repaint }
+    public enum EventType { Layout, Repaint, ScrollWheel, MouseDrag, MouseDown }
+    public sealed class GUIContent { public GUIContent(string text) { } public GUIContent(string text, string tooltip) { } }
     public enum CameraClearFlags { SolidColor }
     public enum ScaleMode { StretchToFill }
     public struct Rect
     {
-        public float width, height;
-        public Rect(float x, float y, float w, float h) { width = w; height = h; }
+        public float x, y, width, height;
+        public Rect(float x, float y, float w, float h) { this.x = x; this.y = y; width = w; height = h; }
+        public float yMax { get { return y + height; } }
+        public float xMax { get { return x + width; } }
+        public bool Contains(Vector2 p) { return p.x >= x && p.y >= y && p.x < x + width && p.y < y + height; }
     }
     public struct Bounds
     {
@@ -38,18 +52,20 @@ namespace UnityEngine
         public Transform transform = new Transform();
         public float orthographicSize, nearClipPlane, farClipPlane;
     }
-    public sealed class Event { public EventType type; public static Event current = new Event(); }
+    public sealed class Event { public EventType type; public Vector2 mousePosition, delta; public int button; public bool alt; public void Use() { } public static Event current = new Event(); }
     public static class GUI
     {
         public static bool changed;
         public static void FocusControl(string name) { }
         public static void DrawTexture(Rect rect, Texture texture, ScaleMode scale, bool alphaBlend) { }
+        public static void Label(Rect rect, string text, GUIStyle style) { }
     }
     public static class Debug { public static void LogException(Exception e) { } }
     public static class Resources { public static T[] FindObjectsOfTypeAll<T>() where T : Object { return new T[0]; } }
     public static class GUILayoutUtility
     {
         public static Rect GetRect(float minWidth, float minHeight, params GUILayoutOption[] options) { return new Rect(0, 0, minWidth, minHeight); }
+        public static Rect GetLastRect() { return new Rect(0, 0, 0, 0); }
     }
     public static class GUILayout
     {
@@ -59,6 +75,14 @@ namespace UnityEngine
         public static GUILayoutOption MaxHeight(float h) { return null; }
         public static GUILayoutOption ExpandHeight(bool b) { return null; }
         public static GUILayoutOption ExpandWidth(bool b) { return null; }
+        public static GUILayoutOption MaxWidth(float w) { return null; }
+        public static GUILayoutOption MinWidth(float w) { return null; }
+        public static bool Toggle(bool value, GUIContent content, GUIStyle style, params GUILayoutOption[] o) { return value; }
+        public static bool Toggle(bool value, GUIContent content, params GUILayoutOption[] o) { return value; }
+        public static bool Button(GUIContent content, GUIStyle style, params GUILayoutOption[] o) { return false; }
+        public static bool Button(GUIContent content, params GUILayoutOption[] o) { return false; }
+        public static bool Toggle(bool value, string text, GUIStyle style, params GUILayoutOption[] o) { return value; }
+        public static float HorizontalSlider(float v, float min, float max, params GUILayoutOption[] o) { return v; }
         public static void Space(float pixels) { }
         public static bool Button(string text, params GUILayoutOption[] o) { return false; }
         public static void Label(string text, params GUILayoutOption[] o) { }
@@ -88,13 +112,15 @@ namespace UnityEditor
     public class EditorWindow : UnityEngine.ScriptableObject
     {
         public Vector2 minSize;
+        public UnityEngine.Rect position;
         public static T GetWindow<T>(string title) where T : EditorWindow, new() { return new T(); }
+        public static bool HasOpenInstances<T>() where T : EditorWindow { return false; }
         public void Show() { }
         public void Repaint() { }
     }
     public static class EditorStyles
     {
-        public static GUIStyle boldLabel, miniBoldLabel, miniLabel, helpBox, textArea, wordWrappedLabel, wordWrappedMiniLabel;
+        public static GUIStyle label, boldLabel, miniBoldLabel, miniLabel, helpBox, textArea, wordWrappedLabel, wordWrappedMiniLabel;
     }
     public static class EditorGUILayout
     {
@@ -110,9 +136,16 @@ namespace UnityEditor
         public static float Slider(float v, float min, float max) { return v; }
         public static float Slider(string label, float v, float min, float max) { return v; }
         public static int Popup(string label, int value, string[] options) { return value; }
+        public static int Popup(int value, string[] options, params GUILayoutOption[] o) { return value; }
+        public static float DelayedFloatField(float v, params GUILayoutOption[] o) { return v; }
+        public static string DelayedTextField(string label, string text) { return text; }
+        public static Color ColorField(string label, Color c) { return c; }
+        public static string TextField(string text, params GUILayoutOption[] o) { return text; }
         public static void BeginHorizontal() { }
+        public static void BeginHorizontal(GUIStyle style, params GUILayoutOption[] o) { }
         public static void EndHorizontal() { }
         public static void BeginVertical(GUIStyle style, params GUILayoutOption[] o) { }
+        public static void BeginVertical(params GUILayoutOption[] o) { }
         public static void EndVertical() { }
         public static void LabelField(string label, GUIStyle style, params GUILayoutOption[] o) { }
         public static void LabelField(string label) { }
@@ -122,9 +155,10 @@ namespace UnityEditor
     {
         public static void BeginChangeCheck() { }
         public static bool EndChangeCheck() { return false; }
+        public static void DrawRect(UnityEngine.Rect r, Color c) { }
         public sealed class DisabledScope : IDisposable { public DisabledScope(bool disabled) { } public void Dispose() { } }
     }
-    public static class EditorGUIUtility { public static string systemCopyBuffer; public static void PingObject(UnityEngine.Object o) { } }
+    public static class EditorGUIUtility { public static bool isProSkin = true; public static string systemCopyBuffer; public static void PingObject(UnityEngine.Object o) { } }
     public static class EditorUtility
     {
         public static string OpenFilePanel(string title, string dir, string ext) { return null; }
@@ -134,6 +168,7 @@ namespace UnityEditor
         public static void ClearProgressBar() { }
         public static bool DisplayDialog(string title, string message, string ok, string cancel) { return false; }
         public static void SetDirty(UnityEngine.Object o) { }
+        public static int GetDirtyCount(UnityEngine.Object o) { return 0; }
     }
     public static class EditorPrefs
     {
@@ -161,6 +196,7 @@ namespace UnityEditor
         public static void CreateAsset(UnityEngine.Object o, string p) { }
         public static bool DeleteAsset(string p) { return true; }
         public static void SaveAssets() { }
+        public static void SaveAssetIfDirty(UnityEngine.Object o) { }
     }
     public static class Undo
     {
@@ -170,6 +206,9 @@ namespace UnityEditor
         public static void RevertAllDownToGroup(int g) { }
         public static void SetCurrentGroupName(string n) { }
         public static void RecordObjects(UnityEngine.Object[] o, string name) { }
+        public static void RecordObject(UnityEngine.Object o, string name) { }
+        public static void PerformUndo() { }
+        public static void PerformRedo() { }
     }
 }
 
@@ -254,6 +293,7 @@ namespace LyricParticleLive
         public LyricSong Song { get { return null; } }
         public object Rig { get { return null; } }
         public void RefreshPreview() { }
+        public static void OpenSong(LyricSong value) { }
     }
 
     // Minimal compile-only signatures: real PPS / shader rendering requires Unity.
@@ -285,6 +325,10 @@ namespace LyricParticleLive
     {
         public static void Play(UnityEngine.AudioClip a, float time) { }
         public static void Stop() { }
+        public static bool IsLoading { get { return false; } }
+        public static float Volume { get; set; }
+        public static bool Muted { get; set; }
+        public static string Error { get { return null; } }
     }
 
     // Existing exporters: their real files need the full Unity API; only the surface LyricShowExporter calls is declared here.

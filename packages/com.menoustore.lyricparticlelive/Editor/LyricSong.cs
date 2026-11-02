@@ -21,6 +21,10 @@ namespace LyricParticleLive
         public Font font;
         public float spacing=.02f,stagger=.045f;
         public int staggerOrder; // 0 = first character first, 1 = last character first
+        // Manual finishing nudge recorded on top of the AI direction (AI Director step 4), in seconds.
+        // The nudge is already baked into style.delay / style.endOffset (and the custom characters' styles); these two values only
+        // remember how much was added, so the AI-applied timing (= current - nudge) can be restored. line.start / line.end never move.
+        public float manualAppearShift, manualExitShift;
 
         public void SyncCharacters()
         {
@@ -145,6 +149,69 @@ namespace LyricParticleLive
                 scatterDistance=scatterDistance, drift=drift, entrance=entrance, exit=exit, assembleOnEnter=assembleOnEnter,scatterWithExit=scatterWithExit,exitDirection=exitDirection, color=color, brightness=brightness };
         }
         public CharacterStyle LineStyle(LyricLine line) { return line.customStyle?line.style.Copy():DefaultStyle(); }
+        // ---------- manual timing nudge (AI Director "4 手動仕上げ") ----------
+        // Effective appearance / exit time of the line's first character in song time (stagger between characters is kept as is).
+        public float LineAppearTime(LyricLine line) { return line.start + LineStyle(line).delay; }
+        public float LineExitTime(LyricLine line) { return line.end + LineStyle(line).endOffset; }
+
+        // Same start/end rule as LyricTimelineBuilder.Build, evaluated with an extra shift on every character of the line.
+        public bool LineTimingValid(LyricLine line, float appearShift, float exitShift)
+        {
+            string text = line.text ?? "";
+            if (text.Length == 0) return true;
+            var lineStyle = LineStyle(line);
+            float lineStagger = line.customStyle ? line.stagger : stagger;
+            int order = line.customStyle ? line.staggerOrder : staggerOrder;
+            float gap = Mathf.Min(lineStagger, Mathf.Max(0, line.end - line.start - lineStyle.enter) / Mathf.Max(1, text.Length - 1));
+            for (int ci = 0; ci < text.Length; ci++)
+            {
+                if (char.IsWhiteSpace(text[ci])) continue;
+                var s = line.characters != null && ci < line.characters.Count && line.characters[ci].custom ? line.characters[ci].style : lineStyle;
+                float start = line.start + LyricMotion.StaggerSlot(ci, text.Length, order) * gap + s.delay + appearShift;
+                float end = line.end + s.endOffset + exitShift;
+                if (start < 0 || end <= start) return false;
+            }
+            return true;
+        }
+
+        // Moves only the line's appearance / exit timing: style.delay / style.endOffset of the line and of its custom characters.
+        // Lyric text, start/end and every other style field (entrance, exit, colour, motion, layout...) are kept.
+        // A line that still follows the common settings is first frozen exactly like the lyric editor / direction apply do.
+        public void ShiftLineTiming(int index, float appearShift, float exitShift)
+        {
+            if (index < 0 || index >= lines.Count) throw new ArgumentOutOfRangeException(nameof(index));
+            if (float.IsNaN(appearShift) || float.IsInfinity(appearShift) || float.IsNaN(exitShift) || float.IsInfinity(exitShift))
+                throw new InvalidOperationException("調整値が数値ではありません。");
+            if (appearShift == 0 && exitShift == 0) return;
+            var line = lines[index];
+            if (!LineTimingValid(line, appearShift, exitShift))
+                throw new InvalidOperationException("この調整では文字の登場が0秒未満、または退場が登場以前になります。");
+            if (!line.customStyle)
+            {
+                line.spacing = spacing; line.stagger = stagger; line.staggerOrder = staggerOrder;
+                line.style = LineStyle(line);
+                line.customStyle = true;
+            }
+            line.style.delay += appearShift; line.style.endOffset += exitShift;
+            if (line.characters != null)
+                foreach (var c in line.characters)
+                    if (c.custom) { c.style.delay += appearShift; c.style.endOffset += exitShift; }
+            line.manualAppearShift = Tidy(line.manualAppearShift + appearShift);
+            line.manualExitShift = Tidy(line.manualExitShift + exitShift);
+        }
+
+        // Back to the timing the AI (or the last direction apply) set: removes exactly the recorded nudge.
+        public void ResetLineTiming(int index)
+        {
+            if (index < 0 || index >= lines.Count) throw new ArgumentOutOfRangeException(nameof(index));
+            var line = lines[index];
+            float appear = line.manualAppearShift, exit = line.manualExitShift;
+            ShiftLineTiming(index, -appear, -exit);
+            line.manualAppearShift = 0; line.manualExitShift = 0;
+        }
+
+        static float Tidy(float v) { return Mathf.Abs(v) < 1e-5f ? 0f : (float)Math.Round(v, 5); }
+
         public void RecordLineTime(int index,float target,bool shiftFollowing)
         {
             if(index<0||index>=lines.Count)throw new ArgumentOutOfRangeException(nameof(index));

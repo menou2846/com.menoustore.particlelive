@@ -16,8 +16,12 @@ namespace LyricParticleLive
     {
         const int MaxRows = 400;
         const string SessionKey = "LyricParticleLive.AIDirector.ProductionDraft.V1";
-        const int DraftVersion = 4;
-        static readonly string[] Steps = { "全工程", "1 曲・トラック", "2 AI指示", "3 JSON・差分", "4 動きプレビュー", "5 Prefab出力" };
+        const int DraftVersion = 5;
+        // Main tabs (draft version 5). 0 素材 / 1 AI提案 / 2 手動仕上げ / 3 出力 / 4 詳細. The old "全工程" view is gone.
+        const int PageMaterial = 0, PageAi = 1, PageFinish = 2, PageOutput = 3, PageDetail = 4;
+        static readonly string[] PageNames = { "素材", "AI提案", "手動仕上げ", "出力", "詳細" };
+        static readonly string[] PageNotes = { "曲・トラック・演出の希望", "プロンプト・検証・適用", "行ごとに演出を調整", "Prefab出力", "JSON・差分・高度な設定" };
+        static readonly string[] LineTabs = { "タイミング", "動き", "見た目", "粒子", "詳細" };
 
         // Persist only on this PC and in this Unity project; no scene or asset writes.
         static string ProjectDraftKey()
@@ -92,7 +96,17 @@ namespace LyricParticleLive
         [SerializeField] int tab;
         [SerializeField] string outputFolder = "Assets", prefabName = "";
         [SerializeField] bool foldOutput = true;
-        [SerializeField] int activeStep = 1;
+        [SerializeField] int activeStep = PageMaterial;
+        [SerializeField] int lineTab;           // 手動仕上げ sub tab
+        [SerializeField] string lineFilter = "";
+        Vector2 lineListScroll, detailJsonScroll;
+        [SerializeField] bool followPlayback = true, foldTrackSettings = true;
+        [NonSerialized] int editTrackSettings = -1;          // track whose display settings are expanded
+        // Playback follow of the line list (uses the preview clock only; never changes the edit selection).
+        [NonSerialized] float listViewHeight = 240f, followTarget = -1f, lastFollowTime = -1f;
+        [NonSerialized] Rect listViewRect;
+        [NonSerialized] double listTouchedAt = -10, nextListRepaint;
+        [NonSerialized] readonly List<ListRow> listRows = new List<ListRow>();
 
         [NonSerialized] string prompt, json = "", status, checkedKey;
         [NonSerialized] DirectionPromptResult promptResult;
@@ -115,22 +129,19 @@ namespace LyricParticleLive
         // preview clone -> the real LyricSong it was copied from; the music is always read from the real song so edits made in step 1 or the lyric editor apply at once.
         readonly Dictionary<LyricSong, LyricSong> visualOrigins = new Dictionary<LyricSong, LyricSong>();
         LyricPerformance visualPerformance;
-        PreviewRenderUtility visualRenderer;
         bool visualPrepared, visualProposed, visualOwnsAudio;
         string visualError;
+        // The picture is drawn only by LyricShowPreviewWindow (own camera / PPS helpers); this window keeps the shared state.
         // Camera size factor (smaller = zoomed in). 1 = the whole preview bounds; the default is a readable closer view.
-        const float VisualDefaultZoom = .4f, VisualMinHeight = 260f;
-        float visualZoom = VisualDefaultZoom;
-        Vector2 visualPan;          // world-space shift of the preview camera (cursor-centred wheel zoom)
-        float visualPreviewTop;     // content-space top of the preview rect, measured on Repaint
-        // Reuse the same two PPS paths as the original LyricPreviewWindow.
-        readonly LyricProfilePreview visualProfilePreview = new LyricProfilePreview();
-        readonly LyricPreviewBloom visualBloom = new LyricPreviewBloom();
+        const float VisualDefaultZoom = .4f;
         [SerializeField] int visualPostMode = 2; // none / approximate bloom / existing Post-process Profile
         [SerializeField] float visualBloomStrength = .8f, visualBloomThreshold = .65f, visualBloomRadius = 2f;
         [SerializeField] bool visualCustomProfileEnabled;
         [SerializeField] UnityEngine.Object visualCustomProfile;
         string visualProfileIssue;
+        // Manual finishing of one lyric line's appearance / exit timing (step 4). Edits the real LyricSong (Undo), never line.start / line.end.
+        const float TuneStep = .05f, TuneLeadIn = 1f;
+        [SerializeField] int tuneTrack = -1, tuneLine;
 
         // Motion Knowledge Library gives natural-language suggestions, NOT arbitrary show/1 fields.
         // Never overwrite the user's wishes or auto-apply JSON. Keep existing draft per Performance.
@@ -158,7 +169,7 @@ namespace LyricParticleLive
                 }
             }
             else w.Say("同じレシピ指示は既に演出希望に含まれています。", MessageType.Info);
-            w.activeStep = 2;
+            w.activeStep = PageMaterial;
             w.Repaint();
         }
 
@@ -170,8 +181,12 @@ namespace LyricParticleLive
             w.Show();
         }
 
+        // The detached live preview (LyricShowPreviewWindow) draws this window's preview state; there is only one session / clock / audio.
+        internal static LyricShowWindow Instance { get; private set; }
+
         void OnEnable()
         {
+            Instance = this;
             minSize = new Vector2(600, 600);
             Undo.undoRedoPerformed += OnChanged;
             EditorApplication.update += VisualTick;
@@ -183,16 +198,34 @@ namespace LyricParticleLive
             Undo.undoRedoPerformed -= OnChanged;
             EditorApplication.update -= VisualTick;
             ReleaseVisual();
-            visualProfilePreview.Dispose();
-            visualBloom.Dispose();
-            if (visualRenderer != null) visualRenderer.Cleanup();
-            visualRenderer = null;
             ResetDefaultFusion();
+            if (Instance == this) Instance = null;
+            LyricShowPreviewWindow.RepaintOpen();
         }
         void OnLostFocus() { SaveDraft(); }
         void OnFocus() { CheckStale(); }
-        void OnProjectChange() { Invalidate(); Repaint(); }
-        void OnChanged() { Invalidate(); Repaint(); }
+        void OnProjectChange() { InvalidateKeepingCurrentPreview(); Repaint(); }
+        void OnChanged() { InvalidateKeepingCurrentPreview(); Repaint(); }
+
+        // Undo / saved assets must not close the "現在の演出" preview while the user is fine-tuning: rebuild it from the real songs instead.
+        // An AI proposal preview is still released, because its validation is no longer valid.
+        void InvalidateKeepingCurrentPreview()
+        {
+            bool keep = visualPrepared && !visualProposed;
+            float time = visualClock.Time;
+            bool playing = visualClock.IsPlaying;
+            Invalidate();
+            if (keep) RestoreCurrentVisual(time, playing);
+        }
+
+        void RestoreCurrentVisual(float time, bool playing)
+        {
+            RebuildVisual(false);
+            if (!visualPrepared) return;
+            visualClock.Seek(time, EditorApplication.timeSinceStartup);
+            if (playing) { visualClock.Play(EditorApplication.timeSinceStartup); StartVisualAudio(); }
+            LyricShowPreviewWindow.RepaintOpen();
+        }
 
         void SaveDraft()
         {
@@ -268,8 +301,9 @@ namespace LyricParticleLive
             prefabName = draft.prefabName ?? "";
             if (draft.version >= 2)
             {
-                // Version 2 used step 4 for export; in version 3 preview takes step 4.
-                activeStep = draft.version < 3 && draft.activeStep == 4 ? 5 : Math.Max(0, Math.Min(draft.activeStep, Steps.Length - 1));
+                // Version 2 used step 4 for export; in version 3 preview takes step 4. Version 5 has five pages.
+                int old = draft.version < 3 && draft.activeStep == 4 ? 5 : draft.activeStep;
+                activeStep = draft.version >= 5 ? Math.Max(0, Math.Min(old, PageNames.Length - 1)) : MigratePage(old);
                 tab = Math.Max(0, Math.Min(draft.previewTab, Tabs.Length - 1));
                 foldTargets = draft.foldTargets; foldAdvancedTargets = draft.foldAdvancedTargets;
                 foldPrompt = draft.foldPrompt; foldAnswer = draft.foldAnswer; foldOutput = draft.foldOutput;
@@ -289,6 +323,18 @@ namespace LyricParticleLive
             return true;
         }
 
+        // Old pages: 0 全工程 / 1 曲・トラック / 2 AI指示 / 3 JSON・差分 / 4 プレビュー・手動仕上げ / 5 Prefab出力.
+        static int MigratePage(int old)
+        {
+            switch (old)
+            {
+                case 1: return PageMaterial;
+                case 4: return PageFinish;
+                case 5: return PageOutput;
+                default: return PageAi;
+            }
+        }
+
         void ResetProductionInputs()
         {
             title = artist = genre = impression = wishes = avoid = "";
@@ -300,7 +346,6 @@ namespace LyricParticleLive
             // Each performance has its own saved preview preferences, do not carry a different song's PPS profile.
             visualPostMode = 2; visualBloomStrength = .8f; visualBloomThreshold = .65f; visualBloomRadius = 2f;
             visualCustomProfileEnabled = false; visualCustomProfile = null;
-            visualProfilePreview.Dispose(); visualBloom.Dispose();
             Invalidate();
         }
 
@@ -378,46 +423,133 @@ namespace LyricParticleLive
         // ---------- GUI ----------
         void OnGUI()
         {
-            mainScroll = EditorGUILayout.BeginScrollView(mainScroll);
+            ReleaseStaleProposal();
+            Ui.Ensure();
             DrawHeader();
-            GUILayout.Space(7);
-            if (activeStep == 0 || activeStep == 1) { DrawTargets(); GUILayout.Space(7); }
-            if (activeStep == 0 || activeStep == 2) { DrawPrompt(); GUILayout.Space(7); }
-            if (activeStep == 0 || activeStep == 3) { DrawAnswer(); DrawResult(); GUILayout.Space(7); }
-            if (activeStep == 0 || activeStep == 4) { DrawVisualPreview(); GUILayout.Space(7); }
-            if (activeStep == 0 || activeStep == 5) DrawOutput();
-            if (!string.IsNullOrEmpty(status)) EditorGUILayout.HelpBox(status, statusType);
+            mainScroll = EditorGUILayout.BeginScrollView(mainScroll);
+            GUILayout.Space(4);
+            switch (activeStep)
+            {
+                case PageMaterial: DrawMaterialPage(); break;
+                case PageAi: DrawAiPage(); break;
+                case PageFinish: DrawFinishing(); break;
+                case PageOutput: DrawOutputPage(); break;
+                default: DrawDetailPage(); break;
+            }
             EditorGUILayout.EndScrollView();
+            if (!string.IsNullOrEmpty(status)) EditorGUILayout.HelpBox(status, statusType);
             // Also save while typing, so unexpected editor shutdowns lose less work.
             if (GUI.changed && Event.current.type != EventType.Layout) SaveDraft();
         }
 
         void DrawHeader()
         {
-            EditorGUILayout.BeginVertical(EditorStyles.helpBox);
-            var heading = new GUIStyle(EditorStyles.boldLabel) { fontSize = 16 };
-            EditorGUILayout.LabelField("AI Director  /  統合演出制作", heading, GUILayout.Height(24));
-            EditorGUILayout.LabelField("歌詞・粒子・書体の演出指示  →  AI回答  →  差分確認  →  Prefab出力", EditorStyles.wordWrappedMiniLabel);
-            if (performance)
-                EditorGUILayout.LabelField("制作中: " + performance.name + "  /  対象 " + Selected().Count + " / " + performance.tracks.Count + " トラック", EditorStyles.wordWrappedMiniLabel);
-            else
-                EditorGUILayout.LabelField("制作するLyricPerformanceを選択してください", EditorStyles.wordWrappedMiniLabel);
+            EditorGUILayout.BeginVertical(Ui.Header);
             EditorGUILayout.BeginHorizontal();
-            GUILayout.Label("下書き自動保存：このPC・このUnityプロジェクト", EditorStyles.miniLabel);
+            GUILayout.Label("Lyric Particle Live 2.0  —  AI Director", Ui.Title);
             GUILayout.FlexibleSpace();
-            GUILayout.Label("JSONは自動適用されません", EditorStyles.miniLabel);
+            GUILayout.Label(performance ? "制作中: " + performance.name + "（対象 " + Selected().Count + " / " + performance.tracks.Count + " トラック）" : "LyricPerformance未選択", Ui.Muted);
+            if (GUILayout.Button(new GUIContent("独立プレビューを開く", "映像は独立したプレビューウィンドウに表示します（移動・リサイズ・ドッキング可）"), GUILayout.Width(140), GUILayout.Height(22)))
+                LyricShowPreviewWindow.Open();
             EditorGUILayout.EndHorizontal();
-            GUILayout.Space(3);
-            int chosen = GUILayout.Toolbar(activeStep, Steps, GUILayout.Height(29));
-            if (chosen != activeStep) { activeStep = chosen; mainScroll = new Vector2(0f, 0f); GUI.FocusControl(null); }
+            GUILayout.Space(6);
+            EditorGUILayout.BeginHorizontal();
+            for (int i = 0; i < PageNames.Length; i++)
+            {
+                bool on = GUILayout.Toggle(activeStep == i, new GUIContent("<b>" + PageNames[i] + "</b>\n<size=10>" + PageNotes[i] + "</size>"), Ui.TabButton, GUILayout.Height(42), GUILayout.MinWidth(90));
+                if (Event.current.type == EventType.Repaint && activeStep == i)
+                {
+                    Rect r = GUILayoutUtility.GetLastRect();
+                    EditorGUI.DrawRect(new Rect(r.x + 2, r.yMax - 3, r.width - 4, 3), Ui.Accent);
+                }
+                if (on && activeStep != i) { activeStep = i; mainScroll = new Vector2(0f, 0f); GUI.FocusControl(null); }
+            }
+            EditorGUILayout.EndHorizontal();
             EditorGUILayout.EndVertical();
+        }
+
+        // ---------- look (IMGUI styles; built lazily because EditorStyles is not ready in static constructors) ----------
+        static class Ui
+        {
+            public const float RowHeight = 24f;
+            public static readonly Color Accent = new Color(.49f, .42f, 1f, 1f);
+            public static readonly Color AccentSoft = new Color(.49f, .42f, 1f, .32f);
+            public static readonly Color Stripe = new Color(1f, 1f, 1f, .035f);
+            public static GUIStyle TrackRow, TrackRowSelected, RowTag, RowPlaying;
+            public static GUIStyle Header, Title, Muted, TabButton, Card, CardTitle, Note, Inset, Pill, Center,
+                RowIndex, RowText, RowTextSelected, RowTime, RowLabel, LineText, StatusOk, StatusIdle, Changed, PropLabel, PropValue;
+            static bool ready;
+
+            static GUIStyle Colored(GUIStyle baseStyle, Color color)
+            {
+                var st = new GUIStyle(baseStyle);
+                st.normal.textColor = color;
+                return st;
+            }
+
+            public static void Ensure()
+            {
+                if (ready && Card != null) return;
+                bool dark = EditorGUIUtility.isProSkin;
+                Color text = dark ? new Color(.88f, .89f, .95f) : new Color(.12f, .12f, .16f);
+                Color muted = dark ? new Color(.62f, .64f, .74f) : new Color(.38f, .38f, .45f);
+                Header = new GUIStyle(EditorStyles.helpBox) { padding = new RectOffset(10, 10, 8, 8), margin = new RectOffset(4, 4, 4, 2) };
+                Title = Colored(new GUIStyle(EditorStyles.boldLabel) { fontSize = 15 }, text);
+                Muted = Colored(EditorStyles.miniLabel, muted);
+                TabButton = new GUIStyle("Button") { richText = true, fontSize = 12, alignment = TextAnchor.MiddleCenter, wordWrap = false };
+                Card = new GUIStyle(EditorStyles.helpBox) { padding = new RectOffset(12, 12, 10, 12), margin = new RectOffset(4, 4, 4, 4) };
+                CardTitle = Colored(new GUIStyle(EditorStyles.boldLabel) { fontSize = 13 }, text);
+                Note = Colored(new GUIStyle(EditorStyles.wordWrappedMiniLabel), muted);
+                Inset = new GUIStyle(EditorStyles.helpBox) { padding = new RectOffset(10, 10, 8, 8), margin = new RectOffset(0, 0, 2, 2) };
+                Pill = new GUIStyle("Button") { fontSize = 11, alignment = TextAnchor.MiddleCenter };
+                Center = Colored(new GUIStyle(EditorStyles.miniLabel) { alignment = TextAnchor.MiddleCenter }, muted);
+                RowIndex = Colored(new GUIStyle(EditorStyles.label) { alignment = TextAnchor.MiddleLeft }, muted);
+                RowText = Colored(new GUIStyle(EditorStyles.label) { alignment = TextAnchor.MiddleLeft, clipping = TextClipping.Clip }, text);
+                RowTextSelected = Colored(new GUIStyle(EditorStyles.boldLabel) { alignment = TextAnchor.MiddleLeft, clipping = TextClipping.Clip }, dark ? Color.white : Color.black);
+                RowTime = Colored(new GUIStyle(EditorStyles.miniLabel) { alignment = TextAnchor.MiddleRight }, muted);
+                RowLabel = Colored(new GUIStyle(EditorStyles.boldLabel) { alignment = TextAnchor.MiddleLeft }, text);
+                LineText = Colored(new GUIStyle(EditorStyles.boldLabel) { fontSize = 18, wordWrap = true }, text);
+                StatusOk = Colored(EditorStyles.miniLabel, new Color(.35f, .85f, .5f));
+                StatusIdle = Colored(EditorStyles.miniLabel, muted);
+                Changed = Colored(EditorStyles.miniBoldLabel, Accent);
+                PropLabel = Colored(EditorStyles.label, muted);
+                PropValue = Colored(new GUIStyle(EditorStyles.label) { wordWrap = true }, text);
+                TrackRow = Colored(new GUIStyle(EditorStyles.label) { alignment = TextAnchor.MiddleLeft, clipping = TextClipping.Clip }, text);
+                TrackRowSelected = Colored(new GUIStyle(EditorStyles.boldLabel) { alignment = TextAnchor.MiddleLeft, clipping = TextClipping.Clip }, dark ? Color.white : Color.black);
+                RowTag = new GUIStyle(EditorStyles.miniBoldLabel) { alignment = TextAnchor.MiddleLeft, clipping = TextClipping.Clip };
+                RowPlaying = Colored(new GUIStyle(EditorStyles.boldLabel) { alignment = TextAnchor.MiddleLeft }, new Color(.45f, .95f, .6f));
+                ready = true;
+            }
+        }
+
+        // ---------- small layout helpers (IMGUI only) ----------
+        static void BeginCard(string title, string note = null)
+        {
+            EditorGUILayout.BeginVertical(Ui.Card);
+            GUILayout.Label(title, Ui.CardTitle);
+            if (!string.IsNullOrEmpty(note)) GUILayout.Label(note, Ui.Note);
+            GUILayout.Space(4);
+        }
+        static void EndCard() { EditorGUILayout.EndVertical(); GUILayout.Space(4); }
+
+        static void Prop(string label, string value)
+        {
+            EditorGUILayout.BeginHorizontal();
+            GUILayout.Label(label, Ui.PropLabel, GUILayout.Width(150));
+            GUILayout.Label(value, Ui.PropValue);
+            EditorGUILayout.EndHorizontal();
+        }
+
+        // ---------- 素材 ----------
+        void DrawMaterialPage()
+        {
+            DrawTargets();
+            DrawWishes();
         }
 
         void DrawTargets()
         {
-            foldTargets = EditorGUILayout.Foldout(foldTargets, "1. 曲・歌詞トラック", true);
-            if (!foldTargets) return;
-
+            BeginCard("曲・歌詞トラック", "新曲はLyricPerformanceだけで開始できます。既存の設定アセットは「詳細」タブで指定できます。");
             EditorGUI.BeginChangeCheck();
             var chosen = (LyricPerformance)EditorGUILayout.ObjectField("LyricPerformance（曲・トラック）", performance, typeof(LyricPerformance), false);
             if (EditorGUI.EndChangeCheck() && chosen != performance)
@@ -432,36 +564,26 @@ namespace LyricParticleLive
                 SaveDraft();
             }
 
-            EditorGUILayout.LabelField("新曲はLyricPerformanceだけで開始できます。詳細設定は必要な場合のみ開いてください。", EditorStyles.wordWrappedMiniLabel);
-            foldAdvancedTargets = EditorGUILayout.Foldout(foldAdvancedTargets, "詳細設定（既存アセットを使う場合のみ）", true);
-            if (foldAdvancedTargets)
-            {
-                EditorGUI.BeginChangeCheck();
-                typography = (LyricTypographySettings)EditorGUILayout.ObjectField("Typography設定（配置）", typography, typeof(LyricTypographySettings), false);
-                visual = (LyricVisualSettings)EditorGUILayout.ObjectField("Visual設定（発光・HDR）", visual, typeof(LyricVisualSettings), false);
-                fusion = (LyricParticleFusionSettings)EditorGUILayout.ObjectField("Particle Fusion設定（粒子）", fusion, typeof(LyricParticleFusionSettings), false);
-                spatial = (LyricSpatialFxSettings)EditorGUILayout.ObjectField("Spatial FX設定", spatial, typeof(LyricSpatialFxSettings), false);
-                if (EditorGUI.EndChangeCheck()) Invalidate();
-            }
-
-            if (!performance) return;
+            if (!performance) { EndCard(); return; }
+            GUILayout.Space(4);
             GUILayout.Label("適用対象のトラック（チェックしたものだけが変更されます）", EditorStyles.miniBoldLabel);
             for (int i = 0; i < performance.tracks.Count; i++)
             {
                 var t = performance.tracks[i];
                 if (t == null || !t.song) continue;
+                EditorGUILayout.BeginVertical(Ui.Inset);
                 bool on = !excluded.Contains(i);
-                string label = "トラック" + i + "「" + t.name + "」 — " + t.song.name + "（" + t.song.lines.Count + "行 / 時刻オフセット " + t.timeOffset.ToString("0.###") + "秒）" + (t.enabled ? "" : "  ※無効トラック");
+                string label = "トラック" + i + " " + TrackTitle(t) + " — " + t.song.name + "（" + t.song.lines.Count + "行 / 時刻オフセット " + t.timeOffset.ToString("0.###") + "秒）" + (t.enabled ? "" : "  ※無効トラック");
                 EditorGUI.BeginChangeCheck();
                 bool now = EditorGUILayout.ToggleLeft(label, on);
                 if (EditorGUI.EndChangeCheck())
                 {
                     if (now) excluded.Remove(i); else if (!excluded.Contains(i)) excluded.Add(i);
-                    Invalidate();
+                    InvalidateKeepingCurrentPreview();
                 }
                 // Same field the lyric editor edits (LyricSong.music), so both windows always agree.
                 EditorGUI.BeginChangeCheck();
-                var clip = (AudioClip)EditorGUILayout.ObjectField("　音源（AudioClip）", t.song.music, typeof(AudioClip), false);
+                var clip = (AudioClip)EditorGUILayout.ObjectField("音源（AudioClip）", t.song.music, typeof(AudioClip), false);
                 if (EditorGUI.EndChangeCheck())
                 {
                     Undo.RecordObject(t.song, "Change song AudioClip");
@@ -471,45 +593,85 @@ namespace LyricParticleLive
                     StopVisualAudio();
                     if (visualClock.IsPlaying) StartVisualAudio();
                 }
-                if (!t.song.music) EditorGUILayout.LabelField("　音源が未設定です（この曲は無音）", EditorStyles.miniLabel);
+                if (!t.song.music) EditorGUILayout.LabelField("音源が未設定です（この曲は無音）", EditorStyles.miniLabel);
+                EditorGUILayout.EndVertical();
             }
+            EndCard();
         }
 
-        void DrawPrompt()
+        // Existing assets (advanced). Shown on the 詳細 page.
+        void DrawAdvancedTargets()
         {
-            foldPrompt = EditorGUILayout.Foldout(foldPrompt, "2. AIへのプロンプトを作る", true);
-            if (!foldPrompt) return;
+            BeginCard("既存の設定アセット（高度な設定）", "既存アセットを使う場合のみ指定します。未指定なら、このLyricPerformance用に生成されたアセットを自動で使います。");
+            EditorGUI.BeginChangeCheck();
+            typography = (LyricTypographySettings)EditorGUILayout.ObjectField("Typography設定（配置）", typography, typeof(LyricTypographySettings), false);
+            visual = (LyricVisualSettings)EditorGUILayout.ObjectField("Visual設定（発光・HDR）", visual, typeof(LyricVisualSettings), false);
+            fusion = (LyricParticleFusionSettings)EditorGUILayout.ObjectField("Particle Fusion設定（粒子）", fusion, typeof(LyricParticleFusionSettings), false);
+            spatial = (LyricSpatialFxSettings)EditorGUILayout.ObjectField("Spatial FX設定", spatial, typeof(LyricSpatialFxSettings), false);
+            if (EditorGUI.EndChangeCheck()) Invalidate();
+            EndCard();
+        }
+
+        void DrawWishes()
+        {
+            BeginCard("演出の希望", "AIへのプロンプトに入る内容です。入力後「AI提案」タブでプロンプトを生成します。");
             title = EditorGUILayout.TextField("曲名", title);
             genre = EditorGUILayout.TextField("ジャンルの目安", genre);
             GUILayout.Label("曲の印象");
             impression = EditorGUILayout.TextArea(impression ?? "", GUILayout.MinHeight(36));
             EditorGUILayout.BeginHorizontal();
             GUILayout.Label("演出の希望（自由な日本語。例: サビで派手に、導入は控えめに）");
+            GUILayout.FlexibleSpace();
             if (GUILayout.Button("Motion Knowledge Libraryを開く", GUILayout.Width(230)))
                 LyricMotionKnowledgeWindow.Open();
             EditorGUILayout.EndHorizontal();
             wishes = EditorGUILayout.TextArea(wishes ?? "", GUILayout.MinHeight(48));
             avoid = EditorGUILayout.TextField("避けたい表現", avoid);
-            artist = EditorGUILayout.TextField("アーティスト（任意）", artist);
-            bpm = Mathf.Max(0, EditorGUILayout.FloatField("BPM（わかる場合のみ・未検証として扱う）", bpm));
-            audioAttached = EditorGUILayout.ToggleLeft("音源も一緒にAIへ渡す（音源を聴いた事実だけをAIが書けるようになります）", audioAttached);
+            foldTargets = EditorGUILayout.Foldout(foldTargets, "任意の情報（アーティスト・BPM・音源の添付）", true);
+            if (foldTargets)
+            {
+                artist = EditorGUILayout.TextField("アーティスト（任意）", artist);
+                bpm = Mathf.Max(0, EditorGUILayout.FloatField("BPM（わかる場合のみ・未検証として扱う）", bpm));
+                audioAttached = EditorGUILayout.ToggleLeft("音源も一緒にAIへ渡す（音源を聴いた事実だけをAIが書けるようになります）", audioAttached);
+            }
+            EndCard();
+        }
+
+        // ---------- AI提案 ----------
+        void DrawAiPage()
+        {
+            DrawPrompt();
+            DrawAnswer();
+            DrawResult();
+        }
+
+        void DrawPrompt()
+        {
+            BeginCard("① AIへのプロンプト", "「素材」タブの曲・トラック・演出の希望からプロンプトを作ります。");
             using (new EditorGUI.DisabledScope(!performance))
-                if (GUILayout.Button("プロンプトを生成", GUILayout.Height(24))) Guard(GeneratePrompt);
+                if (GUILayout.Button("プロンプトを生成", GUILayout.Height(26))) Guard(GeneratePrompt);
             if (promptResult != null)
             {
                 foreach (string e in promptResult.Errors) EditorGUILayout.HelpBox(e, MessageType.Error);
                 foreach (string w in promptResult.Warnings) EditorGUILayout.HelpBox(w, MessageType.Warning);
             }
-            if (prompt == null) return;
-            if (promptResult == null) EditorGUILayout.HelpBox("前回の生成プロンプトです。歌詞・設定に変更があれば再生成してください。", MessageType.Warning);
-            promptScroll = EditorGUILayout.BeginScrollView(promptScroll, GUILayout.Height(110));
-            EditorGUILayout.SelectableLabel(prompt, EditorStyles.textArea, GUILayout.Height(Mathf.Min(8000, 15 * (prompt.Split('\n').Length + 1))));
-            EditorGUILayout.EndScrollView();
-            if (GUILayout.Button("プロンプトをコピー（" + prompt.Length + " 文字）", GUILayout.Height(24)))
+            if (prompt != null)
             {
-                EditorGUIUtility.systemCopyBuffer = prompt;
-                Say("プロンプトをクリップボードにコピーしました。AIに貼り付け、返ってきたJSONを下の欄に貼り付けてください。", MessageType.Info);
+                if (promptResult == null) EditorGUILayout.HelpBox("前回の生成プロンプトです。歌詞・設定に変更があれば再生成してください。", MessageType.Warning);
+                if (GUILayout.Button("プロンプトをコピー（" + prompt.Length + " 文字）", GUILayout.Height(24)))
+                {
+                    EditorGUIUtility.systemCopyBuffer = prompt;
+                    Say("プロンプトをクリップボードにコピーしました。AIに貼り付け、返ってきたJSONを下の欄に貼り付けてください。", MessageType.Info);
+                }
+                foldPrompt = EditorGUILayout.Foldout(foldPrompt, "プロンプト本文を表示", true);
+                if (foldPrompt)
+                {
+                    promptScroll = EditorGUILayout.BeginScrollView(promptScroll, GUILayout.Height(110));
+                    EditorGUILayout.SelectableLabel(prompt, EditorStyles.textArea, GUILayout.Height(Mathf.Min(8000, 15 * (prompt.Split('\n').Length + 1))));
+                    EditorGUILayout.EndScrollView();
+                }
             }
+            EndCard();
         }
 
         void GeneratePrompt()
@@ -522,20 +684,23 @@ namespace LyricParticleLive
 
         void DrawAnswer()
         {
-            foldAnswer = EditorGUILayout.Foldout(foldAnswer, "3. AIの回答（show/1 JSON）を検証してプレビュー", true);
-            if (!foldAnswer) return;
+            BeginCard("② AIの回答（show/1 JSON）", "AIの回答を貼り付けて検証します。JSONは自動適用されません。");
             EditorGUILayout.BeginHorizontal();
-            GUILayout.Label("AIの回答を貼り付け", EditorStyles.boldLabel);
+            foldAnswer = EditorGUILayout.Foldout(foldAnswer, string.IsNullOrWhiteSpace(json) ? "回答の入力欄" : "回答の入力欄（" + json.Length + " 文字）", true);
             GUILayout.FlexibleSpace();
             if (GUILayout.Button("ファイルを読み込み…", GUILayout.Width(150))) Guard(LoadFile);
             EditorGUILayout.EndHorizontal();
-            answerScroll = EditorGUILayout.BeginScrollView(answerScroll, GUILayout.MinHeight(100), GUILayout.MaxHeight(180));
-            string edited = EditorGUILayout.TextArea(json, GUILayout.ExpandHeight(true));
-            EditorGUILayout.EndScrollView();
-            if (edited != json) { json = edited; stale = plan != null; }
+            if (foldAnswer)
+            {
+                answerScroll = EditorGUILayout.BeginScrollView(answerScroll, GUILayout.MinHeight(100), GUILayout.MaxHeight(180));
+                string edited = EditorGUILayout.TextArea(json, GUILayout.ExpandHeight(true));
+                EditorGUILayout.EndScrollView();
+                if (edited != json) { json = edited; stale = plan != null; }
+            }
             useMood = EditorGUILayout.ToggleLeft("回答に mood（曲・歌詞の分析）が含まれる場合、その演出方針も適用する（先に適用し、明示された値で上書き）", useMood);
             using (new EditorGUI.DisabledScope(!performance || string.IsNullOrWhiteSpace(json)))
                 if (GUILayout.Button("検証して差分をプレビュー", GUILayout.Height(28))) Guard(Validate);
+            EndCard();
         }
 
         void LoadFile()
@@ -552,7 +717,7 @@ namespace LyricParticleLive
 
         void Validate()
         {
-            Invalidate();
+            InvalidateKeepingCurrentPreview();
             parsed = LyricShowSchema.Parse(LyricDirectionPrompt.ExtractJson(json));
             if (!parsed.Ok) { Say("JSONの形式・値に問題があります。何も適用されません。", MessageType.Error); return; }
             plan = LyricShowCompose.Plan(Targets(), parsed.Doc, useMood, InputKey());
@@ -566,16 +731,45 @@ namespace LyricParticleLive
         // ---------- read-only motion preview ----------
         void VisualTick()
         {
+            WatchSongEdits();
             if (!visualClock.IsPlaying) return;
             // The music decodes asynchronously: hold the motion clock until the sound is ready so both start together.
             if (visualOwnsAudio && AudioPreview.IsLoading)
             {
                 visualClock.Seek(visualClock.Time, EditorApplication.timeSinceStartup);
-                Repaint();
+                LyricShowPreviewWindow.RepaintOpen();
                 return;
             }
             if (!visualClock.Tick(EditorApplication.timeSinceStartup)) StopVisualAudio();
-            Repaint();
+            LyricShowPreviewWindow.RepaintOpen();
+            // The picture is in the preview window; here only the line list follows playback (about 20 redraws per second).
+            double now = EditorApplication.timeSinceStartup;
+            if (activeStep == PageFinish && now >= nextListRepaint) { nextListRepaint = now + .05; Repaint(); }
+        }
+
+        // Edits made elsewhere (AI Director apply, lyric editor, Inspector) mark the real LyricSong dirty: refresh the
+        // current-direction preview in place, keeping the play position. AI proposals are handled by the stale check instead.
+        readonly Dictionary<LyricSong, int> visualDirty = new Dictionary<LyricSong, int>();
+        double visualWatchAt;
+        void WatchSongEdits()
+        {
+            if (!visualPrepared || visualProposed) return;
+            double now = EditorApplication.timeSinceStartup;
+            if (now < visualWatchAt) return;
+            visualWatchAt = now + .25;
+            foreach (var kv in visualDirty)
+                if (kv.Key && EditorUtility.GetDirtyCount(kv.Key) != kv.Value)
+                {
+                    RestoreCurrentVisual(visualClock.Time, visualClock.IsPlaying);
+                    Repaint();
+                    return;
+                }
+        }
+
+        // A changed JSON / mood selection invalidates the temporary AI proposal immediately (on every page and in the detached window).
+        internal void ReleaseStaleProposal()
+        {
+            if (visualPrepared && visualProposed && (stale || checkedKey != InputKey())) ReleaseVisual();
         }
 
         void StopVisualAudio()
@@ -590,13 +784,14 @@ namespace LyricParticleLive
             StopVisualAudio();
             visualSession.Dispose();
             foreach (var song in visualClones) if (song) DestroyImmediate(song);
-            visualClones.Clear(); visualOrigins.Clear();
+            visualClones.Clear(); visualOrigins.Clear(); visualDirty.Clear();
             if (visualPerformance) DestroyImmediate(visualPerformance);
             visualPerformance = null;
             visualPrepared = false;
             visualProposed = false;
             visualError = null;
             visualProfileIssue = null;
+            LyricShowPreviewWindow.RepaintOpen();
         }
 
         // The track whose music is played with the preview (the Original track first); null = no AudioClip is set.
@@ -627,7 +822,7 @@ namespace LyricParticleLive
         }
 
         // Volume (0-100%) and mute are shared with the lyric editor's preview; they are remembered by the editor.
-        void DrawVisualAudio()
+        internal void DrawVisualAudio()
         {
             var track = VisualMusicTrack();
             EditorGUILayout.BeginHorizontal();
@@ -649,7 +844,6 @@ namespace LyricParticleLive
 
         void RebuildVisual(bool proposed)
         {
-            bool firstShow = !visualPrepared;   // keep the user's zoom when only refreshing
             ReleaseVisual();
             if (!performance) { visualError = "LyricPerformanceを選択してください。"; return; }
             if (proposed)
@@ -697,9 +891,9 @@ namespace LyricParticleLive
                 if (!visualSession.HasRigs)
                     throw new InvalidOperationException("歌詞のプレビューを作成できませんでした。");
                 visualClock.Duration = visualPerformance.Duration;
+                foreach (var origin in visualOrigins.Values) if (origin) visualDirty[origin] = EditorUtility.GetDirtyCount(origin);
                 visualPrepared = true;
                 visualProposed = proposed;
-                if (firstShow) { visualZoom = VisualDefaultZoom; visualPan = Vector2.zero; }
             }
             catch (Exception ex)
             {
@@ -709,11 +903,435 @@ namespace LyricParticleLive
             }
         }
 
-        void DrawVisualPreview()
+        // 手動仕上げ: line list (left) + selected line panel with sub tabs (right). Editing only: the picture is in LyricShowPreviewWindow.
+        void DrawFinishing()
         {
-            EditorGUILayout.BeginVertical(EditorStyles.helpBox);
-            GUILayout.Label("4. 動きのプレビュー", EditorStyles.boldLabel);
-            EditorGUILayout.HelpBox("歌詞の時間・文字モーションを確認する簡易プレビューです。ポストプロセスは元の歌詞プレビューと同じ方式で表示しますが、GPU文字のHDR色・Typography・InkMesh・Particle Fusion・Spatial FXの最終出力は再現しません。", MessageType.Info);
+            LyricTrack track; LyricLine line;
+            if (!performance)
+            {
+                BeginCard("手動仕上げ");
+                GUILayout.Label("「素材」タブでLyricPerformanceを選択してください。", Ui.Note);
+                EndCard();
+                return;
+            }
+            int oldTrack = tuneTrack, oldLine = tuneLine;
+            bool has = SelectedTuneLine(out track, out line);
+            EditorGUILayout.BeginHorizontal();
+            EditorGUILayout.BeginVertical(Ui.Card, GUILayout.Width(Mathf.Clamp(position.width * .34f, 230f, 340f)));
+            DrawLineList();
+            EditorGUILayout.EndVertical();
+            EditorGUILayout.BeginVertical(Ui.Card, GUILayout.ExpandWidth(true));
+            if (has && SelectedTuneLine(out track, out line)) DrawLinePanel(track, line);
+            else GUILayout.Label("調整できる歌詞トラックがありません（有効・対象のトラックに歌詞行が必要です）。", Ui.Note);
+            EditorGUILayout.EndVertical();
+            EditorGUILayout.EndHorizontal();
+            if (oldTrack != tuneTrack || oldLine != tuneLine) LyricShowPreviewWindow.RepaintOpen();
+        }
+
+        struct ListRow { public int Track, Line; public float Start, End; }
+
+        static readonly Color[] TrackPalette =
+        {
+            new Color(.49f, .42f, 1f), new Color(.25f, .78f, .95f), new Color(1f, .55f, .75f), new Color(.45f, .9f, .55f),
+            new Color(1f, .78f, .3f), new Color(.95f, .45f, .35f), new Color(.65f, .55f, .95f), new Color(.4f, .95f, .85f)
+        };
+
+        Color TrackColor(int trackIndex)
+        {
+            var t = performance && trackIndex >= 0 && trackIndex < performance.tracks.Count ? performance.tracks[trackIndex] : null;
+            if (t != null && t.listColor.a > 0f) return new Color(t.listColor.r, t.listColor.g, t.listColor.b, 1f);
+            return TrackPalette[Mathf.Abs(trackIndex) % TrackPalette.Length];
+        }
+
+        // "Vocal A（歌い手: A / ja）": singer / part and language are shown separately, so two tracks with the same language stay distinct.
+        static string TrackTitle(LyricTrack t)
+        {
+            string singer = (t.singer ?? "").Trim(), lang = (t.language ?? "").Trim();
+            string sub = singer.Length > 0 && lang.Length > 0 ? singer + " / " + lang : singer.Length > 0 ? singer : lang;
+            return t.DisplayLabel + (sub.Length > 0 ? "（" + sub + "）" : "");
+        }
+
+        static string ShortClock(float seconds)
+        {
+            float a = Mathf.Abs(seconds);
+            int m = (int)(a / 60f);
+            return (seconds < 0 ? "-" : "") + m + ":" + (a - m * 60).ToString("00.00", System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        // Edit selection (what the right panel edits). Playback never calls this.
+        void SelectLine(int track, int index, bool scroll)
+        {
+            if (track == tuneTrack && index == tuneLine) return;
+            tuneTrack = track; tuneLine = index;
+            GUI.FocusControl(null);
+            if (scroll)
+            {
+                int row = listRows.FindIndex(r => r.Track == track && r.Line == index);
+                if (row >= 0) followTarget = Mathf.Max(0f, row * Ui.RowHeight - listViewHeight * .35f);
+            }
+            Repaint();
+        }
+
+        // Performance time of the preview clock; only meaningful while a preview is prepared.
+        bool PlaybackTime(out float time)
+        {
+            time = visualClock.Time;
+            return visualPrepared;
+        }
+
+        void BuildListRows(List<int> tracks, string filter)
+        {
+            listRows.Clear();
+            foreach (int ti in tracks)
+            {
+                var t = performance.tracks[ti];
+                if (t.listHidden) continue;
+                for (int li = 0; li < t.song.lines.Count; li++)
+                {
+                    var l = t.song.lines[li];
+                    if (filter.Length > 0 && (l.text ?? "").IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    // Lyric start / end of the song, placed on the shared performance timeline.
+                    listRows.Add(new ListRow { Track = ti, Line = li, Start = l.start + t.timeOffset, End = l.end + t.timeOffset });
+                }
+            }
+            listRows.Sort((x, y) => x.Start != y.Start ? x.Start.CompareTo(y.Start) : x.Track != y.Track ? x.Track.CompareTo(y.Track) : x.Line.CompareTo(y.Line));
+        }
+
+        void DrawTrackSettings(List<int> tracks)
+        {
+            EditorGUILayout.BeginHorizontal();
+            foldTrackSettings = EditorGUILayout.Foldout(foldTrackSettings, "歌詞トラック（" + tracks.Count + "）", true);
+            GUILayout.FlexibleSpace();
+            EditorGUILayout.EndHorizontal();
+            if (!foldTrackSettings) return;
+            foreach (int ti in tracks)
+            {
+                var t = performance.tracks[ti];
+                EditorGUILayout.BeginHorizontal();
+                Rect sw = GUILayoutUtility.GetRect(6f, 20f, GUILayout.Width(6), GUILayout.Height(20));
+                if (Event.current.type == EventType.Repaint) EditorGUI.DrawRect(sw, TrackColor(ti));
+                bool shown = GUILayout.Toggle(!t.listHidden, new GUIContent("", "一覧に表示（映像・出力には影響しません）"), GUILayout.Width(16));
+                if (shown == t.listHidden) EditTrack(t, "Toggle lyric track in list", () => t.listHidden = !shown);
+                bool editing = editTrackSettings == ti;
+                bool selected = tuneTrack == ti;
+                if (GUILayout.Button(new GUIContent((selected ? "✎ " : "") + TrackTitle(t), "トラック" + ti + "「" + t.name + "」 " + t.song.name + "（" + t.song.lines.Count + "行）"), selected ? Ui.TrackRowSelected : Ui.TrackRow, GUILayout.Height(20)))
+                {
+                    if (!selected) { tuneTrack = ti; tuneLine = 0; GUI.FocusControl(null); }
+                }
+                if (GUILayout.Button(new GUIContent(editing ? "閉じる" : "設定", "表示名・歌い手・色"), GUILayout.Width(48), GUILayout.Height(20)))
+                { editTrackSettings = editing ? -1 : ti; GUI.FocusControl(null); }
+                EditorGUILayout.EndHorizontal();
+                if (editing) DrawTrackEditor(ti, t);
+            }
+        }
+
+        // Display name, singer / part and colour live on the LyricTrack (display-only fields): export names, track numbers,
+        // language and lyric timing are not touched. Saved with the LyricPerformance asset (Undo可).
+        void DrawTrackEditor(int ti, LyricTrack t)
+        {
+            EditorGUILayout.BeginVertical(Ui.Inset);
+            string label = EditorGUILayout.DelayedTextField("表示名", t.displayName ?? "");
+            if (label != (t.displayName ?? "")) EditTrack(t, "Rename lyric track (display)", () => t.displayName = label);
+            string singer = EditorGUILayout.DelayedTextField("歌い手・パート", t.singer ?? "");
+            if (singer != (t.singer ?? "")) EditTrack(t, "Change lyric track singer", () => t.singer = singer);
+            EditorGUILayout.BeginHorizontal();
+            Color shownColor = TrackColor(ti);
+            Color picked = EditorGUILayout.ColorField("色", shownColor);
+            if (picked != shownColor) EditTrack(t, "Change lyric track colour", () => t.listColor = new Color(picked.r, picked.g, picked.b, 1f));
+            using (new EditorGUI.DisabledScope(t.listColor.a <= 0f))
+                if (GUILayout.Button("自動", GUILayout.Width(44))) EditTrack(t, "Reset lyric track colour", () => t.listColor = new Color(0f, 0f, 0f, 0f));
+            EditorGUILayout.EndHorizontal();
+            GUILayout.Label("トラック番号 " + ti + " / トラック名（出力名）「" + t.name + "」 / 言語 " + (string.IsNullOrEmpty(t.language) ? "未設定" : t.language)
+                + "\n表示名・歌い手・色は一覧の表示だけに使い、出力名・言語・歌詞タイミングは変更しません。", Ui.Note);
+            EditorGUILayout.EndVertical();
+        }
+
+        void EditTrack(LyricTrack t, string undoName, Action change)
+        {
+            Undo.RecordObject(performance, undoName);
+            change();
+            EditorUtility.SetDirty(performance);   // saved with the project; no forced save, so the AI validation stays valid
+            Repaint();
+        }
+
+        void DrawLineList()
+        {
+            GUILayout.Label("歌詞・行の選択", Ui.CardTitle);
+            var tracks = TunableTracks();
+            if (tracks.Count == 0) { GUILayout.Label("歌詞行のあるトラックがありません。", Ui.Note); return; }
+            DrawTrackSettings(tracks);
+            GUILayout.Space(4);
+            EditorGUILayout.BeginHorizontal();
+            lineFilter = EditorGUILayout.TextField(lineFilter ?? "", GUILayout.MinWidth(60));
+            followPlayback = GUILayout.Toggle(followPlayback, new GUIContent("再生に追従", "独立プレビューの再生位置に合わせて一覧をスクロールします（編集中の行は変わりません）"), Ui.Pill, GUILayout.Width(84), GUILayout.Height(18));
+            EditorGUILayout.EndHorizontal();
+            var song = performance.tracks[tuneTrack].song;
+            BuildListRows(tracks, (lineFilter ?? "").Trim());
+
+            float now; bool hasTime = PlaybackTime(out now);
+            bool multi = tracks.Count(ti => !performance.tracks[ti].listHidden) > 1;
+            UpdateFollow(hasTime, now);
+
+            var e = Event.current;
+            // The user scrolling / dragging the list pauses following for a moment so it never fights the hand.
+            // (Checked against last frame's rect: the scroll view itself consumes the wheel event.)
+            if ((e.type == EventType.ScrollWheel || e.type == EventType.MouseDrag || e.type == EventType.MouseDown) && listViewRect.Contains(e.mousePosition))
+            { listTouchedAt = EditorApplication.timeSinceStartup; followTarget = -1f; }
+            lineListScroll = EditorGUILayout.BeginScrollView(lineListScroll, GUILayout.MinHeight(240), GUILayout.MaxHeight(Mathf.Max(240f, position.height - 340f)));
+            if (listRows.Count == 0) GUILayout.Label((lineFilter ?? "").Trim().Length > 0 ? "検索に一致する行がありません。" : "一覧に表示中のトラックがありません。", Ui.Note);
+            for (int i = 0; i < listRows.Count; i++)
+            {
+                var row = listRows[i];
+                var t = performance.tracks[row.Track];
+                var l = t.song.lines[row.Line];
+                Rect r = GUILayoutUtility.GetRect(10f, Ui.RowHeight, GUILayout.ExpandWidth(true), GUILayout.Height(Ui.RowHeight));
+                bool selected = row.Track == tuneTrack && row.Line == tuneLine;
+                bool playing = hasTime && now >= row.Start && now < row.End;   // several rows when parts sing together
+                bool tuned = l.manualAppearShift != 0 || l.manualExitShift != 0;
+                Color tc = TrackColor(row.Track);
+                if (e.type == EventType.Repaint)
+                {
+                    if (playing) EditorGUI.DrawRect(r, new Color(tc.r, tc.g, tc.b, .2f));
+                    else if (i % 2 == 0) EditorGUI.DrawRect(r, Ui.Stripe);
+                    if (selected)
+                    {
+                        // Edit selection = accent frame; playback = track-colour tint. Both can be shown at once.
+                        EditorGUI.DrawRect(new Rect(r.x, r.y, r.width, 2), Ui.Accent);
+                        EditorGUI.DrawRect(new Rect(r.x, r.yMax - 2, r.width, 2), Ui.Accent);
+                        EditorGUI.DrawRect(new Rect(r.xMax - 2, r.y, 2, r.height), Ui.Accent);
+                    }
+                    EditorGUI.DrawRect(new Rect(r.x, r.y, selected ? 5 : 3, r.height), selected ? Ui.Accent : tc);
+                }
+                GUI.Label(new Rect(r.x + 8, r.y, 30, r.height), playing ? "♪" : (row.Line + 1).ToString(), playing ? Ui.RowPlaying : Ui.RowIndex);
+                float tagWidth = multi ? 52f : 0f;
+                if (multi) { Ui.RowTag.normal.textColor = tc; GUI.Label(new Rect(r.x + 36, r.y, tagWidth - 4, r.height), t.DisplayLabel, Ui.RowTag); }
+                GUI.Label(new Rect(r.x + 36 + tagWidth, r.y, Mathf.Max(10f, r.width - 36 - tagWidth - 64), r.height), (tuned ? "● " : "") + (l.text ?? ""), selected ? Ui.RowTextSelected : Ui.RowText);
+                GUI.Label(new Rect(r.xMax - 62, r.y, 58, r.height), ShortClock(row.Start), Ui.RowTime);
+                if (e.type == EventType.MouseDown && r.Contains(e.mousePosition)) { SelectLine(row.Track, row.Line, false); listTouchedAt = EditorApplication.timeSinceStartup; e.Use(); }
+            }
+            EditorGUILayout.EndScrollView();
+            if (e.type == EventType.Repaint)
+            {
+                listViewRect = GUILayoutUtility.GetLastRect();
+                listViewHeight = Mathf.Max(Ui.RowHeight * 3, listViewRect.height);
+            }
+            AnimateListScroll();
+
+            EditorGUILayout.BeginHorizontal();
+            using (new EditorGUI.DisabledScope(tuneLine <= 0))
+                if (GUILayout.Button("◀ 前の行", GUILayout.Height(22))) SelectLine(tuneTrack, tuneLine - 1, true);
+            GUILayout.Label((tuneLine + 1) + " / " + song.lines.Count, Ui.Center, GUILayout.Width(70), GUILayout.Height(22));
+            using (new EditorGUI.DisabledScope(tuneLine >= song.lines.Count - 1))
+                if (GUILayout.Button("次の行 ▶", GUILayout.Height(22))) SelectLine(tuneTrack, tuneLine + 1, true);
+            EditorGUILayout.EndHorizontal();
+            GUILayout.Label("枠 = 編集中の行　色付き・♪ = 再生中の行　● = 手動調整あり　前後の移動は編集中のトラック内", Ui.Note);
+        }
+
+        // Follows the preview clock: when the playing (or most recent) row leaves the visible part, aim the scroll so it sits
+        // about a third from the top. Only reacts when the time actually changed (play or seek), and pauses after the user
+        // touched the list. The edit selection is never changed here.
+        void UpdateFollow(bool hasTime, float now)
+        {
+            if (!followPlayback || !hasTime || Event.current.type != EventType.Layout) return;
+            if (Mathf.Abs(now - lastFollowTime) < 1e-4f) return;
+            lastFollowTime = now;
+            if (EditorApplication.timeSinceStartup - listTouchedAt < 2.5) return;
+            int target = -1;
+            for (int i = 0; i < listRows.Count; i++)
+            {
+                if (listRows[i].Start > now) break;
+                if (now < listRows[i].End) { target = i; break; }     // first row currently sung
+                target = i;                                           // otherwise the latest row that already started
+            }
+            if (target < 0) return;
+            float top = target * Ui.RowHeight, margin = Ui.RowHeight;
+            if (top < lineListScroll.y + margin || top + Ui.RowHeight > lineListScroll.y + listViewHeight - margin)
+                followTarget = Mathf.Max(0f, top - listViewHeight * .35f);
+        }
+
+        void AnimateListScroll()
+        {
+            if (followTarget < 0f || Event.current.type != EventType.Repaint) return;
+            float maxY = Mathf.Max(0f, listRows.Count * Ui.RowHeight - listViewHeight);
+            float goal = Mathf.Min(followTarget, maxY);
+            float next = lineListScroll.y + (goal - lineListScroll.y) * .25f;
+            if (Mathf.Abs(goal - next) < .5f) { next = goal; followTarget = -1f; }
+            else Repaint();
+            lineListScroll.y = next;
+        }
+
+        string PreviewSummary()
+        {
+            if (!LyricShowPreviewWindow.IsOpen) return "独立プレビュー: 閉じています";
+            if (!visualPrepared) return "独立プレビュー: 開いています（映像は未表示）";
+            return visualProposed ? "独立プレビュー: AI案（仮・未適用）を表示中" : "独立プレビュー: 接続中（現在の演出を表示）";
+        }
+
+        void DrawLinePanel(LyricTrack track, LyricLine line)
+        {
+            var song = track.song;
+            EditorGUILayout.BeginHorizontal();
+            EditorGUILayout.BeginVertical();
+            GUILayout.Label("手動仕上げ — " + (tuneLine + 1) + "行目　" + TrackTitle(track), Ui.Muted);
+            GUILayout.Label(line.text ?? "", Ui.LineText);
+            EditorGUILayout.EndVertical();
+            GUILayout.FlexibleSpace();
+            EditorGUILayout.BeginVertical(GUILayout.Width(220));
+            if (GUILayout.Button("独立プレビューを開く", GUILayout.Height(28))) LyricShowPreviewWindow.Open();
+            bool live = LyricShowPreviewWindow.IsOpen && visualPrepared && !visualProposed;
+            GUILayout.Label("● " + PreviewSummary(), live ? Ui.StatusOk : Ui.StatusIdle);
+            EditorGUILayout.EndVertical();
+            EditorGUILayout.EndHorizontal();
+            GUILayout.Space(6);
+            lineTab = GUILayout.Toolbar(Mathf.Clamp(lineTab, 0, LineTabs.Length - 1), LineTabs, GUILayout.Height(26));
+            GUILayout.Space(6);
+            EditorGUILayout.BeginVertical(Ui.Inset);
+            switch (lineTab)
+            {
+                case 0: DrawTimingTab(track, line); break;
+                case 1: DrawMotionTab(song, line); break;
+                case 2: DrawLookTab(song, line); break;
+                case 3: DrawParticleTab(song, line); break;
+                default: DrawLineDetailTab(song, line); break;
+            }
+            EditorGUILayout.EndVertical();
+        }
+
+        // Read-only tabs say so plainly and point to the existing editor; nothing here looks editable.
+        void ReadOnlyNotice(LyricSong song, string what)
+        {
+            EditorGUILayout.HelpBox(what + "の編集はこの画面では未実装です（現在値の確認のみ）。値を変える場合は歌詞エディターを使ってください。", MessageType.None);
+            if (GUILayout.Button("この曲を歌詞エディターで開く", GUILayout.Width(200))) LyricLiveWindow.OpenSong(song);
+        }
+
+        static string Name(string[] names, int i) { return i >= 0 && i < names.Length ? names[i] : "#" + i; }
+        static string F(float v) { return v.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture); }
+        static string V(Vector3 v) { return "(" + F(v.x) + ", " + F(v.y) + ", " + F(v.z) + ")"; }
+
+        void DrawTimingTab(LyricTrack track, LyricLine line)
+        {
+            var song = track.song;
+            if (visualProposed)
+            {
+                EditorGUILayout.HelpBox("独立プレビューでAI案を仮表示中は調整できません。AI案を適用してから、独立プレビューで「現在の演出を表示」にしてください。", MessageType.Info);
+                return;
+            }
+            var style = song.LineStyle(line);
+            GUILayout.Label("歌詞の時刻（変更しません）: 開始 " + Clock(line.start) + " / 終了 " + Clock(line.end), Ui.Note);
+            GUILayout.Space(4);
+            DrawTimingRow("▶ 登場タイミング", song.LineAppearTime(line), line.manualAppearShift, "歌詞開始 " + Signed(style.delay) + "秒", track, true);
+            GUILayout.Space(4);
+            DrawTimingRow("■ 退場タイミング", song.LineExitTime(line), line.manualExitShift, "歌詞終了 " + Signed(style.endOffset) + "秒", track, false);
+            GUILayout.Space(6);
+            float lineStagger = line.customStyle ? line.stagger : song.stagger;
+            Prop("文字ごとの時間差（stagger）", F(lineStagger) + " 秒　※このタブでは変更しません（未実装）");
+            bool tuned = line.manualAppearShift != 0 || line.manualExitShift != 0;
+            Prop("AI適用時の値", tuned
+                ? "登場 " + Clock(song.LineAppearTime(line) - line.manualAppearShift) + " / 退場 " + Clock(song.LineExitTime(line) - line.manualExitShift)
+                : "手動調整なし（AI適用時の値のまま）");
+            GUILayout.Space(8);
+            EditorGUILayout.BeginHorizontal();
+            using (new EditorGUI.DisabledScope(!tuned))
+                if (GUILayout.Button(new GUIContent("AI適用時の値へ戻す", "この行の手動調整分だけを取り消します（Undo可）"), GUILayout.Height(26)))
+                    TuneLine(song, tuneLine, 0f, 0f, true);
+            if (GUILayout.Button(new GUIContent("Undo (Ctrl+Z)", "Unityの直前の操作を元に戻します"), GUILayout.Height(26))) { GUI.FocusControl(null); Undo.PerformUndo(); }
+            if (GUILayout.Button(new GUIContent("Redo (Ctrl+Y)", "元に戻した操作をやり直します"), GUILayout.Height(26))) { GUI.FocusControl(null); Undo.PerformRedo(); }
+            EditorGUILayout.EndHorizontal();
+            GUILayout.Label("文字ごとの時差・演出の種類・色・動き・配置は変わりません。変更はアセットへ保存されます。", Ui.Note);
+        }
+
+        void DrawTimingRow(string label, float songTime, float shift, string detail, LyricTrack track, bool appear)
+        {
+            EditorGUILayout.BeginHorizontal();
+            GUILayout.Label(label, Ui.RowLabel, GUILayout.Width(130), GUILayout.Height(24));
+            // Delayed: the preview is rebuilt once when Enter is pressed / focus leaves, not on every keystroke.
+            float typed = EditorGUILayout.DelayedFloatField(songTime, GUILayout.Width(90), GUILayout.Height(22));
+            GUILayout.Label("秒", GUILayout.Width(18));
+            float delta = 0f;
+            if (Mathf.Abs(typed - songTime) > 1e-5f) delta = typed - songTime;
+            if (GUILayout.Button("−0.05", GUILayout.Width(56), GUILayout.Height(22))) delta = -TuneStep;
+            if (GUILayout.Button("+0.05", GUILayout.Width(56), GUILayout.Height(22))) delta = TuneStep;
+            GUILayout.FlexibleSpace();
+            if (GUILayout.Button(new GUIContent("少し前から再生", "独立プレビューで音楽と一緒に" + TuneLeadIn + "秒前から確認します"), GUILayout.Width(110), GUILayout.Height(22)))
+                PlayFrom(track, songTime - TuneLeadIn);
+            EditorGUILayout.EndHorizontal();
+            EditorGUILayout.BeginHorizontal();
+            GUILayout.Space(134);
+            GUILayout.Label(Clock(songTime) + "（" + detail + "）", Ui.Note);
+            GUILayout.FlexibleSpace();
+            GUILayout.Label(shift == 0 ? "変更なし" : "変更量 " + Signed(shift) + " 秒", shift == 0 ? Ui.Note : Ui.Changed);
+            EditorGUILayout.EndHorizontal();
+            if (delta != 0f) TuneLine(track.song, tuneLine, appear ? delta : 0f, appear ? 0f : delta, false);
+        }
+
+        void DrawMotionTab(LyricSong song, LyricLine line)
+        {
+            var s = song.LineStyle(line);
+            Prop("登場の動き", Name(CharacterStyle.EntranceNames, s.entrance) + (s.assembleOnEnter ? "（粒子から集合）" : ""));
+            Prop("退場の動き", Name(CharacterStyle.ExitNames, s.exit));
+            Prop("出現時間", F(s.enter) + " 秒");
+            Prop("移動の経路", Name(LyricDirectionSchema.PathIds, s.path));
+            Prop("移動量（move）", V(s.move));
+            Prop("ゆらぎ（drift）", F(s.drift));
+            Prop("ジッター / グリッチ / ワープ", F(s.jitter) + " / " + F(s.glitch) + " / " + F(s.warp));
+            GUILayout.Space(6);
+            ReadOnlyNotice(song, "動き");
+        }
+
+        void DrawLookTab(LyricSong song, LyricLine line)
+        {
+            var s = song.LineStyle(line);
+            EditorGUILayout.BeginHorizontal();
+            GUILayout.Label("色", Ui.PropLabel, GUILayout.Width(150));
+            Rect sw = GUILayoutUtility.GetRect(40f, 16f, GUILayout.Width(40), GUILayout.Height(16));
+            if (Event.current.type == EventType.Repaint) EditorGUI.DrawRect(sw, new Color(s.color.r, s.color.g, s.color.b, 1f));
+            GUILayout.Label("RGB " + F(s.color.r) + ", " + F(s.color.g) + ", " + F(s.color.b), Ui.PropValue);
+            EditorGUILayout.EndHorizontal();
+            Prop("明るさ（brightness）", F(s.brightness));
+            Prop("文字サイズ（height）", F(s.height));
+            Prop("縦横比（proportions）", "(" + F(s.proportions.x) + ", " + F(s.proportions.y) + ")");
+            Prop("位置のずれ（offset）", V(s.offset));
+            Prop("回転（rotation）", V(s.rotation));
+            Prop("背景", s.background ? "あり" : "なし");
+            GUILayout.Space(6);
+            ReadOnlyNotice(song, "見た目");
+        }
+
+        void DrawParticleTab(LyricSong song, LyricLine line)
+        {
+            var s = song.LineStyle(line);
+            GUILayout.Label("この行の文字の粒子化（歌詞スタイル）", EditorStyles.miniBoldLabel);
+            Prop("退場時に粒子へ散る", s.scatterWithExit ? "はい" : "いいえ");
+            Prop("散る時間", F(s.scatterTime) + " 秒");
+            Prop("散る距離", F(s.scatterDistance));
+            Prop("登場時に粒子から集合", s.assembleOnEnter ? "はい" : "いいえ");
+            GUILayout.Space(6);
+            GUILayout.Label("曲全体の粒子（Particle Fusion）", EditorStyles.miniBoldLabel);
+            Prop("設定アセット", fusion ? fusion.name : "未保存（既定プリセットを使用）");
+            EditorGUILayout.HelpBox("行ごとの粒子（Particle Fusion）の編集は未実装です。この画面は粒子の設定値を変更しません。", MessageType.None);
+            ReadOnlyNotice(song, "文字の粒子化");
+        }
+
+        void DrawLineDetailTab(LyricSong song, LyricLine line)
+        {
+            Prop("行", (tuneLine + 1) + "（index " + tuneLine + "） / 全 " + song.lines.Count + " 行");
+            Prop("歌詞の開始・終了", Clock(line.start) + " – " + Clock(line.end));
+            Prop("設定の由来", line.customStyle ? "行独自の設定（AI適用または手動で固定）" : "曲の共通設定に追従");
+            int custom = line.characters == null ? 0 : line.characters.Count(c => c.custom);
+            Prop("文字ごとの設定", custom == 0 ? "なし" : custom + " 文字");
+            Prop("文字間隔（spacing）", F(line.customStyle ? line.spacing : song.spacing));
+            Prop("時間差の順序", (line.customStyle ? line.staggerOrder : song.staggerOrder) == 1 ? "後ろの文字から" : "前の文字から");
+            Prop("手動調整の記録", "登場 " + Signed(line.manualAppearShift) + " 秒 / 退場 " + Signed(line.manualExitShift) + " 秒");
+            Prop("曲アセット", song.name);
+        }
+
+        // ----- pieces shared with the detached LyricShowPreviewWindow (same session, clock and AudioPreview) -----
+        internal bool VisualPrepared { get { return visualPrepared; } }
+        internal bool VisualProposed { get { return visualProposed; } }
+        internal LyricPerformance VisualSource { get { return performance; } }
+
+        internal void DrawVisualModeButtons()
+        {
             EditorGUILayout.BeginHorizontal();
             using (new EditorGUI.DisabledScope(!performance))
                 if (GUILayout.Button("現在の演出を表示", GUILayout.Height(26))) RebuildVisual(false);
@@ -722,79 +1340,199 @@ namespace LyricParticleLive
             using (new EditorGUI.DisabledScope(!canPreviewPlan))
                 if (GUILayout.Button("AI案を仮表示（文字モーションのみ）", GUILayout.Height(26))) RebuildVisual(true);
             EditorGUILayout.EndHorizontal();
-            DrawVisualPostEffects();
+        }
+
+        // Returns false when nothing is prepared (the caller then skips transport and drawing).
+        internal bool DrawVisualStatus()
+        {
             if (!string.IsNullOrEmpty(visualError))
                 EditorGUILayout.HelpBox(visualError, MessageType.Warning);
-            // A changed JSON/mood selection invalidates the temporary AI proposal immediately.
-            if (visualPrepared && visualProposed && (stale || checkedKey != InputKey()))
-                ReleaseVisual();
+            ReleaseStaleProposal();
             if (!visualPrepared)
             {
                 EditorGUILayout.HelpBox("表示したいモードを選んでください。AI案はJSON検証後、元の歌詞を変更せず一時コピーで表示します。", MessageType.Info);
-                EditorGUILayout.EndVertical();
-                return;
+                return false;
             }
-            EditorGUILayout.LabelField(visualProposed ? "表示中: AI案の文字モーション（仮）" : "表示中: 現在の文字モーション", EditorStyles.miniBoldLabel);
+            EditorGUILayout.LabelField(visualProposed ? "表示中: AI案の文字モーション（仮・未適用）" : "表示中: 現在の文字モーション（適用済み）", EditorStyles.miniBoldLabel);
+            return true;
+        }
+
+        internal void DrawVisualTransport()
+        {
             EditorGUILayout.BeginHorizontal();
             if (GUILayout.Button(visualClock.IsPlaying ? "一時停止" : "再生", GUILayout.Width(75)))
             {
                 if (visualClock.IsPlaying) { visualClock.Pause(); StopVisualAudio(); }
                 else { visualClock.Play(EditorApplication.timeSinceStartup); StartVisualAudio(); }
+                RepaintBoth();
             }
             if (GUILayout.Button("停止", GUILayout.Width(55)))
             {
                 visualClock.Stop();
                 StopVisualAudio();
+                RepaintBoth();
             }
-            if (GUILayout.Button("更新", GUILayout.Width(55))) RebuildVisual(visualProposed);
+            if (GUILayout.Button("更新", GUILayout.Width(55)))
+            {
+                if (visualProposed) RebuildVisual(true); else RestoreCurrentVisual(visualClock.Time, visualClock.IsPlaying);
+            }
             float duration = Mathf.Max(.1f, visualClock.Duration);
             float seek = EditorGUILayout.Slider(visualClock.Time, 0f, duration);
             if (Mathf.Abs(seek - visualClock.Time) > 1e-4f)
             {
                 visualClock.Seek(seek, EditorApplication.timeSinceStartup);
                 if (visualClock.IsPlaying) StartVisualAudio();
+                RepaintBoth();
             }
             EditorGUILayout.EndHorizontal();
-            DrawVisualAudio();
-            EditorGUILayout.BeginHorizontal();
-            visualZoom = EditorGUILayout.Slider("ズーム（小さいほど拡大）", visualZoom, LyricPreviewZoom.Min, LyricPreviewZoom.Max);
-            if (GUILayout.Button(new GUIContent("全体表示", "プレビュー範囲全体が見える倍率に戻します"), GUILayout.Width(70))) { visualZoom = 1f; visualPan = Vector2.zero; }
-            if (GUILayout.Button(new GUIContent("100%", "文字が読みやすい標準の倍率に戻します"), GUILayout.Width(55))) { visualZoom = VisualDefaultZoom; visualPan = Vector2.zero; }
-            EditorGUILayout.EndHorizontal();
-            // "4 動きプレビュー" uses the rest of the window height (at least VisualMinHeight); the all-steps view keeps a fixed size.
-            float previewHeight = VisualMinHeight;
-            if (activeStep == 4)
-            {
-                if (Event.current.type == EventType.Repaint)
-                {
-                    float top = GUILayoutUtility.GetLastRect().yMax;
-                    if (Mathf.Abs(top - visualPreviewTop) > .5f) { visualPreviewTop = top; Repaint(); }
-                }
-                float reserve = 28f + (string.IsNullOrEmpty(status) ? 0f : 52f);
-                previewHeight = Mathf.Max(VisualMinHeight, position.height - visualPreviewTop - reserve);
-            }
-            Rect rect = GUILayoutUtility.GetRect(100f, VisualMinHeight, GUILayout.ExpandWidth(true), GUILayout.Height(previewHeight));
-            HandleVisualWheel(rect);
-            if (Event.current.type == EventType.Repaint) RenderVisual(rect);
-            EditorGUILayout.EndVertical();
         }
 
-        // Wheel over the preview only: up = zoom in, down = zoom out, keeping the point under the cursor fixed.
-        void HandleVisualWheel(Rect rect)
+        internal void SaveDraftFromPreview() { SaveDraft(); }
+
+        // Closing the preview window stops the sound and keeps the position; songs, directions and the draft are untouched.
+        internal void PauseVisual()
+        {
+            if (visualClock.IsPlaying) visualClock.Pause();
+            StopVisualAudio();
+            Repaint();
+        }
+
+        void RepaintBoth() { Repaint(); LyricShowPreviewWindow.RepaintOpen(); }
+
+        internal static void DrawVisualZoom(ref float zoom, ref Vector2 pan)
+        {
+            EditorGUILayout.BeginHorizontal();
+            zoom = EditorGUILayout.Slider("ズーム（小さいほど拡大）", zoom, LyricPreviewZoom.Min, LyricPreviewZoom.Max);
+            if (GUILayout.Button(new GUIContent("全体表示", "プレビュー範囲全体が見える倍率に戻します"), GUILayout.Width(70))) { zoom = 1f; pan = Vector2.zero; }
+            if (GUILayout.Button(new GUIContent("100%", "文字が読みやすい標準の倍率に戻します"), GUILayout.Width(55))) { zoom = VisualDefaultZoom; pan = Vector2.zero; }
+            EditorGUILayout.EndHorizontal();
+        }
+
+        internal const float DefaultZoom = VisualDefaultZoom;
+
+        // ---------- manual line timing (AI 90% / user 10%) ----------
+        // Track indexes shown in the preview, i.e. the ones that can be fine-tuned here.
+        List<int> TunableTracks()
+        {
+            var list = new List<int>();
+            if (!performance) return list;
+            for (int i = 0; i < performance.tracks.Count; i++)
+            {
+                var t = performance.tracks[i];
+                if (t != null && t.enabled && t.song && t.song.lines.Count > 0 && !excluded.Contains(i)) list.Add(i);
+            }
+            return list;
+        }
+
+        static string Clock(float seconds)
+        {
+            float a = Mathf.Abs(seconds);
+            int m = (int)(a / 60f);
+            return (seconds < 0 ? "-" : "") + m + ":" + (a - m * 60).ToString("00.000", System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        static string Signed(float v) { return (v >= 0 ? "+" : "−") + Mathf.Abs(v).ToString("0.000", System.Globalization.CultureInfo.InvariantCulture); }
+
+        // Selected track / line shared with the detached preview. False when nothing can be tuned.
+        bool SelectedTuneLine(out LyricTrack track, out LyricLine line)
+        {
+            track = null; line = null;
+            var tracks = TunableTracks();
+            if (tracks.Count == 0) return false;
+            if (!tracks.Contains(tuneTrack)) { tuneTrack = tracks[0]; tuneLine = 0; }
+            track = performance.tracks[tuneTrack];
+            tuneLine = Mathf.Clamp(tuneLine, 0, track.song.lines.Count - 1);
+            line = track.song.lines[tuneLine];
+            return true;
+        }
+
+        // Detached preview: shows (and can step) the line selected in AI Director and jumps there with the music. Editing stays in AI Director.
+        internal void DrawSelectedLineSummary()
+        {
+            LyricTrack track; LyricLine line;
+            if (visualProposed || !SelectedTuneLine(out track, out line)) return;
+            var song = track.song;
+            EditorGUILayout.BeginHorizontal(EditorStyles.helpBox);
+            if (GUILayout.Button("◀", GUILayout.Width(26)) && tuneLine > 0) { tuneLine--; RepaintBoth(); }
+            string text = line.text ?? "";
+            if (text.Length > 30) text = text.Substring(0, 30) + "…";
+            bool tuned = line.manualAppearShift != 0 || line.manualExitShift != 0;
+            GUILayout.Label(track.DisplayLabel + "  行" + (tuneLine + 1) + "「" + text + "」  登場 "
+                + Clock(song.LineAppearTime(line)) + " / 退場 " + Clock(song.LineExitTime(line)) + (tuned ? "  ●手動" : ""), EditorStyles.miniBoldLabel);
+            if (GUILayout.Button("▶", GUILayout.Width(26)) && tuneLine < song.lines.Count - 1) { tuneLine++; RepaintBoth(); }
+            GUILayout.FlexibleSpace();
+            if (GUILayout.Button(new GUIContent("登場前から", "登場の" + TuneLeadIn + "秒前から音楽と一緒に再生"), GUILayout.Width(80))) PlayFrom(track, song.LineAppearTime(line) - TuneLeadIn);
+            if (GUILayout.Button(new GUIContent("退場前から", "退場の" + TuneLeadIn + "秒前から音楽と一緒に再生"), GUILayout.Width(80))) PlayFrom(track, song.LineExitTime(line) - TuneLeadIn);
+            EditorGUILayout.EndHorizontal();
+        }
+
+        void TuneLine(LyricSong song, int lineIndex, float appearShift, float exitShift, bool reset)
+        {
+            GUI.FocusControl(null);
+            try
+            {
+                Undo.RecordObject(song, reset ? "Reset lyric line timing" : "Adjust lyric line timing");
+                if (reset) song.ResetLineTiming(lineIndex); else song.ShiftLineTiming(lineIndex, appearShift, exitShift);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException || ex is ArgumentOutOfRangeException)
+            {
+                Say(ex.Message, MessageType.Warning);
+                return;
+            }
+            EditorUtility.SetDirty(song);
+            AssetDatabase.SaveAssetIfDirty(song);
+            Say(reset ? "行 " + (lineIndex + 1) + " をAI適用時のタイミングへ戻しました。" : "行 " + (lineIndex + 1) + " のタイミングを調整しました（保存済み・Undo可）。", MessageType.Info);
+            CheckStale();
+            // Refresh only a picture that is already shown; editing never needs the preview to be open.
+            if (visualPrepared && !visualProposed) RestoreCurrentVisual(visualClock.Time, visualClock.IsPlaying);
+            if (visualDirty.ContainsKey(song)) visualDirty[song] = EditorUtility.GetDirtyCount(song);
+        }
+
+        // Seek in performance time (song time + the track's time offset) and play with the music.
+        void PlayFrom(LyricTrack track, float songTime)
+        {
+            if (!LyricShowPreviewWindow.IsOpen) LyricShowPreviewWindow.Open();
+            if (!visualPrepared || visualProposed) RebuildVisual(false);
+            if (!visualPrepared) return;
+            visualClock.Seek(Mathf.Max(0f, songTime + track.timeOffset), EditorApplication.timeSinceStartup);
+            visualClock.Play(EditorApplication.timeSinceStartup);
+            StartVisualAudio();
+            RepaintBoth();
+        }
+
+        float VisualBaseSize(Rect rect, out float aspect)
+        {
+            Bounds bounds;
+            if (!visualSession.TryGetBounds(out bounds)) bounds = new Bounds(Vector3.zero, new Vector3(1f, 1f, 1f));
+            aspect = Mathf.Max(.25f, rect.width / Mathf.Max(1f, rect.height));
+            return Mathf.Max(.05f, bounds.extents.magnitude / Mathf.Min(1f, aspect));
+        }
+
+        // Over the preview only. Wheel: up = zoom in, down = zoom out, keeping the point under the cursor fixed.
+        // Right / middle drag (or Alt + left drag): pan the view. Never touches track Scale / Position Offset.
+        internal void HandleVisualInput(Rect rect, ref float zoom, ref Vector2 pan)
         {
             var e = Event.current;
-            if (e.type != EventType.ScrollWheel || !rect.Contains(e.mousePosition)) return;
-            Bounds bounds;
-            if (!visualSession.TryGetBounds(out bounds)) bounds = new Bounds(Vector3.zero, Vector3.one);
-            float aspect = Mathf.Max(.25f, rect.width / Mathf.Max(1f, rect.height));
-            float baseSize = Mathf.Max(.05f, bounds.extents.magnitude / Mathf.Min(1f, aspect));
-            float oldZoom = visualZoom, newZoom = LyricPreviewZoom.Step(oldZoom, e.delta.y);
-            float ndcX = (e.mousePosition.x - rect.x) / Mathf.Max(1f, rect.width) * 2f - 1f;
-            float ndcY = 1f - (e.mousePosition.y - rect.y) / Mathf.Max(1f, rect.height) * 2f;
-            LyricPreviewZoom.PanForCursor(ndcX, ndcY, aspect, baseSize * oldZoom, baseSize * newZoom, ref visualPan.x, ref visualPan.y);
-            visualZoom = newZoom;
-            e.Use();
-            Repaint();
+            if (e.type == EventType.ScrollWheel && rect.Contains(e.mousePosition))
+            {
+                float aspect, baseSize = VisualBaseSize(rect, out aspect);
+                float oldZoom = zoom, newZoom = LyricPreviewZoom.Step(oldZoom, e.delta.y);
+                float ndcX = (e.mousePosition.x - rect.x) / Mathf.Max(1f, rect.width) * 2f - 1f;
+                float ndcY = 1f - (e.mousePosition.y - rect.y) / Mathf.Max(1f, rect.height) * 2f;
+                LyricPreviewZoom.PanForCursor(ndcX, ndcY, aspect, baseSize * oldZoom, baseSize * newZoom, ref pan.x, ref pan.y);
+                zoom = newZoom;
+                e.Use();
+                RepaintBoth();
+            }
+            else if (e.type == EventType.MouseDrag && rect.Contains(e.mousePosition) && (e.button == 1 || e.button == 2 || (e.button == 0 && e.alt)))
+            {
+                float aspect, baseSize = VisualBaseSize(rect, out aspect);
+                float worldPerPixel = 2f * baseSize * zoom / Mathf.Max(1f, rect.height);
+                pan.x -= e.delta.x * worldPerPixel;
+                pan.y += e.delta.y * worldPerPixel;
+                e.Use();
+                RepaintBoth();
+            }
         }
 
 
@@ -825,15 +1563,15 @@ namespace LyricParticleLive
             return VisualDefaultProfile(out ignored, out unused);
         }
 
-        void DrawVisualPostEffects()
+        internal int VisualPostMode { get { return visualPostMode; } }
+
+        internal void DrawVisualPostEffects()
         {
             int nextMode = EditorGUILayout.Popup("ポストプロセス", visualPostMode,
                 new[] { "なし", "簡易ブルーム", "既存プロファイル" });
             if (nextMode != visualPostMode)
             {
-                visualPostMode = nextMode;
-                visualProfilePreview.Dispose();
-                if (visualPostMode != 1) visualBloom.Dispose();
+                visualPostMode = nextMode;   // the preview window releases its own PPS helpers when it sees the change
                 visualProfileIssue = null;
                 Repaint();
             }
@@ -869,51 +1607,55 @@ namespace LyricParticleLive
             }
         }
 
-        void RenderVisual(Rect rect)
+        // Each window owns its PreviewRenderUtility / PPS helpers (different sizes); the rigs, clock and settings are shared.
+        internal void RenderVisualTo(PreviewRenderUtility renderer, LyricProfilePreview profilePreview, LyricPreviewBloom bloom, Rect rect, float zoom, Vector2 pan)
         {
             bool opened = false;
             try
             {
-                if (visualRenderer == null) visualRenderer = new PreviewRenderUtility();
-                visualRenderer.camera.allowHDR = true;
+                renderer.camera.allowHDR = true;
                 // The official Profile is applied directly to the preview Camera before rendering.
                 // Modes None and Simple Bloom actively detach any previously configured Profile.
-                visualProfilePreview.TryConfigure(visualRenderer, visualPostMode == 2 ? VisualEffectiveProfile() : null, out visualProfileIssue);
-                visualRenderer.BeginPreview(rect, EditorStyles.helpBox); opened = true;
+                profilePreview.TryConfigure(renderer, visualPostMode == 2 ? VisualEffectiveProfile() : null, out visualProfileIssue);
+                renderer.BeginPreview(rect, EditorStyles.helpBox); opened = true;
                 Bounds bounds;
                 if (!visualSession.TryGetBounds(out bounds)) bounds = new Bounds(Vector3.zero, new Vector3(1f, 1f, 1f));
                 float aspect = Mathf.Max(.25f, rect.width / Mathf.Max(1f, rect.height));
-                var cam = visualRenderer.camera;
+                var cam = renderer.camera;
                 cam.clearFlags = CameraClearFlags.SolidColor;
                 cam.backgroundColor = new Color(.025f, .035f, .06f);
                 cam.orthographic = true;
                 cam.transform.rotation = Quaternion.Euler(Vector3.zero);
-                cam.orthographicSize = Mathf.Max(.05f, bounds.extents.magnitude / Mathf.Min(1f, aspect)) * visualZoom;
-                cam.transform.position = bounds.center + new Vector3(visualPan.x, visualPan.y, -20f);
+                cam.orthographicSize = Mathf.Max(.05f, bounds.extents.magnitude / Mathf.Min(1f, aspect)) * zoom;
+                cam.transform.position = bounds.center + new Vector3(pan.x, pan.y, -20f);
                 cam.nearClipPlane = .01f;
                 cam.farClipPlane = 100f;
-                visualSession.Draw(visualRenderer, visualClock.Time);
-                visualRenderer.Render(true);
-                var frame = visualRenderer.EndPreview(); opened = false;
+                visualSession.Draw(renderer, visualClock.Time);
+                renderer.Render(true);
+                var frame = renderer.EndPreview(); opened = false;
                 // Simple Bloom is a post-pass over the rendered frame, exactly as in LyricPreviewWindow.
                 GUI.DrawTexture(rect, visualPostMode == 1
-                    ? visualBloom.Apply(frame, visualBloomStrength, visualBloomThreshold, visualBloomRadius)
+                    ? bloom.Apply(frame, visualBloomStrength, visualBloomThreshold, visualBloomRadius)
                     : frame, ScaleMode.StretchToFill, false);
             }
             catch (Exception ex) { visualError = ex.GetBaseException().Message; }
-            finally { if (opened) visualRenderer.EndPreview(); }
+            finally { if (opened) renderer.EndPreview(); }
         }
 
         // ---------- result ----------
+        // AI提案: what is needed to decide and apply. The exact diff and notes are on 詳細.
         void DrawResult()
         {
+            if (parsed == null && plan == null) return;
+            BeginCard("③ 検証結果と適用", "AI案は独立プレビューの「AI案を仮表示」で、元の歌詞を変えずに確認できます。");
             if (parsed != null && !parsed.Ok)
             {
                 GUILayout.Label("JSONの検証エラー（" + parsed.Errors.Count + "件）— 何も適用されません", EditorStyles.boldLabel);
                 foreach (string e in parsed.Errors) EditorGUILayout.HelpBox(e, MessageType.Error);
+                EndCard();
                 return;
             }
-            if (plan == null) return;
+            if (plan == null) { EndCard(); return; }
             if (stale || checkedKey != InputKey())
                 EditorGUILayout.HelpBox("検証後に入力・歌詞・トラック・設定が変わりました。「検証して差分をプレビュー」をやり直してください（適用はできません）。", MessageType.Warning);
 
@@ -921,19 +1663,67 @@ namespace LyricParticleLive
             {
                 GUILayout.Label("検証エラー（" + plan.Errors.Count + "件）— 何も適用されません", EditorStyles.boldLabel);
                 foreach (string e in plan.Errors) EditorGUILayout.HelpBox(e, MessageType.Error);
+                EndCard();
                 return;
             }
 
-            GUILayout.Label("変更 " + plan.Changes.Count + " 件（演出 " + plan.Count("direction") + " / 配置 " + plan.Count("typography") + " / 発光 " + plan.Count("visual")
-                + " / 粒子 " + plan.Count("particles") + " / 空間FX " + plan.Count("spatialFx") + "）  警告 " + plan.Warnings.Count + " 件  未反映 " + plan.Unapplied.Count + " 件", EditorStyles.boldLabel);
-            tab = GUILayout.Toolbar(tab, Tabs);
-            listScroll = EditorGUILayout.BeginScrollView(listScroll, GUILayout.MinHeight(220), GUILayout.MaxHeight(420));
-            if (tab == 0) DrawFlow(); else if (tab == 1) DrawDiff(); else DrawNotes();
+            DrawPlanCounts();
+            EditorGUILayout.BeginHorizontal();
+            GUILayout.FlexibleSpace();
+            if (GUILayout.Button("差分・警告の一覧を「詳細」で見る", GUILayout.Width(220))) { activeStep = PageDetail; tab = 1; GUI.FocusControl(null); }
+            EditorGUILayout.EndHorizontal();
+            listScroll = EditorGUILayout.BeginScrollView(listScroll, GUILayout.MinHeight(160), GUILayout.MaxHeight(320));
+            DrawFlow();
             EditorGUILayout.EndScrollView();
 
             bool fresh = !stale && checkedKey == InputKey();
             using (new EditorGUI.DisabledScope(!fresh || !plan.CanApply))
                 if (GUILayout.Button("この内容を一括適用（Undo可）", GUILayout.Height(32))) Guard(Apply);
+            EndCard();
+        }
+
+        void DrawPlanCounts()
+        {
+            GUILayout.Label("変更 " + plan.Changes.Count + " 件（演出 " + plan.Count("direction") + " / 配置 " + plan.Count("typography") + " / 発光 " + plan.Count("visual")
+                + " / 粒子 " + plan.Count("particles") + " / 空間FX " + plan.Count("spatialFx") + "）  警告 " + plan.Warnings.Count + " 件  未反映 " + plan.Unapplied.Count + " 件", EditorStyles.wordWrappedLabel);
+        }
+
+        // 詳細: the full, exact lists (same content the old step 3 showed).
+        void DrawResultDetails()
+        {
+            BeginCard("差分・警告（AI回答の検証結果）");
+            if (plan == null || plan.Errors.Count > 0 || (parsed != null && !parsed.Ok))
+            {
+                GUILayout.Label("検証済みのAI回答がありません。「AI提案」タブで検証してください。", Ui.Note);
+                EndCard();
+                return;
+            }
+            if (stale || checkedKey != InputKey())
+                EditorGUILayout.HelpBox("検証後に入力・歌詞・トラック・設定が変わりました。再検証が必要です。", MessageType.Warning);
+            DrawPlanCounts();
+            tab = GUILayout.Toolbar(tab, Tabs);
+            listScroll = EditorGUILayout.BeginScrollView(listScroll, GUILayout.MinHeight(220), GUILayout.MaxHeight(480));
+            if (tab == 0) DrawFlow(); else if (tab == 1) DrawDiff(); else DrawNotes();
+            EditorGUILayout.EndScrollView();
+            EndCard();
+        }
+
+        void DrawDetailPage()
+        {
+            DrawResultDetails();
+            BeginCard("AI回答 JSON 全文（読み取り専用）", "編集は「AI提案」タブの入力欄で行います。");
+            if (string.IsNullOrEmpty(json)) GUILayout.Label("まだ回答がありません。", Ui.Note);
+            else
+            {
+                detailJsonScroll = EditorGUILayout.BeginScrollView(detailJsonScroll, GUILayout.Height(220));
+                EditorGUILayout.SelectableLabel(json, EditorStyles.textArea, GUILayout.Height(Mathf.Min(16000, 15 * (json.Split('\n').Length + 1))));
+                EditorGUILayout.EndScrollView();
+            }
+            EndCard();
+            DrawAdvancedTargets();
+            BeginCard("下書き");
+            GUILayout.Label("入力・AI回答・設定の参照は、このPC・このUnityプロジェクトにLyricPerformanceごとに自動保存されます。検証結果は保存されないため、開き直したら再検証してください。", Ui.Note);
+            EndCard();
         }
 
         static string SourceTag(string source) { return source == "mood" ? "[mood方針] " : source == "override" ? "[明示で上書き] " : ""; }
@@ -1027,11 +1817,15 @@ namespace LyricParticleLive
             return check;
         }
 
+        void DrawOutputPage()
+        {
+            BeginCard("統合Prefabを出力", "GPU歌詞・粒子・空間FXを、共通AnimationClipの統合Prefabへ出力します。既存の出力は上書きしません。");
+            DrawOutput();
+            EndCard();
+        }
+
         void DrawOutput()
         {
-            foldOutput = EditorGUILayout.Foldout(foldOutput, "4. 統合Prefabを出力", true);
-            if (!foldOutput) return;
-            EditorGUILayout.LabelField("GPU歌詞・粒子・空間FXを、共通AnimationClipの統合Prefabへ出力します。既存の出力は上書きしません。", EditorStyles.wordWrappedMiniLabel);
             EditorGUILayout.BeginHorizontal();
             outputFolder = EditorGUILayout.TextField("出力先フォルダー（Assets内）", outputFolder);
             if (GUILayout.Button("選択…", GUILayout.Width(70)))

@@ -243,25 +243,49 @@ namespace LyricParticleLive
             foreach (var dl in doc.Lines.OrderBy(l => l.Index))
             {
                 var line = song.lines[dl.Index];
-                if (dl.Ops.Any(op => Differs(LineValue(song, line, op.Field), op)))
+                List<float> delaysBefore, endsBefore;
+                ResolvedTiming(song, line, out delaysBefore, out endsBefore);
+                ApplyLine(song, line, dl);
+                // A new AI timing becomes the new baseline: forget the manual nudge only for the side the AI actually changed.
+                List<float> delaysAfter, endsAfter;
+                ResolvedTiming(song, line, out delaysAfter, out endsAfter);
+                if (!delaysBefore.SequenceEqual(delaysAfter)) line.manualAppearShift = 0;
+                if (!endsBefore.SequenceEqual(endsAfter)) line.manualExitShift = 0;
+            }
+        }
+
+        static void ResolvedTiming(LyricSong song, LyricLine line, out List<float> delays, out List<float> ends)
+        {
+            var lineStyle = song.LineStyle(line);
+            delays = new List<float> { lineStyle.delay }; ends = new List<float> { lineStyle.endOffset };
+            if (line.characters == null) return;
+            foreach (var c in line.characters)
+            {
+                var s = c.custom ? c.style : lineStyle;
+                delays.Add(s.delay); ends.Add(s.endOffset);
+            }
+        }
+
+        static void ApplyLine(LyricSong song, LyricLine line, DirectionLine dl)
+        {
+            if (dl.Ops.Any(op => Differs(LineValue(song, line, op.Field), op)))
+            {
+                if (!line.customStyle)
                 {
-                    if (!line.customStyle)
-                    {
-                        // Same sequence as LyricLiveWindow.SaveLineStyle: freeze the current resolved values.
-                        line.spacing = song.spacing; line.stagger = song.stagger; line.staggerOrder = song.staggerOrder;
-                        line.style = song.LineStyle(line);
-                        line.customStyle = true;
-                    }
-                    foreach (var op in dl.Ops) Set(op.Field.Layout ? (object)line : line.style, op.Field, op);
+                    // Same sequence as LyricLiveWindow.SaveLineStyle: freeze the current resolved values.
+                    line.spacing = song.spacing; line.stagger = song.stagger; line.staggerOrder = song.staggerOrder;
+                    line.style = song.LineStyle(line);
+                    line.customStyle = true;
                 }
-                foreach (var dc in dl.Chars.OrderBy(c => c.Index))
-                {
-                    var character = line.characters[dc.Index];
-                    var current = CharStyle(song, line, dc.Index);
-                    if (!dc.Ops.Any(op => Differs(Get(current, op.Field), op))) continue;
-                    if (!character.custom) { character.style = song.LineStyle(line); character.custom = true; }
-                    foreach (var op in dc.Ops) Set(character.style, op.Field, op);
-                }
+                foreach (var op in dl.Ops) Set(op.Field.Layout ? (object)line : line.style, op.Field, op);
+            }
+            foreach (var dc in dl.Chars.OrderBy(c => c.Index))
+            {
+                var character = line.characters[dc.Index];
+                var current = CharStyle(song, line, dc.Index);
+                if (!dc.Ops.Any(op => Differs(Get(current, op.Field), op))) continue;
+                if (!character.custom) { character.style = song.LineStyle(line); character.custom = true; }
+                foreach (var op in dc.Ops) Set(character.style, op.Field, op);
             }
         }
 

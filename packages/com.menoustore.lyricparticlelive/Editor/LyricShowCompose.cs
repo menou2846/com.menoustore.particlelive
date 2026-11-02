@@ -83,7 +83,12 @@ namespace LyricParticleLive
             var list = v as IList;
             if (list != null) { sb.Append('['); foreach (var e in list) Dump(sb, e, depth + 1); sb.Append(']'); return; }
             sb.Append('{');
-            foreach (var f in t.GetFields(BindingFlags.Public | BindingFlags.Instance)) { sb.Append(f.Name).Append('='); Dump(sb, f.GetValue(v), depth + 1); }
+            foreach (var f in t.GetFields(BindingFlags.Public | BindingFlags.Instance))
+            {
+                // Display-only list settings (track label / singer / colour) do not change any plan: renaming must not force revalidation.
+                if (f.IsDefined(typeof(LyricDisplayOnlyAttribute), false)) continue;
+                sb.Append(f.Name).Append('='); Dump(sb, f.GetValue(v), depth + 1);
+            }
             sb.Append('}');
         }
     }
