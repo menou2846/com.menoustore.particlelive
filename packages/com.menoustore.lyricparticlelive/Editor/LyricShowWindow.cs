@@ -131,6 +131,10 @@ namespace LyricParticleLive
         [SerializeField] bool visualCustomProfileEnabled;
         [SerializeField] UnityEngine.Object visualCustomProfile;
         string visualProfileIssue;
+        // Manual finishing of one lyric line's appearance / exit timing (step 4). Edits the real LyricSong (Undo), never line.start / line.end.
+        const float TuneStep = .05f, TuneLeadIn = 1f;
+        [SerializeField] bool foldTune = true;
+        [SerializeField] int tuneTrack = -1, tuneLine;
 
         // Motion Knowledge Library gives natural-language suggestions, NOT arbitrary show/1 fields.
         // Never overwrite the user's wishes or auto-apply JSON. Keep existing draft per Performance.
@@ -191,8 +195,27 @@ namespace LyricParticleLive
         }
         void OnLostFocus() { SaveDraft(); }
         void OnFocus() { CheckStale(); }
-        void OnProjectChange() { Invalidate(); Repaint(); }
-        void OnChanged() { Invalidate(); Repaint(); }
+        void OnProjectChange() { InvalidateKeepingCurrentPreview(); Repaint(); }
+        void OnChanged() { InvalidateKeepingCurrentPreview(); Repaint(); }
+
+        // Undo / saved assets must not close the "現在の演出" preview while the user is fine-tuning: rebuild it from the real songs instead.
+        // An AI proposal preview is still released, because its validation is no longer valid.
+        void InvalidateKeepingCurrentPreview()
+        {
+            bool keep = visualPrepared && !visualProposed;
+            float time = visualClock.Time;
+            bool playing = visualClock.IsPlaying;
+            Invalidate();
+            if (keep) RestoreCurrentVisual(time, playing);
+        }
+
+        void RestoreCurrentVisual(float time, bool playing)
+        {
+            RebuildVisual(false);
+            if (!visualPrepared) return;
+            visualClock.Seek(time, EditorApplication.timeSinceStartup);
+            if (playing) { visualClock.Play(EditorApplication.timeSinceStartup); StartVisualAudio(); }
+        }
 
         void SaveDraft()
         {
@@ -756,6 +779,7 @@ namespace LyricParticleLive
             }
             EditorGUILayout.EndHorizontal();
             DrawVisualAudio();
+            DrawLineTiming();
             EditorGUILayout.BeginHorizontal();
             visualZoom = EditorGUILayout.Slider("ズーム（小さいほど拡大）", visualZoom, LyricPreviewZoom.Min, LyricPreviewZoom.Max);
             if (GUILayout.Button(new GUIContent("全体表示", "プレビュー範囲全体が見える倍率に戻します"), GUILayout.Width(70))) { visualZoom = 1f; visualPan = Vector2.zero; }
@@ -777,6 +801,144 @@ namespace LyricParticleLive
             HandleVisualWheel(rect);
             if (Event.current.type == EventType.Repaint) RenderVisual(rect);
             EditorGUILayout.EndVertical();
+        }
+
+        // ---------- manual line timing (AI 90% / user 10%) ----------
+        // Track indexes shown in the preview, i.e. the ones that can be fine-tuned here.
+        List<int> TunableTracks()
+        {
+            var list = new List<int>();
+            if (!performance) return list;
+            for (int i = 0; i < performance.tracks.Count; i++)
+            {
+                var t = performance.tracks[i];
+                if (t != null && t.enabled && t.song && t.song.lines.Count > 0 && !excluded.Contains(i)) list.Add(i);
+            }
+            return list;
+        }
+
+        static string Clock(float seconds)
+        {
+            float a = Mathf.Abs(seconds);
+            int m = (int)(a / 60f);
+            return (seconds < 0 ? "-" : "") + m + ":" + (a - m * 60).ToString("00.000", System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        static string Signed(float v) { return (v >= 0 ? "+" : "−") + Mathf.Abs(v).ToString("0.000", System.Globalization.CultureInfo.InvariantCulture); }
+
+        void DrawLineTiming()
+        {
+            foldTune = EditorGUILayout.Foldout(foldTune, "行の手動仕上げ（登場・退場タイミング）", true);
+            if (!foldTune) return;
+            EditorGUILayout.BeginVertical(EditorStyles.helpBox);
+            if (visualProposed)
+            {
+                EditorGUILayout.HelpBox("AI案の仮表示中は調整できません。AI案を適用してから「現在の演出を表示」で調整してください。", MessageType.Info);
+                EditorGUILayout.EndVertical();
+                return;
+            }
+            var tracks = TunableTracks();
+            if (tracks.Count == 0)
+            {
+                EditorGUILayout.LabelField("調整できる歌詞トラックがありません。", EditorStyles.miniLabel);
+                EditorGUILayout.EndVertical();
+                return;
+            }
+            int ti = Mathf.Max(0, tracks.IndexOf(tuneTrack));
+            var trackLabels = tracks.Select(i =>
+            {
+                var t = performance.tracks[i];
+                return ("トラック" + i + " " + (string.IsNullOrEmpty(t.name) ? t.song.name : t.name)
+                    + (string.IsNullOrEmpty(t.language) ? "" : "（" + t.language + "）")).Replace('/', '∕');
+            }).ToArray();
+            EditorGUILayout.BeginHorizontal();
+            int nextTrack = EditorGUILayout.Popup(ti, trackLabels, GUILayout.MaxWidth(220));
+            if (nextTrack != ti || tuneTrack != tracks[nextTrack]) { tuneTrack = tracks[nextTrack]; tuneLine = 0; GUI.FocusControl(null); }
+            var track = performance.tracks[tuneTrack];
+            var song = track.song;
+            tuneLine = Mathf.Clamp(tuneLine, 0, song.lines.Count - 1);
+            var lineLabels = new string[song.lines.Count];
+            for (int i = 0; i < song.lines.Count; i++)
+            {
+                var l = song.lines[i];
+                string text = l.text ?? "";
+                if (text.Length > 24) text = text.Substring(0, 24) + "…";
+                bool tuned = l.manualAppearShift != 0 || l.manualExitShift != 0;
+                lineLabels[i] = ((i + 1) + ". " + Clock(l.start) + "  " + text + (tuned ? "  ●手動" : "")).Replace('/', '∕');
+            }
+            if (GUILayout.Button("◀", GUILayout.Width(26)) && tuneLine > 0) { tuneLine--; GUI.FocusControl(null); }
+            int nextLine = EditorGUILayout.Popup(tuneLine, lineLabels);
+            if (nextLine != tuneLine) { tuneLine = nextLine; GUI.FocusControl(null); }
+            if (GUILayout.Button("▶", GUILayout.Width(26)) && tuneLine < song.lines.Count - 1) { tuneLine++; GUI.FocusControl(null); }
+            EditorGUILayout.EndHorizontal();
+
+            var line = song.lines[tuneLine];
+            var style = song.LineStyle(line);
+            EditorGUILayout.LabelField("歌詞の時刻（変更しません）: 開始 " + Clock(line.start) + " / 終了 " + Clock(line.end), EditorStyles.miniLabel);
+            DrawTimingRow("登場", song.LineAppearTime(line), "歌詞開始 " + Signed(style.delay) + "秒", track, true);
+            DrawTimingRow("退場", song.LineExitTime(line), "歌詞終了 " + Signed(style.endOffset) + "秒", track, false);
+
+            bool tunedLine = line.manualAppearShift != 0 || line.manualExitShift != 0;
+            EditorGUILayout.LabelField(tunedLine
+                ? "手動調整: 登場 " + Signed(line.manualAppearShift) + "秒 / 退場 " + Signed(line.manualExitShift) + "秒　（AI適用時: 登場 "
+                    + Clock(song.LineAppearTime(line) - line.manualAppearShift) + " / 退場 " + Clock(song.LineExitTime(line) - line.manualExitShift) + "）"
+                : "手動調整なし（AI適用時の値のまま）", EditorStyles.miniBoldLabel);
+            EditorGUILayout.BeginHorizontal();
+            using (new EditorGUI.DisabledScope(!tunedLine))
+                if (GUILayout.Button(new GUIContent("AI適用時の値へ戻す", "この行の手動調整分だけを取り消します（Undo可）"), GUILayout.Width(150)))
+                    TuneLine(song, tuneLine, 0f, 0f, true);
+            GUILayout.FlexibleSpace();
+            GUILayout.Label("文字ごとの時差・演出の種類・色・動き・配置は変わりません。Ctrl+Zで元に戻せます。", EditorStyles.miniLabel);
+            EditorGUILayout.EndHorizontal();
+            EditorGUILayout.EndVertical();
+        }
+
+        void DrawTimingRow(string label, float songTime, string detail, LyricTrack track, bool appear)
+        {
+            EditorGUILayout.BeginHorizontal();
+            GUILayout.Label(label, EditorStyles.boldLabel, GUILayout.Width(32));
+            float delta = 0f;
+            if (GUILayout.Button("−0.05", GUILayout.Width(50))) delta = -TuneStep;
+            if (GUILayout.Button("+0.05", GUILayout.Width(50))) delta = TuneStep;
+            // Delayed: the preview is rebuilt once when Enter is pressed / focus leaves, not on every keystroke.
+            float typed = EditorGUILayout.DelayedFloatField(songTime, GUILayout.Width(80));
+            if (Mathf.Abs(typed - songTime) > 1e-5f) delta = typed - songTime;
+            GUILayout.Label("秒  " + Clock(songTime) + "（" + detail + "）", EditorStyles.miniLabel);
+            GUILayout.FlexibleSpace();
+            if (GUILayout.Button(new GUIContent(label + "の少し前から再生", "音楽と一緒に" + TuneLeadIn + "秒前から確認します"), GUILayout.Width(130)))
+                PlayFrom(track, songTime - TuneLeadIn);
+            EditorGUILayout.EndHorizontal();
+            if (delta != 0f) TuneLine(track.song, tuneLine, appear ? delta : 0f, appear ? 0f : delta, false);
+        }
+
+        void TuneLine(LyricSong song, int lineIndex, float appearShift, float exitShift, bool reset)
+        {
+            GUI.FocusControl(null);
+            try
+            {
+                Undo.RecordObject(song, reset ? "Reset lyric line timing" : "Adjust lyric line timing");
+                if (reset) song.ResetLineTiming(lineIndex); else song.ShiftLineTiming(lineIndex, appearShift, exitShift);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException || ex is ArgumentOutOfRangeException)
+            {
+                Say(ex.Message, MessageType.Warning);
+                return;
+            }
+            EditorUtility.SetDirty(song);
+            AssetDatabase.SaveAssetIfDirty(song);
+            Say(reset ? "行 " + (lineIndex + 1) + " をAI適用時のタイミングへ戻しました。" : "行 " + (lineIndex + 1) + " のタイミングを調整しました（保存済み・Undo可）。", MessageType.Info);
+            CheckStale();
+            RestoreCurrentVisual(visualClock.Time, visualClock.IsPlaying);
+        }
+
+        // Seek in performance time (song time + the track's time offset) and play with the music.
+        void PlayFrom(LyricTrack track, float songTime)
+        {
+            if (!visualPrepared || visualProposed) RebuildVisual(false);
+            if (!visualPrepared) return;
+            visualClock.Seek(Mathf.Max(0f, songTime + track.timeOffset), EditorApplication.timeSinceStartup);
+            visualClock.Play(EditorApplication.timeSinceStartup);
+            StartVisualAudio();
         }
 
         // Wheel over the preview only: up = zoom in, down = zoom out, keeping the point under the cursor fixed.
