@@ -147,6 +147,59 @@ namespace LyricParticleLive
             line.manualFrozeStyle = false;
         }
 
+        // ---------- per-character overrides (LyricCharacter.custom) ----------
+        // A custom character uses its own CharacterStyle instead of the line's (builder, GPU layout and planner all agree),
+        // so an old per-character style keeps winning after the line's direction changes.
+
+        public sealed class CharacterOverride { public int Index; public string Char; public List<string> Fields = new List<string>(); }
+
+        // Every custom character of the line and the style fields where it differs from the line (empty = same as the line).
+        public static List<CharacterOverride> CharacterOverrides(LyricSong song, LyricLine line)
+        {
+            var list = new List<CharacterOverride>();
+            if (line.characters == null) return list;
+            var lineStyle = song.LineStyle(line);
+            var fields = typeof(CharacterStyle).GetFields(BindingFlags.Public | BindingFlags.Instance);
+            for (int i = 0; i < line.characters.Count; i++)
+            {
+                var c = line.characters[i];
+                if (c == null || !c.custom) continue;
+                var o = new CharacterOverride { Index = i, Char = c.character ?? "" };
+                if (c.style == null) o.Fields.Add("(style なし)");
+                else foreach (var f in fields) if (!Same(f.GetValue(c.style), f.GetValue(lineStyle))) o.Fields.Add(f.Name);
+                list.Add(o);
+            }
+            return list;
+        }
+
+        public static int CharacterOverrideCount(LyricLine line) { return line.characters == null ? 0 : line.characters.Count(c => c != null && c.custom); }
+
+        // Removes the line's per-character styles so every character uses the line's style again. The line itself
+        // (style, spacing, stagger, delay / endOffset, the manual timing nudge and manual edits, text, start / end) is untouched.
+        // Characters are kept (only their override is dropped) so the text / character list stays in sync.
+        public static int ClearCharacterStyles(LyricSong song, int index)
+        {
+            if (index < 0 || index >= song.lines.Count) throw new ArgumentOutOfRangeException(nameof(index));
+            var line = song.lines[index];
+            if (line.characters == null) return 0;
+            var before = line.characters.Select(c => c == null ? null : new LyricCharacter { character = c.character, custom = c.custom, style = c.style }).ToList();
+            bool timingWasValid = song.LineTimingValid(line, 0f, 0f);
+            int cleared = 0;
+            foreach (var c in line.characters)
+            {
+                if (c == null || !c.custom) continue;
+                c.custom = false;
+                c.style = new CharacterStyle();
+                cleared++;
+            }
+            if (cleared > 0 && timingWasValid && !song.LineTimingValid(line, 0f, 0f))
+            {
+                for (int i = 0; i < before.Count; i++) if (before[i] != null) { line.characters[i].custom = before[i].custom; line.characters[i].style = before[i].style; }
+                throw new InvalidOperationException("文字別設定をクリアすると、行の設定では文字の登場が0秒未満、または退場が登場以前になります。先に行のタイミングを確認してください。");
+            }
+            return cleared;
+        }
+
         // ---------- values ----------
 
         static bool Same(object a, object b) { return Equals(a, b); }

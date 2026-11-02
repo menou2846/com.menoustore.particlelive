@@ -144,6 +144,52 @@ namespace LyricParticleLive
             EditorGUILayout.EndVertical();
         }
 
+        // ---------- per-character overrides ----------
+
+        static string OverrideText(LyricManualStyle.CharacterOverride o)
+        {
+            string fields = o.Fields.Count == 0 ? "行と同じ値" : string.Join(", ", o.Fields.Take(6).ToArray()) + (o.Fields.Count > 6 ? " ほか" + (o.Fields.Count - 6) : "");
+            return "「" + o.Char + "」(" + (o.Index + 1) + "文字目): " + fields;
+        }
+
+        // Shown under the line text when old per-character styles override the line's direction.
+        void DrawCharacterOverrideNotice(LyricSong song, LyricLine line)
+        {
+            var overrides = LyricManualStyle.CharacterOverrides(song, line);
+            if (overrides.Count == 0) return;
+            EditorGUILayout.BeginVertical(Ui.Inset);
+            EditorGUILayout.BeginHorizontal();
+            GUILayout.Label(new GUIContent("◆ 文字別設定が " + overrides.Count + " 文字にあります（行の演出より優先されます）", string.Join("\n", overrides.Select(OverrideText).ToArray())), Ui.Changed);
+            GUILayout.FlexibleSpace();
+            using (new EditorGUI.DisabledScope(visualProposed))
+                if (GUILayout.Button(new GUIContent("この行の文字別設定をクリア", "行の演出・タイミングは残し、文字ごとの上書きだけを外します（Undo可）"), GUILayout.Height(20)))
+                    ClearCharacterOverrides(song, tuneLine, overrides);
+            EditorGUILayout.EndHorizontal();
+            foreach (var o in overrides.Take(4)) GUILayout.Label(OverrideText(o), Ui.Note);
+            if (overrides.Count > 4) GUILayout.Label("ほか " + (overrides.Count - 4) + " 文字（詳細タブに一覧）", Ui.Note);
+            EditorGUILayout.EndVertical();
+        }
+
+        void ClearCharacterOverrides(LyricSong song, int index, List<LyricManualStyle.CharacterOverride> overrides)
+        {
+            GUI.FocusControl(null);
+            string chars = string.Join("", overrides.Select(o => o.Char).ToArray());
+            if (!EditorUtility.DisplayDialog("文字別設定をクリア", "行 " + (index + 1) + " の文字別設定（" + overrides.Count + " 文字: " + chars + "）を外し、行の演出にそろえます。\n行の演出・タイミング・歌詞は変わりません。Undoで戻せます。", "クリア", "キャンセル")) return;
+            Undo.IncrementCurrentGroup();
+            Undo.RecordObject(song, "Clear per-character styles");
+            int cleared;
+            try { cleared = LyricManualStyle.ClearCharacterStyles(song, index); }
+            catch (InvalidOperationException ex) { Say(ex.Message, MessageType.Warning); return; }
+            EditorUtility.SetDirty(song);
+            AssetDatabase.SaveAssetIfDirty(song);
+            CheckStale();
+            // Refresh the current-direction preview in place (same as the timing tab).
+            if (visualPrepared && !visualProposed) RestoreCurrentVisual(visualClock.Time, visualClock.IsPlaying);
+            if (visualDirty.ContainsKey(song)) visualDirty[song] = EditorUtility.GetDirtyCount(song);
+            Say("行 " + (index + 1) + " の文字別設定を " + cleared + " 文字クリアしました（Undo可）。", MessageType.Info);
+            RepaintBoth();
+        }
+
         // ---------- layout pieces ----------
 
         // Tab header: the edit lock while an AI proposal is previewed, the count of hand-edited fields, and "reset this tab".
@@ -162,8 +208,8 @@ namespace LyricParticleLive
                 if (GUILayout.Button(new GUIContent("「" + tabName + "」をAI適用時の値へ戻す", "このタブで手動変更した項目だけを戻します（Undo可）"), GUILayout.Height(20)))
                     ResetStyles(song, fields);
             EditorGUILayout.EndHorizontal();
-            int custom = line.characters == null ? 0 : line.characters.Count(c => c.custom);
-            if (custom > 0) GUILayout.Label("この行には文字ごとの設定を持つ文字が " + custom + " 文字あります。それらの文字には、ここでの変更は反映されません。", Ui.Note);
+            int custom = LyricManualStyle.CharacterOverrideCount(line);
+            if (custom > 0) GUILayout.Label("文字別設定のある " + custom + " 文字には、ここでの変更は反映されません（上の「文字別設定をクリア」で行の設定にそろえられます）。", Ui.Note);
             GUILayout.Space(2);
             return true;
         }
