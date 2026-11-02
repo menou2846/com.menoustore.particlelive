@@ -11,6 +11,10 @@ namespace LyricParticleLive
         public string Title = "", Artist = "", GenreHint = "", Impression = "", Wishes = "", Avoid = "";
         public float UserBpm;                 // 0 = unknown; a hand-typed value, passed on as "user input, unverified"
         public bool AudioWillBeAttached;      // the user will also give the audio to the AI (changes what the AI may claim)
+        // AI Director show prompt only (ignored by the mood prompt):
+        public string Flow = "";              // 曲の展開・メリハリ (free text)
+        public List<string> Recipes = new List<string>();   // selected Motion Knowledge recipes as natural-language guidance
+        public string MusicSummary = "";      // LyricMusicAnalysis.PromptSummary (empty = no analysis / turned off)
     }
 
     // Builds the copy-and-paste prompt for the mood / lyric analysis. It only reads the project; nothing is sent anywhere, and the audio is never read.

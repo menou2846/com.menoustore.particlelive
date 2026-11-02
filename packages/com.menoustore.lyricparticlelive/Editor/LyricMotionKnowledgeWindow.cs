@@ -12,7 +12,7 @@ namespace LyricParticleLive
     // Workspaces live in Assets, never inside Packages or any LyricSong/Prefab/Scene.
     public sealed class LyricMotionKnowledgeWindow : EditorWindow
     {
-        const string RelativePath = "Assets/LyricLiveMotionLibrary/MotionKnowledge.json";
+        internal const string RelativePath = "Assets/LyricLiveMotionLibrary/MotionKnowledge.json";
         static readonly string[] Tabs = { "参考作品", "観察記録", "演出レシピ", "実装対応", "Unity検証" };
         static readonly string[] StatusLabels = { "候補（未確認）", "外部AI解析（未検証）", "映像を自分で確認" };
         static readonly string[] CapabilityLabels = { "既存機能で対応", "既存機能で一部近似", "将来の拡張が必要" };
@@ -33,7 +33,7 @@ namespace LyricParticleLive
             w.Show();
         }
 
-        static string AbsolutePath()
+        internal static string AbsolutePath()
         {
             return Path.Combine(Path.GetDirectoryName(Application.dataPath), RelativePath.Replace('/', Path.DirectorySeparatorChar));
         }

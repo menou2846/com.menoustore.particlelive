@@ -101,6 +101,9 @@ namespace UnityEngine
 
 namespace UnityEditor
 {
+    public class AssetImporter : UnityEngine.Object { public static AssetImporter GetAtPath(string path) { return null; } }
+    public struct AudioImporterSampleSettings { public UnityEngine.AudioClipLoadType loadType; }
+    public class AudioImporter : AssetImporter { public AudioImporterSampleSettings defaultSampleSettings; }
     public enum MessageType { None, Info, Warning, Error }
     [AttributeUsage(AttributeTargets.Method)] public sealed class MenuItem : Attribute { public MenuItem(string path, bool validate, int priority) { } }
     public static class EditorApplication
@@ -127,7 +130,7 @@ namespace UnityEditor
     }
     public static class EditorStyles
     {
-        public static GUIStyle label, boldLabel, miniBoldLabel, miniLabel, helpBox, textArea, wordWrappedLabel, wordWrappedMiniLabel;
+        public static GUIStyle miniButton, label, boldLabel, miniBoldLabel, miniLabel, helpBox, textArea, wordWrappedLabel, wordWrappedMiniLabel;
     }
     public static class EditorGUILayout
     {
@@ -136,7 +139,7 @@ namespace UnityEditor
         public static void HelpBox(string message, MessageType type) { }
         public static bool Foldout(bool foldout, string content, bool toggleOnLabelClick) { return foldout; }
         public static UnityEngine.Object ObjectField(string label, UnityEngine.Object obj, Type objType, bool allowScene) { return obj; }
-        public static bool ToggleLeft(string label, bool value) { return value; }
+        public static bool ToggleLeft(string label, bool value, params GUILayoutOption[] o) { return value; }
         public static string TextField(string label, string text) { return text; }
         public static string TextArea(string text, params GUILayoutOption[] o) { return text; }
         public static float FloatField(string label, float v) { return v; }
@@ -307,6 +310,7 @@ namespace LyricParticleLive
     public sealed class LyricWaveform
     {
         public readonly float[] peaks = new float[2048];
+        public readonly string source = "stub";
         public static LyricWaveform For(UnityEngine.AudioClip clip) { return new LyricWaveform(); }
         public float NormalGain() { return 1; }
     }
