@@ -1149,7 +1149,7 @@ namespace LyricParticleLive
                 GUI.Label(new Rect(r.x + 8, r.y, 30, r.height), playing ? "♪" : (row.Line + 1).ToString(), playing ? Ui.RowPlaying : Ui.RowIndex);
                 float tagWidth = multi ? 52f : 0f;
                 if (multi) { Ui.RowTag.normal.textColor = tc; GUI.Label(new Rect(r.x + 36, r.y, tagWidth - 4, r.height), t.DisplayLabel, Ui.RowTag); }
-                GUI.Label(new Rect(r.x + 36 + tagWidth, r.y, Mathf.Max(10f, r.width - 36 - tagWidth - 64), r.height), (tuned ? "● " : "") + (l.text ?? ""), selected ? Ui.RowTextSelected : Ui.RowText);
+                GUI.Label(new Rect(r.x + 36 + tagWidth, r.y, Mathf.Max(10f, r.width - 36 - tagWidth - 64), r.height), (LyricManualStyle.CharacterOverrideCount(l) > 0 ? "◆ " : "") + (tuned ? "● " : "") + (l.text ?? ""), selected ? Ui.RowTextSelected : Ui.RowText);
                 GUI.Label(new Rect(r.xMax - 62, r.y, 58, r.height), ShortClock(row.Start), Ui.RowTime);
                 if (e.type == EventType.MouseDown && r.Contains(e.mousePosition)) { SelectLine(row.Track, row.Line, false); listTouchedAt = EditorApplication.timeSinceStartup; e.Use(); }
             }
@@ -1168,7 +1168,7 @@ namespace LyricParticleLive
             using (new EditorGUI.DisabledScope(tuneLine >= song.lines.Count - 1))
                 if (GUILayout.Button("次の行 ▶", GUILayout.Height(22))) SelectLine(tuneTrack, tuneLine + 1, true);
             EditorGUILayout.EndHorizontal();
-            GUILayout.Label("枠 = 編集中の行　色付き・♪ = 再生中の行　● = 手動調整あり　前後の移動は編集中のトラック内", Ui.Note);
+            GUILayout.Label("枠 = 編集中の行　色付き・♪ = 再生中の行　● = 手動調整あり　◆ = 文字別設定あり　前後の移動は編集中のトラック内", Ui.Note);
         }
 
         // Follows the preview clock: when the playing (or most recent) row leaves the visible part, aim the scroll so it sits
@@ -1226,6 +1226,7 @@ namespace LyricParticleLive
             GUILayout.Label("● " + PreviewSummary(), live ? Ui.StatusOk : Ui.StatusIdle);
             EditorGUILayout.EndVertical();
             EditorGUILayout.EndHorizontal();
+            DrawCharacterOverrideNotice(song, line);
             GUILayout.Space(6);
             lineTab = GUILayout.Toolbar(Mathf.Clamp(lineTab, 0, LineTabs.Length - 1), LineTabs, GUILayout.Height(26));
             GUILayout.Space(6);
@@ -1317,8 +1318,8 @@ namespace LyricParticleLive
             Prop("行", (tuneLine + 1) + "（index " + tuneLine + "） / 全 " + song.lines.Count + " 行");
             Prop("歌詞の開始・終了", Clock(line.start) + " – " + Clock(line.end));
             Prop("設定の由来", line.customStyle ? "行独自の設定（AI適用または手動で固定）" : "曲の共通設定に追従");
-            int custom = line.characters == null ? 0 : line.characters.Count(c => c.custom);
-            Prop("文字ごとの設定", custom == 0 ? "なし" : custom + " 文字");
+            var overrides = LyricManualStyle.CharacterOverrides(song, line);
+            Prop("文字ごとの設定", overrides.Count == 0 ? "なし" : string.Join(" / ", overrides.Select(OverrideText).ToArray()));
             Prop("文字間隔（spacing）", F(line.customStyle ? line.spacing : song.spacing));
             Prop("時間差の順序", (line.customStyle ? line.staggerOrder : song.staggerOrder) == 1 ? "後ろの文字から" : "前の文字から");
             Prop("手動調整の記録", "登場 " + Signed(line.manualAppearShift) + " 秒 / 退場 " + Signed(line.manualExitShift) + " 秒");

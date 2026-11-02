@@ -91,5 +91,32 @@ static class ManualStyleTests
         var glyph = new LyricGlyph { style = s5.LineStyle(s5.lines[0]), restPosition = Vector3.zero, start = 0, end = 4 };
         var pose = LegacyTimeline.Evaluate(glyph, 2f);
         T.Ok(Mathf.Abs(pose.scale.y - .5f) < 1e-4f, "manual style: Evaluate (preview / export) uses the edited size");
+
+        CharacterOverrides();
+    }
+
+    // Old per-character styles (LyricCharacter.custom) win over a newly applied line direction; clearing them keeps the line.
+    static void CharacterOverrides()
+    {
+        var s = Program.MakeSong();
+        var l = s.lines[0];   // "光の向こうへ": give the first character an old "assemble from particles" override, like H / A
+        l.characters[0].custom = true; l.characters[0].style = s.LineStyle(l); l.characters[0].style.entrance = 8; l.characters[0].style.assembleOnEnter = true; l.characters[0].style.scatterDistance = 3f;
+        var r = LyricDirectionSchema.Parse("{\"schema\":\"lyricparticlelive.direction/1\",\"lines\":[{\"index\":0,\"text\":\"光の向こうへ\",\"style\":{\"entrance\":\"fadeIn\",\"assembleOnEnter\":false}}]}");
+        T.Ok(LyricDirectionPlanner.ApplyChecked(s, r.Doc, null).Errors.Count == 0 && l.style.entrance == 3, "char overrides: AI line direction applied");
+        T.Ok(l.characters[0].custom && l.characters[0].style.entrance == 8, "char overrides: the old per-character style still wins (the reported problem)");
+        s.ShiftLineTiming(0, .1f, -.1f);
+        var found = LyricManualStyle.CharacterOverrides(s, l);
+        T.Ok(found.Count == 1 && found[0].Index == 0 && found[0].Char == "光" && found[0].Fields.Contains("entrance") && found[0].Fields.Contains("assembleOnEnter") && found[0].Fields.Contains("scatterDistance"),
+            "char overrides: listed with the fields that differ from the line");
+        string lineStyle = Program.Dump(l.style), other = Program.Dump(s.lines[2]);
+        float appear = s.LineAppearTime(l), exit = s.LineExitTime(l);
+        int cleared = LyricManualStyle.ClearCharacterStyles(s, 0);
+        T.Ok(cleared == 1 && LyricManualStyle.CharacterOverrideCount(l) == 0 && l.characters.Count == l.text.Length && l.characters[0].character == "光", "char overrides: cleared, characters stay in sync with the text");
+        T.Ok(Program.Dump(l.style) == lineStyle && l.customStyle && l.start == 0 && l.end == 4 && s.LineAppearTime(l) == appear && s.LineExitTime(l) == exit && l.manualAppearShift == .1f,
+            "char overrides: line direction, lyric timing and timing nudge kept");
+        T.Ok(Program.Dump(s.lines[2]) == other, "char overrides: other lines untouched");
+        var glyph = new LyricGlyph { style = s.LineStyle(l), restPosition = Vector3.zero, start = 0, end = 4 };
+        T.Ok(LegacyTimeline.Evaluate(glyph, .05f).scatter == 0f, "char overrides: the first character now evaluates with the line (no particle assembly)");
+        T.Ok(LyricManualStyle.ClearCharacterStyles(s, 1) == 0, "char overrides: a line without overrides is a no-op");
     }
 }
