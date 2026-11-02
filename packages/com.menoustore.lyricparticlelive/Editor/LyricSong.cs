@@ -149,7 +149,7 @@ namespace LyricParticleLive
                 scatterDistance=scatterDistance, drift=drift, entrance=entrance, exit=exit, assembleOnEnter=assembleOnEnter,scatterWithExit=scatterWithExit,exitDirection=exitDirection, color=color, brightness=brightness };
         }
         public CharacterStyle LineStyle(LyricLine line) { return line.customStyle?line.style.Copy():DefaultStyle(); }
-        // ---------- manual timing nudge (AI Director "4 動きプレビュー") ----------
+        // ---------- manual timing nudge (AI Director "4 手動仕上げ") ----------
         // Effective appearance / exit time of the line's first character in song time (stagger between characters is kept as is).
         public float LineAppearTime(LyricLine line) { return line.start + LineStyle(line).delay; }
         public float LineExitTime(LyricLine line) { return line.end + LineStyle(line).endOffset; }

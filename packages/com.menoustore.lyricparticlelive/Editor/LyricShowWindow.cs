@@ -17,7 +17,7 @@ namespace LyricParticleLive
         const int MaxRows = 400;
         const string SessionKey = "LyricParticleLive.AIDirector.ProductionDraft.V1";
         const int DraftVersion = 4;
-        static readonly string[] Steps = { "全工程", "1 曲・トラック", "2 AI指示", "3 JSON・差分", "4 動きプレビュー", "5 Prefab出力" };
+        static readonly string[] Steps = { "全工程", "1 曲・トラック", "2 AI指示", "3 JSON・差分", "4 手動仕上げ", "5 Prefab出力" };
 
         // Persist only on this PC and in this Unity project; no scene or asset writes.
         static string ProjectDraftKey()
@@ -115,17 +115,11 @@ namespace LyricParticleLive
         // preview clone -> the real LyricSong it was copied from; the music is always read from the real song so edits made in step 1 or the lyric editor apply at once.
         readonly Dictionary<LyricSong, LyricSong> visualOrigins = new Dictionary<LyricSong, LyricSong>();
         LyricPerformance visualPerformance;
-        PreviewRenderUtility visualRenderer;
         bool visualPrepared, visualProposed, visualOwnsAudio;
         string visualError;
+        // The picture is drawn only by LyricShowPreviewWindow (own camera / PPS helpers); this window keeps the shared state.
         // Camera size factor (smaller = zoomed in). 1 = the whole preview bounds; the default is a readable closer view.
-        const float VisualDefaultZoom = .4f, VisualMinHeight = 260f;
-        float visualZoom = VisualDefaultZoom;
-        Vector2 visualPan;          // world-space shift of the preview camera (cursor-centred wheel zoom)
-        float visualPreviewTop;     // content-space top of the preview rect, measured on Repaint
-        // Reuse the same two PPS paths as the original LyricPreviewWindow.
-        readonly LyricProfilePreview visualProfilePreview = new LyricProfilePreview();
-        readonly LyricPreviewBloom visualBloom = new LyricPreviewBloom();
+        const float VisualDefaultZoom = .4f;
         [SerializeField] int visualPostMode = 2; // none / approximate bloom / existing Post-process Profile
         [SerializeField] float visualBloomStrength = .8f, visualBloomThreshold = .65f, visualBloomRadius = 2f;
         [SerializeField] bool visualCustomProfileEnabled;
@@ -191,10 +185,6 @@ namespace LyricParticleLive
             Undo.undoRedoPerformed -= OnChanged;
             EditorApplication.update -= VisualTick;
             ReleaseVisual();
-            visualProfilePreview.Dispose();
-            visualBloom.Dispose();
-            if (visualRenderer != null) visualRenderer.Cleanup();
-            visualRenderer = null;
             ResetDefaultFusion();
             if (Instance == this) Instance = null;
             LyricShowPreviewWindow.RepaintOpen();
@@ -330,7 +320,6 @@ namespace LyricParticleLive
             // Each performance has its own saved preview preferences, do not carry a different song's PPS profile.
             visualPostMode = 2; visualBloomStrength = .8f; visualBloomThreshold = .65f; visualBloomRadius = 2f;
             visualCustomProfileEnabled = false; visualCustomProfile = null;
-            visualProfilePreview.Dispose(); visualBloom.Dispose();
             Invalidate();
         }
 
@@ -415,7 +404,7 @@ namespace LyricParticleLive
             if (activeStep == 0 || activeStep == 1) { DrawTargets(); GUILayout.Space(7); }
             if (activeStep == 0 || activeStep == 2) { DrawPrompt(); GUILayout.Space(7); }
             if (activeStep == 0 || activeStep == 3) { DrawAnswer(); DrawResult(); GUILayout.Space(7); }
-            if (activeStep == 0 || activeStep == 4) { DrawVisualPreview(); GUILayout.Space(7); }
+            if (activeStep == 0 || activeStep == 4) { DrawFinishing(); GUILayout.Space(7); }
             if (activeStep == 0 || activeStep == 5) DrawOutput();
             if (!string.IsNullOrEmpty(status)) EditorGUILayout.HelpBox(status, statusType);
             EditorGUILayout.EndScrollView();
@@ -603,11 +592,11 @@ namespace LyricParticleLive
             if (visualOwnsAudio && AudioPreview.IsLoading)
             {
                 visualClock.Seek(visualClock.Time, EditorApplication.timeSinceStartup);
-                Repaint();
+                LyricShowPreviewWindow.RepaintOpen();
                 return;
             }
+            // Only the preview window shows the moving picture; this window has nothing time-dependent to redraw.
             if (!visualClock.Tick(EditorApplication.timeSinceStartup)) StopVisualAudio();
-            Repaint();
             LyricShowPreviewWindow.RepaintOpen();
         }
 
@@ -708,7 +697,6 @@ namespace LyricParticleLive
 
         void RebuildVisual(bool proposed)
         {
-            bool firstShow = !visualPrepared;   // keep the user's zoom when only refreshing
             ReleaseVisual();
             if (!performance) { visualError = "LyricPerformanceを選択してください。"; return; }
             if (proposed)
@@ -759,7 +747,6 @@ namespace LyricParticleLive
                 foreach (var origin in visualOrigins.Values) if (origin) visualDirty[origin] = EditorUtility.GetDirtyCount(origin);
                 visualPrepared = true;
                 visualProposed = proposed;
-                if (firstShow) { visualZoom = VisualDefaultZoom; visualPan = Vector2.zero; }
             }
             catch (Exception ex)
             {
@@ -769,43 +756,28 @@ namespace LyricParticleLive
             }
         }
 
-        void DrawVisualPreview()
+        // "4 手動仕上げ": editing only. Video (mode, transport, sound, zoom / pan, post-process) lives in the detached preview window.
+        void DrawFinishing()
         {
             EditorGUILayout.BeginVertical(EditorStyles.helpBox);
             EditorGUILayout.BeginHorizontal();
-            GUILayout.Label("4. 動きのプレビュー", EditorStyles.boldLabel);
+            GUILayout.Label("4. 手動仕上げ", EditorStyles.boldLabel);
             GUILayout.FlexibleSpace();
-            if (GUILayout.Button(new GUIContent("別ウィンドウで開く", "同じプレビューを独立したウィンドウに表示します（移動・リサイズ・ドッキング可）"), GUILayout.Width(130)))
+            if (GUILayout.Button(new GUIContent("独立プレビューを開く", "映像は独立したプレビューウィンドウに表示します（移動・リサイズ・ドッキング可）"), GUILayout.Width(150)))
                 LyricShowPreviewWindow.Open();
             EditorGUILayout.EndHorizontal();
-            EditorGUILayout.HelpBox("歌詞の時間・文字モーションを確認する簡易プレビューです。ポストプロセスは元の歌詞プレビューと同じ方式で表示しますが、GPU文字のHDR色・Typography・InkMesh・Particle Fusion・Spatial FXの最終出力は再現しません。", MessageType.Info);
-            DrawVisualModeButtons();
-            DrawVisualPostEffects();
-            if (!DrawVisualStatus()) { EditorGUILayout.EndVertical(); return; }
-            DrawVisualTransport();
-            DrawVisualAudio();
-            DrawLineTiming();
-            DrawVisualZoom(ref visualZoom, ref visualPan);
-            // "4 動きプレビュー" uses the rest of the window height (at least VisualMinHeight); the all-steps view keeps a fixed size.
-            float previewHeight = VisualMinHeight;
-            if (activeStep == 4)
-            {
-                if (Event.current.type == EventType.Repaint)
-                {
-                    float top = GUILayoutUtility.GetLastRect().yMax;
-                    if (Mathf.Abs(top - visualPreviewTop) > .5f) { visualPreviewTop = top; Repaint(); }
-                }
-                float reserve = 28f + (string.IsNullOrEmpty(status) ? 0f : 52f);
-                previewHeight = Mathf.Max(VisualMinHeight, position.height - visualPreviewTop - reserve);
-            }
-            Rect rect = GUILayoutUtility.GetRect(100f, VisualMinHeight, GUILayout.ExpandWidth(true), GUILayout.Height(previewHeight));
-            HandleVisualInput(rect, ref visualZoom, ref visualPan);
-            if (Event.current.type == EventType.Repaint)
-            {
-                if (visualRenderer == null) visualRenderer = new PreviewRenderUtility();
-                RenderVisualTo(visualRenderer, visualProfilePreview, visualBloom, rect, visualZoom, visualPan);
-            }
+            EditorGUILayout.LabelField("AIが作った演出を行ごとに仕上げます。映像の再生・シーク・音量・ズーム・ポストプロセスは独立プレビューで操作してください。", EditorStyles.wordWrappedMiniLabel);
+            EditorGUILayout.LabelField(PreviewSummary(), EditorStyles.miniBoldLabel);
             EditorGUILayout.EndVertical();
+            GUILayout.Space(4);
+            DrawLineTiming();
+        }
+
+        string PreviewSummary()
+        {
+            string window = LyricShowPreviewWindow.IsOpen ? "独立プレビュー: 開いています" : "独立プレビュー: 閉じています";
+            if (!visualPrepared) return window + " ／ 映像は未表示";
+            return window + (visualProposed ? " ／ 表示中: AI案（仮・未適用）" : " ／ 表示中: 現在の演出（適用済み）");
         }
 
         // ----- pieces shared with the detached LyricShowPreviewWindow (same session, clock and AudioPreview) -----
@@ -868,6 +840,16 @@ namespace LyricParticleLive
                 RepaintBoth();
             }
             EditorGUILayout.EndHorizontal();
+        }
+
+        internal void SaveDraftFromPreview() { SaveDraft(); }
+
+        // Closing the preview window stops the sound and keeps the position; songs, directions and the draft are untouched.
+        internal void PauseVisual()
+        {
+            if (visualClock.IsPlaying) visualClock.Pause();
+            StopVisualAudio();
+            Repaint();
         }
 
         void RepaintBoth() { Repaint(); LyricShowPreviewWindow.RepaintOpen(); }
@@ -953,7 +935,7 @@ namespace LyricParticleLive
             EditorGUILayout.BeginVertical(EditorStyles.helpBox);
             if (visualProposed)
             {
-                EditorGUILayout.HelpBox("AI案の仮表示中は調整できません。AI案を適用してから「現在の演出を表示」で調整してください。", MessageType.Info);
+                EditorGUILayout.HelpBox("独立プレビューでAI案を仮表示中は調整できません。AI案を適用してから、独立プレビューで「現在の演出を表示」にしてください。", MessageType.Info);
                 EditorGUILayout.EndVertical();
                 return;
             }
@@ -1048,13 +1030,15 @@ namespace LyricParticleLive
             AssetDatabase.SaveAssetIfDirty(song);
             Say(reset ? "行 " + (lineIndex + 1) + " をAI適用時のタイミングへ戻しました。" : "行 " + (lineIndex + 1) + " のタイミングを調整しました（保存済み・Undo可）。", MessageType.Info);
             CheckStale();
-            RestoreCurrentVisual(visualClock.Time, visualClock.IsPlaying);
+            // Refresh only a picture that is already shown; editing never needs the preview to be open.
+            if (visualPrepared && !visualProposed) RestoreCurrentVisual(visualClock.Time, visualClock.IsPlaying);
             if (visualDirty.ContainsKey(song)) visualDirty[song] = EditorUtility.GetDirtyCount(song);
         }
 
         // Seek in performance time (song time + the track's time offset) and play with the music.
         void PlayFrom(LyricTrack track, float songTime)
         {
+            if (!LyricShowPreviewWindow.IsOpen) LyricShowPreviewWindow.Open();
             if (!visualPrepared || visualProposed) RebuildVisual(false);
             if (!visualPrepared) return;
             visualClock.Seek(Mathf.Max(0f, songTime + track.timeOffset), EditorApplication.timeSinceStartup);
@@ -1126,15 +1110,15 @@ namespace LyricParticleLive
             return VisualDefaultProfile(out ignored, out unused);
         }
 
+        internal int VisualPostMode { get { return visualPostMode; } }
+
         internal void DrawVisualPostEffects()
         {
             int nextMode = EditorGUILayout.Popup("ポストプロセス", visualPostMode,
                 new[] { "なし", "簡易ブルーム", "既存プロファイル" });
             if (nextMode != visualPostMode)
             {
-                visualPostMode = nextMode;
-                visualProfilePreview.Dispose();
-                if (visualPostMode != 1) visualBloom.Dispose();
+                visualPostMode = nextMode;   // the preview window releases its own PPS helpers when it sees the change
                 visualProfileIssue = null;
                 Repaint();
             }
