@@ -54,6 +54,12 @@ namespace UnityEngine
         public static float Clamp(float v, float a, float b) { return v < a ? a : v > b ? b : v; }
         public const float PI = 3.14159265358979f;
         public static float Abs(float v) { return v < 0 ? -v : v; }
+        // Added for the AI Director window compile check
+        public static int Max(int a, int b) { return a > b ? a : b; }
+        public static int Min(int a, int b) { return a < b ? a : b; }
+        public static int Clamp(int v, int a, int b) { return v < a ? a : v > b ? b : v; }
+        public static bool Approximately(float a, float b) { return Abs(a - b) < 1e-6f; }
+        public static int RoundToInt(float v) { return (int)System.Math.Round(v); }
         public static float Sin(float v) { return (float)System.Math.Sin(v); }
         public static float Cos(float v) { return (float)System.Math.Cos(v); }
         // Added for the GPU lyric tests
@@ -70,6 +76,7 @@ namespace UnityEngine
     {
         public float x, y; public Vector2(float x, float y) { this.x = x; this.y = y; }
         public static Vector2 one { get { return new Vector2(1, 1); } }
+        public static Vector2 zero { get { return new Vector2(0, 0); } }
         public static Vector2 operator +(Vector2 a, Vector2 b) { return new Vector2(a.x + b.x, a.y + b.y); }
     }
     public struct Vector3
