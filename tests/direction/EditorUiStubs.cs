@@ -25,7 +25,10 @@ namespace UnityEngine
         public static string ToJson(object data) { return ""; }
         public static T FromJson<T>(string json) { return default(T); }
     }
-    public enum EventType { Layout, Repaint, ScrollWheel, MouseDrag, MouseDown }
+    public enum EventType { Layout, Repaint, ScrollWheel, MouseDrag, MouseDown, MouseUp, KeyDown }
+    public enum KeyCode { None, Space, LeftArrow, RightArrow }
+    public enum FocusType { Passive, Keyboard }
+    public static class GUIUtility { public static int hotControl; public static int GetControlID(FocusType f) { return 1; } }
     public sealed class GUIContent { public GUIContent(string text) { } public GUIContent(string text, string tooltip) { } }
     public enum CameraClearFlags { SolidColor }
     public enum ScaleMode { StretchToFill }
@@ -35,6 +38,7 @@ namespace UnityEngine
         public Rect(float x, float y, float w, float h) { this.x = x; this.y = y; width = w; height = h; }
         public float yMax { get { return y + height; } }
         public float xMax { get { return x + width; } }
+        public Vector2 center { get { return new Vector2(x + width / 2, y + height / 2); } }
         public bool Contains(Vector2 p) { return p.x >= x && p.y >= y && p.x < x + width && p.y < y + height; }
     }
     public struct Bounds
@@ -52,7 +56,7 @@ namespace UnityEngine
         public Transform transform = new Transform();
         public float orthographicSize, nearClipPlane, farClipPlane;
     }
-    public sealed class Event { public EventType type; public Vector2 mousePosition, delta; public int button; public bool alt; public void Use() { } public static Event current = new Event(); }
+    public sealed class Event { public EventType type; public Vector2 mousePosition, delta; public int button; public bool alt, shift; public KeyCode keyCode; public void Use() { } public static Event current = new Event(); }
     public static class GUI
     {
         public static bool changed;
@@ -89,6 +93,8 @@ namespace UnityEngine
         public static void Label(string text, GUIStyle style, params GUILayoutOption[] o) { }
         public static void FlexibleSpace() { }
         public static int Toolbar(int selected, string[] texts, params GUILayoutOption[] o) { return selected; }
+        public static float HorizontalScrollbar(float v, float size, float left, float right, params GUILayoutOption[] o) { return v; }
+        public static bool Button(string text, GUIStyle style, params GUILayoutOption[] o) { return false; }
     }
 }
 
@@ -139,10 +145,13 @@ namespace UnityEditor
         public static int Popup(int value, string[] options, params GUILayoutOption[] o) { return value; }
         public static float DelayedFloatField(float v, params GUILayoutOption[] o) { return v; }
         public static string DelayedTextField(string label, string text) { return text; }
+        public static string DelayedTextField(GUIContent label, string text) { return text; }
+        public static string DelayedTextField(string text, params GUILayoutOption[] o) { return text; }
         public static Color ColorField(string label, Color c) { return c; }
         public static string TextField(string text, params GUILayoutOption[] o) { return text; }
         public static void BeginHorizontal() { }
         public static void BeginHorizontal(GUIStyle style, params GUILayoutOption[] o) { }
+        public static UnityEngine.Rect BeginHorizontal(params GUILayoutOption[] o) { return new UnityEngine.Rect(); }
         public static void EndHorizontal() { }
         public static void BeginVertical(GUIStyle style, params GUILayoutOption[] o) { }
         public static void BeginVertical(params GUILayoutOption[] o) { }
@@ -158,12 +167,13 @@ namespace UnityEditor
         public static void DrawRect(UnityEngine.Rect r, Color c) { }
         public sealed class DisabledScope : IDisposable { public DisabledScope(bool disabled) { } public void Dispose() { } }
     }
-    public static class EditorGUIUtility { public static bool isProSkin = true; public static string systemCopyBuffer; public static void PingObject(UnityEngine.Object o) { } }
+    public static class EditorGUIUtility { public static bool isProSkin = true, editingTextField; public static string systemCopyBuffer; public static void PingObject(UnityEngine.Object o) { } }
     public static class EditorUtility
     {
         public static string OpenFilePanel(string title, string dir, string ext) { return null; }
         public static string OpenFolderPanel(string title, string dir, string def) { return null; }
         public static string SaveFilePanel(string title, string dir, string def, string ext) { return null; }
+        public static string SaveFilePanelInProject(string title, string def, string ext, string message) { return null; }
         public static void DisplayProgressBar(string t, string m, float p) { }
         public static void ClearProgressBar() { }
         public static bool DisplayDialog(string title, string message, string ok, string cancel) { return false; }
@@ -209,6 +219,7 @@ namespace UnityEditor
         public static void RecordObject(UnityEngine.Object o, string name) { }
         public static void PerformUndo() { }
         public static void PerformRedo() { }
+        public static void CollapseUndoOperations(int g) { }
     }
 }
 
@@ -287,6 +298,16 @@ namespace UnityEditor.Animations
 
 namespace LyricParticleLive
 {
+    // The real waveform (LyricWaveform.cs) reads Unity audio data and is not compiled here.
+    public sealed class LyricWaveform
+    {
+        public readonly float[] peaks = new float[2048];
+        public static LyricWaveform For(UnityEngine.AudioClip clip) { return new LyricWaveform(); }
+        public float NormalGain() { return 1; }
+    }
+
+    public class LyricPerformanceWindow : UnityEditor.EditorWindow { public static void Open() { } }
+
     // The real window (LyricLiveWindow.cs) is not compiled here.
     public class LyricLiveWindow : UnityEditor.EditorWindow
     {

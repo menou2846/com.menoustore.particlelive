@@ -12,7 +12,7 @@ namespace LyricParticleLive
     // The window only draws and wires; everything that decides anything lives in the Unity-independent LyricShow* classes (tested under Mono):
     // LyricShowPrompt (prompt), LyricShowSchema (parse), LyricShowCompose (mood -> explicit values, change list, transactional apply), LyricShowPreview (readable timeline).
     // Nothing is sent anywhere. Apply goes through the normal Unity Undo stack (existing assets); assets created by the apply are not part of Undo.
-    public sealed class LyricShowWindow : EditorWindow
+    public sealed partial class LyricShowWindow : EditorWindow
     {
         const int MaxRows = 400;
         const string SessionKey = "LyricParticleLive.AIDirector.ProductionDraft.V1";
@@ -218,13 +218,23 @@ namespace LyricParticleLive
             if (keep) RestoreCurrentVisual(time, playing);
         }
 
+        // Rebuilds the current-direction rigs in place. Playback (clock + music) keeps running through the rebuild, so editing
+        // lyrics while listening does not restart the sound; if the rigs cannot be built (e.g. a line is being typed), the clock
+        // and music still continue and the rebuild is retried on the next edit.
         void RestoreCurrentVisual(float time, bool playing)
         {
-            RebuildVisual(false);
-            if (!visualPrepared) return;
+            RebuildVisual(false, true);
+            PrepareClock();
             visualClock.Seek(time, EditorApplication.timeSinceStartup);
-            if (playing) { visualClock.Play(EditorApplication.timeSinceStartup); StartVisualAudio(); }
+            if (playing && !visualClock.IsPlaying) visualClock.Play(EditorApplication.timeSinceStartup);
+            if (playing && !visualOwnsAudio) StartVisualAudio();
             LyricShowPreviewWindow.RepaintOpen();
+        }
+
+        // The shared clock also runs without preview rigs (lyric timing on the 素材 page): its length is then the performance's.
+        void PrepareClock()
+        {
+            if (!visualPrepared) visualClock.Duration = performance ? Mathf.Max(.1f, performance.Duration) : 0f;
         }
 
         void SaveDraft()
@@ -541,28 +551,25 @@ namespace LyricParticleLive
         }
 
         // ---------- 素材 ----------
+        // 素材: 曲・音源 / トラック管理 / 歌詞・タイミング (see LyricShowWindow.Lyrics.cs).
         void DrawMaterialPage()
         {
-            DrawTargets();
-            DrawWishes();
+            materialTab = GUILayout.Toolbar(Mathf.Clamp(materialTab, 0, MaterialTabs.Length - 1), MaterialTabs, GUILayout.Height(26));
+            GUILayout.Space(4);
+            if (materialTab == 0) { DrawTargets(); DrawSharedTransportCard(); DrawWishes(); }
+            else if (materialTab == 1) DrawTrackManagement();
+            else DrawLyricTiming();
         }
 
         void DrawTargets()
         {
             BeginCard("曲・歌詞トラック", "新曲はLyricPerformanceだけで開始できます。既存の設定アセットは「詳細」タブで指定できます。");
+            EditorGUILayout.BeginHorizontal();
             EditorGUI.BeginChangeCheck();
             var chosen = (LyricPerformance)EditorGUILayout.ObjectField("LyricPerformance（曲・トラック）", performance, typeof(LyricPerformance), false);
-            if (EditorGUI.EndChangeCheck() && chosen != performance)
-            {
-                SaveDraft(); // Save the OLD song before changing the reference or clearing its JSON.
-                ResetDefaultFusion();
-                performance = chosen;
-                typography = null; visual = null; fusion = null; spatial = null;
-                ResetProductionInputs();
-                if (performance) RestoreDraftFrom(ReadDraft(PerformanceDraftKey(performance)), performance);
-                LoadExistingSettings();
-                SaveDraft();
-            }
+            if (EditorGUI.EndChangeCheck() && chosen != performance) SetPerformance(chosen);
+            if (GUILayout.Button(new GUIContent("新規", "新しいLyricPerformance（曲）を作成します。トラックは「トラック管理」で追加します"), GUILayout.Width(48))) Guard(CreatePerformance);
+            EditorGUILayout.EndHorizontal();
 
             if (!performance) { EndCard(); return; }
             GUILayout.Space(4);
@@ -597,6 +604,30 @@ namespace LyricParticleLive
                 EditorGUILayout.EndVertical();
             }
             EndCard();
+        }
+
+        void SetPerformance(LyricPerformance chosen)
+        {
+            SaveDraft(); // Save the OLD song before changing the reference or clearing its JSON.
+            ResetDefaultFusion();
+            performance = chosen;
+            typography = null; visual = null; fusion = null; spatial = null;
+            ResetProductionInputs();
+            if (performance) RestoreDraftFrom(ReadDraft(PerformanceDraftKey(performance)), performance);
+            LoadExistingSettings();
+            SaveDraft();
+        }
+
+        void CreatePerformance()
+        {
+            string path = EditorUtility.SaveFilePanelInProject("新しい曲（LyricPerformance）", "MyPerformance", "asset", "保存先を選んでください");
+            if (string.IsNullOrEmpty(path)) return;
+            var created = CreateInstance<LyricPerformance>();
+            AssetDatabase.CreateAsset(created, path);
+            AssetDatabase.SaveAssets();
+            SetPerformance(created);
+            materialTab = 1;
+            Say("新しい曲を作成しました。「トラック管理」で歌詞トラックを追加してください。", MessageType.Info);
         }
 
         // Existing assets (advanced). Shown on the 詳細 page.
@@ -744,16 +775,17 @@ namespace LyricParticleLive
             LyricShowPreviewWindow.RepaintOpen();
             // The picture is in the preview window; here only the line list follows playback (about 20 redraws per second).
             double now = EditorApplication.timeSinceStartup;
-            if (activeStep == PageFinish && now >= nextListRepaint) { nextListRepaint = now + .05; Repaint(); }
+            if ((activeStep == PageFinish || activeStep == PageMaterial) && now >= nextListRepaint) { nextListRepaint = now + .05; Repaint(); }
         }
 
         // Edits made elsewhere (AI Director apply, lyric editor, Inspector) mark the real LyricSong dirty: refresh the
         // current-direction preview in place, keeping the play position. AI proposals are handled by the stale check instead.
         readonly Dictionary<LyricSong, int> visualDirty = new Dictionary<LyricSong, int>();
         double visualWatchAt;
+        bool visualRetryCurrent;   // the current-direction preview was requested but could not be built yet
         void WatchSongEdits()
         {
-            if (!visualPrepared || visualProposed) return;
+            if (!((visualPrepared && !visualProposed) || visualRetryCurrent)) return;
             double now = EditorApplication.timeSinceStartup;
             if (now < visualWatchAt) return;
             visualWatchAt = now + .25;
@@ -778,10 +810,15 @@ namespace LyricParticleLive
             visualOwnsAudio = false;
         }
 
-        void ReleaseVisual()
+        // keepPlayback: only the rigs / clones are released (in-place rebuild); the clock and the music go on.
+        void ReleaseVisual(bool keepPlayback = false)
         {
-            visualClock.Stop();
-            StopVisualAudio();
+            if (!keepPlayback)
+            {
+                visualClock.Stop();
+                StopVisualAudio();
+                visualRetryCurrent = false;
+            }
             visualSession.Dispose();
             foreach (var song in visualClones) if (song) DestroyImmediate(song);
             visualClones.Clear(); visualOrigins.Clear(); visualDirty.Clear();
@@ -797,7 +834,14 @@ namespace LyricParticleLive
         // The track whose music is played with the preview (the Original track first); null = no AudioClip is set.
         LyricTrack VisualMusicTrack()
         {
-            if (!visualPerformance) return null;
+            // Without preview rigs the real tracks give the music (same rule), so the 素材 page can listen and seek too.
+            if (!visualPerformance)
+            {
+                if (!performance) return null;
+                return performance.tracks
+                    .Where((t, i) => t != null && t.Visible && t.song && t.song.music && !excluded.Contains(i))
+                    .OrderBy(t => t.role == LyricTrackRole.Original ? 0 : 1).FirstOrDefault();
+            }
             return visualPerformance.tracks
                 .Where(t => t != null && t.Visible && t.song && MusicOf(t.song))
                 .OrderBy(t => t.role == LyricTrackRole.Original ? 0 : 1).FirstOrDefault();
@@ -842,9 +886,9 @@ namespace LyricParticleLive
                     + (AudioPreview.Muted ? "（ミュート中）" : ""), EditorStyles.miniLabel);
         }
 
-        void RebuildVisual(bool proposed)
+        void RebuildVisual(bool proposed, bool keepPlayback = false)
         {
-            ReleaseVisual();
+            ReleaseVisual(keepPlayback);
             if (!performance) { visualError = "LyricPerformanceを選択してください。"; return; }
             if (proposed)
             {
@@ -893,13 +937,20 @@ namespace LyricParticleLive
                 visualClock.Duration = visualPerformance.Duration;
                 foreach (var origin in visualOrigins.Values) if (origin) visualDirty[origin] = EditorUtility.GetDirtyCount(origin);
                 visualPrepared = true;
+                visualRetryCurrent = false;
                 visualProposed = proposed;
             }
             catch (Exception ex)
             {
                 string error = ex.GetBaseException().Message;
-                ReleaseVisual();
+                ReleaseVisual(keepPlayback);
                 visualError = error;
+                if (!proposed && performance)
+                {
+                    // Watch the real songs so the preview is rebuilt as soon as the lyrics are valid again.
+                    visualRetryCurrent = true;
+                    foreach (var t in performance.tracks) if (t != null && t.song) visualDirty[t.song] = EditorUtility.GetDirtyCount(t.song);
+                }
             }
         }
 
@@ -976,7 +1027,7 @@ namespace LyricParticleLive
         bool PlaybackTime(out float time)
         {
             time = visualClock.Time;
-            return visualPrepared;
+            return performance;
         }
 
         void BuildListRows(List<int> tracks, string filter)
@@ -1021,15 +1072,21 @@ namespace LyricParticleLive
                 if (GUILayout.Button(new GUIContent(editing ? "閉じる" : "設定", "表示名・歌い手・色"), GUILayout.Width(48), GUILayout.Height(20)))
                 { editTrackSettings = editing ? -1 : ti; GUI.FocusControl(null); }
                 EditorGUILayout.EndHorizontal();
-                if (editing) DrawTrackEditor(ti, t);
+                if (editing) DrawTrackEditor(ti, t, false);
             }
         }
 
         // Display name, singer / part and colour live on the LyricTrack (display-only fields): export names, track numbers,
         // language and lyric timing are not touched. Saved with the LyricPerformance asset (Undo可).
-        void DrawTrackEditor(int ti, LyricTrack t)
+        void DrawTrackEditor(int ti, LyricTrack t, bool withLanguage)
         {
             EditorGUILayout.BeginVertical(Ui.Inset);
+            if (withLanguage)
+            {
+                // Language is NOT display-only: it names the exported object (e.g. Original_EN) and is part of the AI input.
+                string lang = EditorGUILayout.DelayedTextField(new GUIContent("言語", "例: ja / en / ko / zh。出力オブジェクト名（Original_EN など）とAIへの入力に使われます"), t.language ?? "");
+                if (lang != (t.language ?? "")) EditTrack(t, "Change lyric track language", () => t.language = lang.Trim());
+            }
             string label = EditorGUILayout.DelayedTextField("表示名", t.displayName ?? "");
             if (label != (t.displayName ?? "")) EditTrack(t, "Rename lyric track (display)", () => t.displayName = label);
             string singer = EditorGUILayout.DelayedTextField("歌い手・パート", t.singer ?? "");
@@ -1042,7 +1099,8 @@ namespace LyricParticleLive
                 if (GUILayout.Button("自動", GUILayout.Width(44))) EditTrack(t, "Reset lyric track colour", () => t.listColor = new Color(0f, 0f, 0f, 0f));
             EditorGUILayout.EndHorizontal();
             GUILayout.Label("トラック番号 " + ti + " / トラック名（出力名）「" + t.name + "」 / 言語 " + (string.IsNullOrEmpty(t.language) ? "未設定" : t.language)
-                + "\n表示名・歌い手・色は一覧の表示だけに使い、出力名・言語・歌詞タイミングは変更しません。", Ui.Note);
+                + "\n表示名・歌い手・色は一覧の表示だけに使い、出力名・歌詞タイミングは変更しません。"
+                + (withLanguage ? "言語を変えると出力オブジェクト名が変わり、AI回答は再検証が必要になります。" : ""), Ui.Note);
             EditorGUILayout.EndVertical();
         }
 
