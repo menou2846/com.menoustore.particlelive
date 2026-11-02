@@ -160,6 +160,20 @@ static class ExportTests
         var fields = typeof(LyricSong).GetFields().Select(f => f.Name).ToArray();
         T.Ok(!fields.Contains("export") && !fields.Contains("tracks"), "export: no export fields leaked into LyricSong");
         var trackFields = typeof(LyricTrack).GetFields().Select(f => f.Name).OrderBy(x => x).ToArray();
-        T.Ok(string.Join(",", trackFields) == "enabled,language,name,positionOffset,previewVisible,role,scale,song,timeOffset", "export: LyricTrack serialized fields unchanged");
+        T.Ok(string.Join(",", trackFields) == "displayName,enabled,language,listColor,listHidden,name,positionOffset,previewVisible,role,scale,singer,song,timeOffset", "export: LyricTrack serialized fields (2.0 adds display-only list fields)");
+        var displayOnly = typeof(LyricTrack).GetFields().Where(f => f.IsDefined(typeof(LyricDisplayOnlyAttribute), false)).Select(f => f.Name).OrderBy(x => x).ToArray();
+        T.Ok(string.Join(",", displayOnly) == "displayName,listColor,listHidden,singer", "export: only the new list fields are display-only");
+        var plain = new LyricTrack();
+        T.Ok(plain.displayName == "" && plain.singer == "" && plain.listColor.a == 0 && !plain.listHidden, "export: new track fields default to the previous behaviour");
+        plain.name = "Lead"; T.Ok(plain.DisplayLabel == "Lead", "export: empty display name falls back to the track name");
+        plain.displayName = " Vocal A "; T.Ok(plain.DisplayLabel == "Vocal A" && plain.name == "Lead", "export: display name does not change the track (export) name");
+        var digestPerf = ScriptableObject.CreateInstance<LyricPerformance>();
+        digestPerf.tracks.Add(new LyricTrack { name = "Lead" });
+        var digestTargets = new ShowTargets { Performance = digestPerf };
+        string d0 = LyricStateDigest.Of(digestTargets, "k");
+        digestPerf.tracks[0].displayName = "Vocal A"; digestPerf.tracks[0].singer = "A"; digestPerf.tracks[0].listColor = new Color(1, 0, 0, 1); digestPerf.tracks[0].listHidden = true;
+        T.Ok(LyricStateDigest.Of(digestTargets, "k") == d0, "export: display-only track fields do not make a validated plan stale");
+        digestPerf.tracks[0].name = "Lead2";
+        T.Ok(LyricStateDigest.Of(digestTargets, "k") != d0, "export: the real track name still does");
     }
 }

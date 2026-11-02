@@ -78,6 +78,8 @@ namespace UnityEngine
         public static GUILayoutOption MaxWidth(float w) { return null; }
         public static GUILayoutOption MinWidth(float w) { return null; }
         public static bool Toggle(bool value, GUIContent content, GUIStyle style, params GUILayoutOption[] o) { return value; }
+        public static bool Toggle(bool value, GUIContent content, params GUILayoutOption[] o) { return value; }
+        public static bool Button(GUIContent content, GUIStyle style, params GUILayoutOption[] o) { return false; }
         public static bool Button(GUIContent content, params GUILayoutOption[] o) { return false; }
         public static bool Toggle(bool value, string text, GUIStyle style, params GUILayoutOption[] o) { return value; }
         public static float HorizontalSlider(float v, float min, float max, params GUILayoutOption[] o) { return v; }
@@ -136,6 +138,9 @@ namespace UnityEditor
         public static int Popup(string label, int value, string[] options) { return value; }
         public static int Popup(int value, string[] options, params GUILayoutOption[] o) { return value; }
         public static float DelayedFloatField(float v, params GUILayoutOption[] o) { return v; }
+        public static string DelayedTextField(string label, string text) { return text; }
+        public static Color ColorField(string label, Color c) { return c; }
+        public static string TextField(string text, params GUILayoutOption[] o) { return text; }
         public static void BeginHorizontal() { }
         public static void BeginHorizontal(GUIStyle style, params GUILayoutOption[] o) { }
         public static void EndHorizontal() { }

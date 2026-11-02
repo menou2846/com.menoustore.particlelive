@@ -56,6 +56,7 @@ namespace UnityEngine
         public static float Abs(float v) { return v < 0 ? -v : v; }
         // Added for the AI Director window compile check
         public static int Max(int a, int b) { return a > b ? a : b; }
+        public static int Abs(int v) { return v < 0 ? -v : v; }
         public static int Min(int a, int b) { return a < b ? a : b; }
         public static int Clamp(int v, int a, int b) { return v < a ? a : v > b ? b : v; }
         public static bool Approximately(float a, float b) { return Abs(a - b) < 1e-6f; }
@@ -128,5 +129,9 @@ namespace UnityEngine
         public float r, g, b, a; public Color(float r, float g, float b, float a = 1) { this.r = r; this.g = g; this.b = b; this.a = a; }
         public static Color white { get { return new Color(1, 1, 1, 1); } }   // D3B-1
         public static Color black { get { return new Color(0, 0, 0, 1); } }
+        public static bool operator ==(Color x, Color y) { return x.r == y.r && x.g == y.g && x.b == y.b && x.a == y.a; }
+        public static bool operator !=(Color x, Color y) { return !(x == y); }
+        public override bool Equals(object o) { return o is Color && (Color)o == this; }
+        public override int GetHashCode() { return r.GetHashCode() ^ g.GetHashCode() ^ b.GetHashCode() ^ a.GetHashCode(); }
     }
 }
