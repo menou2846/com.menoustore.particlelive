@@ -70,6 +70,10 @@ namespace LyricParticleLive
             public string performancePath, typographyPath, visualPath, fusionPath, spatialPath;
             public string performanceGuid, typographyGuid, visualGuid, fusionGuid, spatialGuid;
             public string title, artist, genre, impression, wishes, avoid;
+            // 演出の希望 V1 (missing in older drafts = empty / analysis on)
+            public string flow;
+            public List<string> recipeIds;
+            public bool musicAnalysisOff;
             public string json, prompt, outputFolder, prefabName;
             public float bpm;
             public bool audioAttached, useMood;
@@ -250,7 +254,7 @@ namespace LyricParticleLive
                 performanceGuid = GuidOf(performance), typographyGuid = GuidOf(typography),
                 visualGuid = GuidOf(visual), fusionGuid = GuidOf(fusion), spatialGuid = GuidOf(spatial),
                 title = title, artist = artist, genre = genre, impression = impression,
-                wishes = wishes, avoid = avoid, json = json, prompt = prompt, bpm = bpm, audioAttached = audioAttached,
+                wishes = wishes, avoid = avoid, flow = flow, recipeIds = new List<string>(recipeIds), musicAnalysisOff = musicAnalysisOff, json = json, prompt = prompt, bpm = bpm, audioAttached = audioAttached,
                 useMood = useMood, excluded = excluded == null ? new List<int>() : new List<int>(excluded),
                 outputFolder = outputFolder, prefabName = prefabName,
                 foldTargets = foldTargets, foldAdvancedTargets = foldAdvancedTargets,
@@ -304,6 +308,8 @@ namespace LyricParticleLive
             if (!spatial) spatial = DraftAsset<LyricSpatialFxSettings>(draft.spatialGuid, draft.spatialPath);
             title = draft.title ?? ""; artist = draft.artist ?? ""; genre = draft.genre ?? "";
             impression = draft.impression ?? ""; wishes = draft.wishes ?? ""; avoid = draft.avoid ?? "";
+            flow = draft.flow ?? ""; recipeIds = draft.recipeIds != null ? new List<string>(draft.recipeIds) : new List<string>();
+            musicAnalysisOff = draft.musicAnalysisOff;
             json = draft.json ?? ""; prompt = draft.prompt; promptResult = null;
             bpm = draft.bpm; audioAttached = draft.audioAttached;
             useMood = draft.useMood; excluded = draft.excluded ?? new List<int>();
@@ -347,7 +353,8 @@ namespace LyricParticleLive
 
         void ResetProductionInputs()
         {
-            title = artist = genre = impression = wishes = avoid = "";
+            title = artist = genre = impression = wishes = avoid = flow = "";
+            recipeIds.Clear(); musicAnalysisOff = false;
             bpm = 0f; audioAttached = false; useMood = true;
             json = ""; prompt = null; promptResult = null;
             excluded.Clear();
@@ -643,32 +650,6 @@ namespace LyricParticleLive
             EndCard();
         }
 
-        void DrawWishes()
-        {
-            BeginCard("演出の希望", "AIへのプロンプトに入る内容です。入力後「AI提案」タブでプロンプトを生成します。");
-            title = EditorGUILayout.TextField("曲名", title);
-            genre = EditorGUILayout.TextField("ジャンルの目安", genre);
-            GUILayout.Label("曲の印象");
-            impression = EditorGUILayout.TextArea(impression ?? "", GUILayout.MinHeight(36));
-            EditorGUILayout.BeginHorizontal();
-            GUILayout.Label("演出の希望（自由な日本語。例: サビで派手に、導入は控えめに）");
-            GUILayout.FlexibleSpace();
-            if (GUILayout.Button("Motion Knowledge Libraryを開く", GUILayout.Width(230)))
-                LyricMotionKnowledgeWindow.Open();
-            EditorGUILayout.EndHorizontal();
-            wishes = EditorGUILayout.TextArea(wishes ?? "", GUILayout.MinHeight(48));
-            avoid = EditorGUILayout.TextField("避けたい表現", avoid);
-            foldTargets = EditorGUILayout.Foldout(foldTargets, "任意の情報（アーティスト・BPM・音源の添付）", true);
-            if (foldTargets)
-            {
-                artist = EditorGUILayout.TextField("アーティスト（任意）", artist);
-                bpm = Mathf.Max(0, EditorGUILayout.FloatField("BPM（わかる場合のみ・未検証として扱う）", bpm));
-                audioAttached = EditorGUILayout.ToggleLeft("音源も一緒にAIへ渡す（音源を聴いた事実だけをAIが書けるようになります）", audioAttached);
-            }
-            EndCard();
-        }
-
-        // ---------- AI提案 ----------
         void DrawAiPage()
         {
             DrawPrompt();
@@ -679,6 +660,7 @@ namespace LyricParticleLive
         void DrawPrompt()
         {
             BeginCard("① AIへのプロンプト", "「素材」タブの曲・トラック・演出の希望からプロンプトを作ります。");
+            GUILayout.Label(PromptInputsSummary(), Ui.Muted);
             using (new EditorGUI.DisabledScope(!performance))
                 if (GUILayout.Button("プロンプトを生成", GUILayout.Height(26))) Guard(GeneratePrompt);
             if (promptResult != null)
@@ -694,6 +676,7 @@ namespace LyricParticleLive
                     EditorGUIUtility.systemCopyBuffer = prompt;
                     Say("プロンプトをクリップボードにコピーしました。AIに貼り付け、返ってきたJSONを下の欄に貼り付けてください。", MessageType.Info);
                 }
+                GUILayout.Label("音声を扱えるAIなら、音源ファイルも一緒に添付すると効果的です（聴けるかはAI次第。添付しなくてもUnityの簡易解析で構成を考えられます）。", Ui.Note);
                 foldPrompt = EditorGUILayout.Foldout(foldPrompt, "プロンプト本文を表示", true);
                 if (foldPrompt)
                 {
@@ -707,7 +690,8 @@ namespace LyricParticleLive
 
         void GeneratePrompt()
         {
-            var request = new MoodPromptRequest { Title = title, Artist = artist, GenreHint = genre, Impression = impression, Wishes = wishes, Avoid = avoid, UserBpm = bpm, AudioWillBeAttached = audioAttached };
+            var request = new MoodPromptRequest { Title = title, Artist = artist, GenreHint = genre, Impression = impression, Wishes = wishes, Avoid = avoid, UserBpm = bpm, AudioWillBeAttached = audioAttached,
+                Flow = flow, Recipes = SelectedRecipeGuidance(), MusicSummary = PromptMusicSummary() };
             promptResult = LyricShowPrompt.Build(Targets(), request);
             prompt = promptResult.Ok ? promptResult.Text : null;
             SaveDraft();

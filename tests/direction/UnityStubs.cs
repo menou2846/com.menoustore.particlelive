@@ -44,7 +44,14 @@ namespace UnityEngine
         }
     }
     public class ScriptableObject : Object { public static T CreateInstance<T>() where T : ScriptableObject, new() { return new T(); } }
-    public class AudioClip : Object { public float length; }
+    public class AudioClip : Object
+    {
+        public float length; public int samples, channels = 1, frequency = 44100; public AudioDataLoadState loadState;
+        public bool LoadAudioData() { return true; }
+        public bool GetData(float[] data, int offset) { return false; }
+    }
+    public enum AudioDataLoadState { Unloaded, Loading, Loaded, Failed }
+    public enum AudioClipLoadType { DecompressOnLoad, CompressedInMemory, Streaming }
     public class Font : Object { public bool dynamic = true; }
 
     public static class Mathf
