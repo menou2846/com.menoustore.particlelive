@@ -127,5 +127,6 @@ namespace UnityEngine
     {
         public float r, g, b, a; public Color(float r, float g, float b, float a = 1) { this.r = r; this.g = g; this.b = b; this.a = a; }
         public static Color white { get { return new Color(1, 1, 1, 1); } }   // D3B-1
+        public static Color black { get { return new Color(0, 0, 0, 1); } }
     }
 }
