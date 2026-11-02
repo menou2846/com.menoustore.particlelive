@@ -210,6 +210,47 @@ namespace LyricParticleLive
             line.manualAppearShift = 0; line.manualExitShift = 0;
         }
 
+        // ---------- "start + duration" views (UI only; nothing new is stored) ----------
+        // Singing (lyric) timing: start / end stay the stored fields; duration = end - start.
+        public const float MinLineDuration = .01f;
+        static float Round3(float v) { return (float)Math.Round(v, 3); }
+        public static float LineDuration(LyricLine line) { return line.end - line.start; }
+        // Moves the line to a new start keeping its duration (end follows).
+        public static void MoveLine(LyricLine line, float start)
+        {
+            if (float.IsNaN(start) || float.IsInfinity(start)) throw new InvalidOperationException("開始時刻が数値ではありません。");
+            float duration = Mathf.Max(MinLineDuration, line.end - line.start);
+            line.start = Round3(Mathf.Max(0f, start));
+            line.end = Round3(line.start + duration);
+        }
+        // Changes the duration keeping the start (end = start + duration, never shorter than MinLineDuration).
+        public static void SetLineDuration(LyricLine line, float duration)
+        {
+            if (float.IsNaN(duration) || float.IsInfinity(duration)) throw new InvalidOperationException("時間が数値ではありません。");
+            line.end = Round3(line.start + Mathf.Max(MinLineDuration, duration));
+        }
+
+        // Direction timing, as LyricTimelineBuilder evaluates it for the line's first character:
+        // appear = start + delay (entrance animation starts), exit = end + endOffset (exit / scatter starts),
+        // vanish = exit + scatterTime (fully gone). "表示時間" = exit - appear (entrance included, scatter excluded).
+        public float LineDisplayDuration(LyricLine line) { return LineExitTime(line) - LineAppearTime(line); }
+        public float LineVanishTime(LyricLine line) { return LineExitTime(line) + LineStyle(line).scatterTime; }
+        // Direction start moves the whole direction (display duration kept): the same nudge on appear and exit.
+        public void MoveLineDirection(int index, float appearTime)
+        {
+            if (index < 0 || index >= lines.Count) throw new ArgumentOutOfRangeException(nameof(index));
+            float d = appearTime - LineAppearTime(lines[index]);
+            ShiftLineTiming(index, d, d);
+        }
+        // Display duration keeps the direction start: only the exit nudge changes.
+        public void SetLineDisplayDuration(int index, float duration)
+        {
+            if (index < 0 || index >= lines.Count) throw new ArgumentOutOfRangeException(nameof(index));
+            if (float.IsNaN(duration) || float.IsInfinity(duration) || duration <= 0f) throw new InvalidOperationException("表示時間は0秒より長くしてください。");
+            var line = lines[index];
+            ShiftLineTiming(index, 0f, LineAppearTime(line) + duration - LineExitTime(line));
+        }
+
         static float Tidy(float v) { return Mathf.Abs(v) < 1e-5f ? 0f : (float)Math.Round(v, 5); }
 
         public void RecordLineTime(int index,float target,bool shiftFollowing)

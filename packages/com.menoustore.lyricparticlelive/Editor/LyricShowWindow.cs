@@ -967,6 +967,7 @@ namespace LyricParticleLive
             }
             int oldTrack = tuneTrack, oldLine = tuneLine;
             bool has = SelectedTuneLine(out track, out line);
+            if (has) DrawFinishTimeline();
             EditorGUILayout.BeginHorizontal();
             EditorGUILayout.BeginVertical(Ui.Card, GUILayout.Width(Mathf.Clamp(position.width * .34f, 230f, 340f)));
             DrawLineList();
@@ -1135,7 +1136,7 @@ namespace LyricParticleLive
             // (Checked against last frame's rect: the scroll view itself consumes the wheel event.)
             if ((e.type == EventType.ScrollWheel || e.type == EventType.MouseDrag || e.type == EventType.MouseDown) && listViewRect.Contains(e.mousePosition))
             { listTouchedAt = EditorApplication.timeSinceStartup; followTarget = -1f; }
-            lineListScroll = EditorGUILayout.BeginScrollView(lineListScroll, GUILayout.MinHeight(240), GUILayout.MaxHeight(Mathf.Max(240f, position.height - 340f)));
+            lineListScroll = EditorGUILayout.BeginScrollView(lineListScroll, GUILayout.MinHeight(240), GUILayout.MaxHeight(Mathf.Max(240f, position.height - (foldFinishTimeline ? 620f : 340f))));
             if (listRows.Count == 0) GUILayout.Label((lineFilter ?? "").Trim().Length > 0 ? "検索に一致する行がありません。" : "一覧に表示中のトラックがありません。", Ui.Note);
             for (int i = 0; i < listRows.Count; i++)
             {
@@ -1274,19 +1275,31 @@ namespace LyricParticleLive
                 EditorGUILayout.HelpBox("独立プレビューでAI案を仮表示中は調整できません。AI案を適用してから、独立プレビューで「現在の演出を表示」にしてください。", MessageType.Info);
                 return;
             }
-            var style = song.LineStyle(line);
-            GUILayout.Label("歌詞の時刻（変更しません）: 開始 " + Clock(line.start) + " / 終了 " + Clock(line.end), Ui.Note);
-            GUILayout.Space(4);
-            DrawTimingRow("▶ 登場タイミング", song.LineAppearTime(line), line.manualAppearShift, "歌詞開始 " + Signed(style.delay) + "秒", track, true);
-            GUILayout.Space(4);
-            DrawTimingRow("■ 退場タイミング", song.LineExitTime(line), line.manualExitShift, "歌詞終了 " + Signed(style.endOffset) + "秒", track, false);
+            // Direction timing as start + display duration. Display duration = appear → exit start (what LyricTimelineBuilder
+            // evaluates for the first character: entrance included, the scatter until fully gone is shown separately).
+            // Both edit the existing manual nudge only: start → same shift on appear and exit; duration → exit shift only.
+            float appear = song.LineAppearTime(line), exit = song.LineExitTime(line), length = exit - appear;
+            DrawDirectionRow("▶ 演出開始", appear, "登場アニメーションの開始", track, false);
+            GUILayout.Space(2);
+            DrawDirectionRow("⟷ 表示時間", length, "登場開始から退場開始まで", track, true);
+            GUILayout.Space(2);
+            EditorGUILayout.BeginHorizontal();
+            GUILayout.Label("■ 演出終了", Ui.RowLabel, GUILayout.Width(130), GUILayout.Height(20));
+            GUILayout.Label(Clock(exit) + "（退場開始・自動）　完全に消える " + Clock(song.LineVanishTime(line)), Ui.Note);
+            GUILayout.FlexibleSpace();
+            if (GUILayout.Button(new GUIContent("退場前から", "退場の" + TuneLeadIn + "秒前から音楽と一緒に再生"), GUILayout.Width(110), GUILayout.Height(20)))
+                PlayFrom(track, exit - TuneLeadIn);
+            EditorGUILayout.EndHorizontal();
             GUILayout.Space(6);
-            float lineStagger = line.customStyle ? line.stagger : song.stagger;
-            Prop("文字ごとの時間差（stagger）", F(lineStagger) + " 秒　※このタブでは変更しません（未実装）");
+            Prop("歌唱タイミング（変更しません）", Clock(line.start) + " から " + F(LyricSong.LineDuration(line)) + " 秒（終了 " + Clock(line.end) + "）");
             bool tuned = line.manualAppearShift != 0 || line.manualExitShift != 0;
-            Prop("AI適用時の値", tuned
-                ? "登場 " + Clock(song.LineAppearTime(line) - line.manualAppearShift) + " / 退場 " + Clock(song.LineExitTime(line) - line.manualExitShift)
-                : "手動調整なし（AI適用時の値のまま）");
+            if (tuned)
+            {
+                float aiAppear = appear - line.manualAppearShift, aiExit = exit - line.manualExitShift;
+                Prop("AI適用時の値", "開始 " + Clock(aiAppear) + " / 表示時間 " + F(aiExit - aiAppear) + " 秒");
+                Prop("手動の変更量", "開始 " + Signed(line.manualAppearShift) + " 秒 / 表示時間 " + Signed(line.manualExitShift - line.manualAppearShift) + " 秒");
+            }
+            else Prop("AI適用時の値", "手動調整なし");
             GUILayout.Space(8);
             EditorGUILayout.BeginHorizontal();
             using (new EditorGUI.DisabledScope(!tuned))
@@ -1295,31 +1308,30 @@ namespace LyricParticleLive
             if (GUILayout.Button(new GUIContent("Undo (Ctrl+Z)", "Unityの直前の操作を元に戻します"), GUILayout.Height(26))) { GUI.FocusControl(null); Undo.PerformUndo(); }
             if (GUILayout.Button(new GUIContent("Redo (Ctrl+Y)", "元に戻した操作をやり直します"), GUILayout.Height(26))) { GUI.FocusControl(null); Undo.PerformRedo(); }
             EditorGUILayout.EndHorizontal();
-            GUILayout.Label("文字ごとの時差・演出の種類・色・動き・配置は変わりません。変更はアセットへ保存されます。", Ui.Note);
         }
 
-        void DrawTimingRow(string label, float songTime, float shift, string detail, LyricTrack track, bool appear)
+        // One row of the direction timing: value field + ±0.05 + play. duration = false → 演出開始 (moves the whole direction),
+        // true → 表示時間 (start kept). Converted to the manual nudge exactly (LyricSong.MoveLineDirection / SetLineDisplayDuration).
+        void DrawDirectionRow(string label, float value, string tooltip, LyricTrack track, bool duration)
         {
             EditorGUILayout.BeginHorizontal();
-            GUILayout.Label(label, Ui.RowLabel, GUILayout.Width(130), GUILayout.Height(24));
+            GUILayout.Label(new GUIContent(label, tooltip), Ui.RowLabel, GUILayout.Width(130), GUILayout.Height(24));
             // Delayed: the preview is rebuilt once when Enter is pressed / focus leaves, not on every keystroke.
-            float typed = EditorGUILayout.DelayedFloatField(songTime, GUILayout.Width(90), GUILayout.Height(22));
+            float typed = EditorGUILayout.DelayedFloatField(value, GUILayout.Width(90), GUILayout.Height(22));
             GUILayout.Label("秒", GUILayout.Width(18));
-            float delta = 0f;
-            if (Mathf.Abs(typed - songTime) > 1e-5f) delta = typed - songTime;
-            if (GUILayout.Button("−0.05", GUILayout.Width(56), GUILayout.Height(22))) delta = -TuneStep;
-            if (GUILayout.Button("+0.05", GUILayout.Width(56), GUILayout.Height(22))) delta = TuneStep;
+            float target = value;
+            if (Mathf.Abs(typed - value) > 1e-5f) target = typed;
+            if (GUILayout.Button("−0.05", GUILayout.Width(56), GUILayout.Height(22))) target = value - TuneStep;
+            if (GUILayout.Button("+0.05", GUILayout.Width(56), GUILayout.Height(22))) target = value + TuneStep;
             GUILayout.FlexibleSpace();
-            if (GUILayout.Button(new GUIContent("少し前から再生", "独立プレビューで音楽と一緒に" + TuneLeadIn + "秒前から確認します"), GUILayout.Width(110), GUILayout.Height(22)))
-                PlayFrom(track, songTime - TuneLeadIn);
+            if (!duration && GUILayout.Button(new GUIContent("少し前から再生", "独立プレビューで音楽と一緒に" + TuneLeadIn + "秒前から確認します"), GUILayout.Width(110), GUILayout.Height(22)))
+                PlayFrom(track, value - TuneLeadIn);
             EditorGUILayout.EndHorizontal();
-            EditorGUILayout.BeginHorizontal();
-            GUILayout.Space(134);
-            GUILayout.Label(Clock(songTime) + "（" + detail + "）", Ui.Note);
-            GUILayout.FlexibleSpace();
-            GUILayout.Label(shift == 0 ? "変更なし" : "変更量 " + Signed(shift) + " 秒", shift == 0 ? Ui.Note : Ui.Changed);
-            EditorGUILayout.EndHorizontal();
-            if (delta != 0f) TuneLine(track.song, tuneLine, appear ? delta : 0f, appear ? 0f : delta, false);
+            if (target == value) return;
+            var song = track.song;
+            int index = tuneLine;
+            if (duration) TuneLine(song, index, "Change direction display duration", () => song.SetLineDisplayDuration(index, target));
+            else TuneLine(song, index, "Move direction start", () => song.MoveLineDirection(index, Mathf.Max(0f, target)));
         }
 
         void DrawMotionTab(LyricSong song, LyricLine line)
@@ -1515,8 +1527,8 @@ namespace LyricParticleLive
             string text = line.text ?? "";
             if (text.Length > 30) text = text.Substring(0, 30) + "…";
             bool tuned = line.manualAppearShift != 0 || line.manualExitShift != 0;
-            GUILayout.Label(track.DisplayLabel + "  行" + (tuneLine + 1) + "「" + text + "」  登場 "
-                + Clock(song.LineAppearTime(line)) + " / 退場 " + Clock(song.LineExitTime(line)) + (tuned ? "  ●手動" : ""), EditorStyles.miniBoldLabel);
+            GUILayout.Label(track.DisplayLabel + "  行" + (tuneLine + 1) + "「" + text + "」  演出開始 "
+                + Clock(song.LineAppearTime(line)) + " / 表示時間 " + F(song.LineDisplayDuration(line)) + "秒" + (tuned ? "  ●手動" : ""), EditorStyles.miniBoldLabel);
             if (GUILayout.Button("▶", GUILayout.Width(26)) && tuneLine < song.lines.Count - 1) { tuneLine++; RepaintBoth(); }
             GUILayout.FlexibleSpace();
             if (GUILayout.Button(new GUIContent("登場前から", "登場の" + TuneLeadIn + "秒前から音楽と一緒に再生"), GUILayout.Width(80))) PlayFrom(track, song.LineAppearTime(line) - TuneLeadIn);
@@ -1526,11 +1538,17 @@ namespace LyricParticleLive
 
         void TuneLine(LyricSong song, int lineIndex, float appearShift, float exitShift, bool reset)
         {
+            TuneLine(song, lineIndex, reset ? "Reset lyric line timing" : "Adjust lyric line timing",
+                () => { if (reset) song.ResetLineTiming(lineIndex); else song.ShiftLineTiming(lineIndex, appearShift, exitShift); }, reset);
+        }
+
+        void TuneLine(LyricSong song, int lineIndex, string undoName, Action apply, bool reset = false)
+        {
             GUI.FocusControl(null);
             try
             {
-                Undo.RecordObject(song, reset ? "Reset lyric line timing" : "Adjust lyric line timing");
-                if (reset) song.ResetLineTiming(lineIndex); else song.ShiftLineTiming(lineIndex, appearShift, exitShift);
+                Undo.RecordObject(song, undoName);
+                apply();
             }
             catch (Exception ex) when (ex is InvalidOperationException || ex is ArgumentOutOfRangeException)
             {
