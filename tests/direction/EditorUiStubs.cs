@@ -91,6 +91,7 @@ namespace UnityEngine
         public static bool Button(string text, params GUILayoutOption[] o) { return false; }
         public static void Label(string text, params GUILayoutOption[] o) { }
         public static void Label(string text, GUIStyle style, params GUILayoutOption[] o) { }
+        public static void Label(GUIContent content, GUIStyle style, params GUILayoutOption[] o) { }
         public static void FlexibleSpace() { }
         public static int Toolbar(int selected, string[] texts, params GUILayoutOption[] o) { return selected; }
         public static float HorizontalScrollbar(float v, float size, float left, float right, params GUILayoutOption[] o) { return v; }

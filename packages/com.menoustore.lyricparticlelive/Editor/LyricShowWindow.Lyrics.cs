@@ -38,6 +38,8 @@ namespace LyricParticleLive
         [NonSerialized] TimelineDrag drag;
         [NonSerialized] int dragTrack, dragLine, dragGroup;
         [NonSerialized] float dragMouseX, dragStart0, dragEnd0;
+        [NonSerialized] bool dragDirection, dragChanged;
+        [SerializeField] bool foldFinishTimeline = true;
 
         // "トラックを追加" form
         [NonSerialized] LyricSong newTrackSong;
@@ -210,24 +212,20 @@ namespace LyricParticleLive
 
         static float Ms(float v) { return Mathf.Round(v * 1000f) / 1000f; }
 
+        // Singing timing is edited as start + duration (stored as start / end as before).
+        // Start: the whole line moves, duration kept. Duration: start kept, end follows.
         void SetLineStart(LyricSong song, int li, float value)
         {
             var l = song.lines[li];
-            value = Ms(Mathf.Max(0f, value));
-            if (Mathf.Abs(value - l.start) < 1e-6f) return;
-            EditSong(song, "Edit lyric line start", () =>
-            {
-                if (value >= l.end) l.end = Ms(value + Mathf.Max(.01f, l.end - l.start));
-                l.start = value;
-            });
+            if (Mathf.Abs(Ms(Mathf.Max(0f, value)) - l.start) < 1e-6f) return;
+            EditSong(song, "Move lyric line", () => LyricSong.MoveLine(l, value));
         }
 
-        void SetLineEnd(LyricSong song, int li, float value)
+        void SetLineLength(LyricSong song, int li, float duration)
         {
             var l = song.lines[li];
-            value = Ms(Mathf.Max(l.start + .01f, value));
-            if (Mathf.Abs(value - l.end) < 1e-6f) return;
-            EditSong(song, "Edit lyric line end", () => l.end = value);
+            if (Mathf.Abs(Ms(l.start + Mathf.Max(LyricSong.MinLineDuration, duration)) - l.end) < 1e-6f) return;
+            EditSong(song, "Change lyric line duration", () => LyricSong.SetLineDuration(l, duration));
         }
 
         void InsertLine(LyricSong song, int index, float start, float end)
@@ -271,13 +269,13 @@ namespace LyricParticleLive
             int ti = LyricTrackIndex(tracks);
             var track = performance.tracks[ti];
 
-            BeginCard("波形タイムライン", "波形・ルーラー: クリック／ドラッグでシーク　行ブロック: 両端ドラッグで開始・終了、中央ドラッグで移動　ホイール: ズーム　Shift+ホイール: 横スクロール");
+            BeginCard("波形タイムライン", "行ブロック: 左端 = 開始（終了は維持）　右端 = 終了（開始は維持）　中央 = 移動（長さは維持）　ホイール: ズーム　Shift+ホイール: 横スクロール");
             DrawSharedTransport();
             GUILayout.Space(4);
-            DrawTimeline(tracks);
+            DrawTimeline(tracks, false);
             EndCard();
 
-            BeginCard("歌詞行 — " + TrackTitle(track), "ここで編集するのは歌詞の開始・終了時刻です。演出のずれ（delay / endOffset）は「手動仕上げ」で調整します。");
+            BeginCard("歌詞行 — " + TrackTitle(track), "ここで編集するのは歌唱の開始・時間です。演出の開始・表示時間は「手動仕上げ」で調整します。");
             DrawLyricTrackChips(tracks);
             DrawLyricTable(ti, track);
             DrawBulkLyrics(track.song);
@@ -319,9 +317,24 @@ namespace LyricParticleLive
             return 300f;
         }
 
-        void DrawTimeline(List<int> tracks)
+        // One timeline for both pages. direction = false (素材 → 歌詞・タイミング): blocks are the lyric start / end and
+        // dragging edits them. direction = true (手動仕上げ): a faint bar shows the lyric start / end, the track-colour bar
+        // shows the evaluated direction (appear → exit start, then the scatter tail until fully gone), and dragging edits
+        // the manual nudge (ShiftLineTiming), never the lyric start / end.
+        void BlockRange(LyricTrack t, LyricLine l, bool direction, out float a, out float b)
+        {
+            if (direction) { a = t.song.LineAppearTime(l); b = t.song.LineExitTime(l); }
+            else { a = l.start; b = l.end; }
+            a += t.timeOffset; b += t.timeOffset;
+        }
+
+        // Direction drag is off while the AI proposal is shown in the preview (same rule as the numeric timing tab).
+        bool DirectionEditable { get { return !visualProposed; } }
+
+        void DrawTimeline(List<int> tracks, bool direction)
         {
             float duration = Mathf.Max(1f, visualClock.Duration);
+            float waveH = direction ? 56f : WaveHeight;
             timelineLength = Mathf.Clamp(timelineLength, 1f, Mathf.Max(1f, duration));
             EditorGUILayout.BeginHorizontal();
             GUILayout.Label("表示幅", GUILayout.Width(42));
@@ -330,7 +343,11 @@ namespace LyricParticleLive
             if (GUILayout.Button("選択行へ", GUILayout.Width(66)))
             {
                 var t = performance.tracks[tuneTrack];
-                if (t.song.lines.Count > 0) timelineStart = t.song.lines[tuneLine].start + t.timeOffset - timelineLength * .25f;
+                if (t.song && tuneLine < t.song.lines.Count)
+                {
+                    float a, b; BlockRange(t, t.song.lines[tuneLine], direction, out a, out b);
+                    timelineStart = a - timelineLength * .25f;
+                }
             }
             timelineFollow = GUILayout.Toggle(timelineFollow, new GUIContent("再生に追従", "再生ヘッドが表示範囲の外に出たら自動でスクロールします"), Ui.Pill, GUILayout.Width(84), GUILayout.Height(18));
             EditorGUILayout.EndHorizontal();
@@ -342,13 +359,13 @@ namespace LyricParticleLive
             timelineStart = GUILayout.HorizontalScrollbar(timelineStart, len, 0f, Mathf.Max(duration, len));
 
             var lanes = tracks.Where(i => !performance.tracks[i].listHidden || i == tuneTrack).ToList();
-            float height = RulerHeight + WaveHeight + lanes.Count * LaneHeight + 4f;
+            float height = RulerHeight + waveH + lanes.Count * LaneHeight + 4f;
             Rect area = GUILayoutUtility.GetRect(100f, height, GUILayout.ExpandWidth(true), GUILayout.Height(height));
             float start = timelineStart, w = Mathf.Max(1f, area.width);
             Func<float, float> X = t => area.x + (t - start) / len * w;
             Func<float, float> TimeAt = x => start + (x - area.x) / w * len;
-            Rect waveRect = new Rect(area.x, area.y + RulerHeight, area.width, WaveHeight);
-            float lanesTop = area.y + RulerHeight + WaveHeight + 2f;
+            Rect waveRect = new Rect(area.x, area.y + RulerHeight, area.width, waveH);
+            float lanesTop = area.y + RulerHeight + waveH + 2f;
 
             var music = VisualMusicTrack();
             AudioClip clip = music != null ? MusicOf(music.song) : null;
@@ -379,13 +396,13 @@ namespace LyricParticleLive
                         int last = Mathf.Clamp(Mathf.CeilToInt(b / clip.length * wave.peaks.Length), first + 1, wave.peaks.Length);
                         float amplitude = 0f;
                         for (int k = first; k < last; k++) amplitude = Mathf.Max(amplitude, wave.peaks[k]);
-                        float h = Mathf.Max(1f, Mathf.Min(1f, amplitude * waveGain) * (WaveHeight - 8f));
+                        float h = Mathf.Max(1f, Mathf.Min(1f, amplitude * waveGain) * (waveH - 8f));
                         EditorGUI.DrawRect(new Rect(area.x + px, waveRect.center.y - h / 2f, 1, h), new Color(.25f, .72f, .85f, .9f));
                     }
                 }
                 else
                     GUI.Label(new Rect(waveRect.x + 8, waveRect.y + 8, waveRect.width - 16, 20),
-                        !clip ? "音源（AudioClip）が未設定です。「曲・音源」で設定すると波形を表示します。" : (waveError ?? "波形を読み込み中…"), Ui.Note);
+                        !clip ? "音源（AudioClip）が未設定です。「素材 → 曲・音源」で設定すると波形を表示します。" : (waveError ?? "波形を読み込み中…"), Ui.Note);
 
                 for (int k = 0; k < lanes.Count; k++)
                 {
@@ -397,12 +414,24 @@ namespace LyricParticleLive
                     for (int li = 0; li < t.song.lines.Count; li++)
                     {
                         var l = t.song.lines[li];
-                        float s0 = l.start + t.timeOffset, e0 = l.end + t.timeOffset;
-                        if (e0 < start || s0 > start + len) continue;
-                        float x0 = Mathf.Max(area.x, X(s0)), x1 = Mathf.Min(area.xMax, X(e0));
-                        Rect block = new Rect(x0, lane.y + 2, Mathf.Max(2f, x1 - x0), lane.height - 4);
+                        float s0, e0; BlockRange(t, l, direction, out s0, out e0);
+                        float end = direction ? t.song.LineVanishTime(l) + t.timeOffset : e0;
+                        float ls = l.start + t.timeOffset, le = l.end + t.timeOffset;
+                        if (Mathf.Max(end, le) < start || Mathf.Min(s0, ls) > start + len) continue;
                         bool selected = ti == tuneTrack && li == tuneLine;
-                        bool playing = now >= s0 && now < e0;
+                        bool playing = now >= s0 && now < end;
+                        if (direction)
+                        {
+                            // Lyric (singing) start / end: faint background bar.
+                            float lx0 = Mathf.Max(area.x, X(ls)), lx1 = Mathf.Min(area.xMax, X(le));
+                            if (lx1 > lx0) EditorGUI.DrawRect(new Rect(lx0, lane.y + 1, lx1 - lx0, lane.height - 2), new Color(1, 1, 1, .07f));
+                            // Scatter tail: exit start → fully gone.
+                            float tx0 = Mathf.Max(area.x, X(e0)), tx1 = Mathf.Min(area.xMax, X(end));
+                            if (tx1 > tx0) EditorGUI.DrawRect(new Rect(tx0, lane.y + 7, tx1 - tx0, lane.height - 14), new Color(tc.r, tc.g, tc.b, .22f));
+                        }
+                        float x0 = Mathf.Max(area.x, X(s0)), x1 = Mathf.Min(area.xMax, X(e0));
+                        if (x1 < area.x || x0 > area.xMax) continue;
+                        Rect block = direction ? new Rect(x0, lane.y + 4, Mathf.Max(2f, x1 - x0), lane.height - 8) : new Rect(x0, lane.y + 2, Mathf.Max(2f, x1 - x0), lane.height - 4);
                         EditorGUI.DrawRect(block, new Color(tc.r, tc.g, tc.b, playing ? .75f : selected ? .6f : .35f));
                         if (selected)
                         {
@@ -416,19 +445,31 @@ namespace LyricParticleLive
                     Ui.RowTag.normal.textColor = tc;
                     GUI.Label(new Rect(lane.x + 2, lane.y - 1, 120, 12), t.DisplayLabel, Ui.RowTag);
                 }
-                if (now >= start && now <= start + len) EditorGUI.DrawRect(new Rect(X(now) - 1, area.y, 2, area.height), new Color(1f, .65f, .3f));
+                if (now >= start && now <= start + len)
+                {
+                    float px = X(now);
+                    EditorGUI.DrawRect(new Rect(px - 1, area.y, 2, area.height), new Color(1f, .65f, .3f));
+                    EditorGUI.DrawRect(new Rect(px - 4, area.y, 8, 6), new Color(1f, .65f, .3f));
+                }
                 if (drag == TimelineDrag.Start || drag == TimelineDrag.End || drag == TimelineDrag.Body)
                 {
                     var t = performance.tracks[dragTrack];
-                    var l = t.song.lines[dragLine];
-                    GUI.Label(new Rect(e.mousePosition.x + 12, area.y + RulerHeight + 2, 220, 18), "開始 " + Clock(l.start) + " / 終了 " + Clock(l.end), Ui.Changed);
+                    if (dragLine < t.song.lines.Count)
+                    {
+                        var l = t.song.lines[dragLine];
+                        float a, b; BlockRange(t, l, dragDirection, out a, out b);
+                        a -= t.timeOffset; b -= t.timeOffset;
+                        string label = (dragDirection ? "演出開始 " : "開始 ") + Clock(a) + " / " + (dragDirection ? "表示時間 " : "時間 ") + Sec2(b - a) + "秒 / " + (dragDirection ? "退場開始 " : "終了 ") + Clock(b);
+                        GUI.Label(new Rect(Mathf.Min(e.mousePosition.x + 12, area.xMax - 300), area.y + RulerHeight + 2, 300, 18), label, Ui.Changed);
+                    }
                 }
             }
-            HandleTimelineInput(area, lanes, lanesTop, X, TimeAt, len, w);
-            GUILayout.Label("表示 " + Clock(start) + " – " + Clock(start + len) + "　（白い両端 = 選択行の開始・終了、橙の線 = 再生位置）", Ui.Note);
+            HandleTimelineInput(area, lanes, lanesTop, X, TimeAt, len, w, direction);
         }
 
-        void HandleTimelineInput(Rect area, List<int> lanes, float lanesTop, Func<float, float> X, Func<float, float> TimeAt, float len, float w)
+        static string Sec2(float v) { return v.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture); }
+
+        void HandleTimelineInput(Rect area, List<int> lanes, float lanesTop, Func<float, float> X, Func<float, float> TimeAt, float len, float w, bool direction)
         {
             var e = Event.current;
             int control = GUIUtility.GetControlID(FocusType.Passive);
@@ -461,20 +502,36 @@ namespace LyricParticleLive
                     int ti = lanes[k];
                     var t = performance.tracks[ti];
                     int hit = -1; TimelineDrag mode = TimelineDrag.None;
+                    const float Grip = 6f;
                     for (int li = 0; li < t.song.lines.Count; li++)
                     {
-                        var l = t.song.lines[li];
-                        float x0 = X(l.start + t.timeOffset), x1 = X(l.end + t.timeOffset);
-                        if (e.mousePosition.x < x0 - 5 || e.mousePosition.x > x1 + 5) continue;
-                        TimelineDrag m = Mathf.Abs(e.mousePosition.x - x0) <= 5 ? TimelineDrag.Start
-                            : Mathf.Abs(e.mousePosition.x - x1) <= 5 ? TimelineDrag.End : TimelineDrag.Body;
+                        float a, b; BlockRange(t, t.song.lines[li], direction, out a, out b);
+                        float x0 = X(a), x1 = X(b);
+                        if (e.mousePosition.x < x0 - Grip || e.mousePosition.x > x1 + Grip) continue;
+                        // Short blocks keep a body grip in the middle third.
+                        float grip = Mathf.Min(Grip, Mathf.Max(2f, (x1 - x0) / 3f));
+                        TimelineDrag m = e.mousePosition.x <= x0 + grip ? TimelineDrag.Start : e.mousePosition.x >= x1 - grip ? TimelineDrag.End : TimelineDrag.Body;
                         // Prefer the selected line, then an edge, when blocks touch.
                         if (hit < 0 || (ti == tuneTrack && li == tuneLine) || (mode == TimelineDrag.Body && m != TimelineDrag.Body)) { hit = li; mode = m; }
                     }
+                    if (hit < 0 && direction)
+                    {
+                        // Clicking the faint lyric bar only selects the line.
+                        for (int li = 0; li < t.song.lines.Count && hit < 0; li++)
+                        {
+                            var l = t.song.lines[li];
+                            if (e.mousePosition.x >= X(l.start + t.timeOffset) && e.mousePosition.x <= X(l.end + t.timeOffset)) { hit = li; mode = TimelineDrag.None; }
+                        }
+                    }
                     if (hit < 0) return;
-                    tuneTrack = ti; tuneLine = hit;
-                    var line = t.song.lines[hit];
-                    drag = mode; dragTrack = ti; dragLine = hit; dragMouseX = e.mousePosition.x; dragStart0 = line.start; dragEnd0 = line.end;
+                    if (direction) SelectLine(ti, hit, true);   // also scrolls the line list on the left
+                    else { tuneTrack = ti; tuneLine = hit; }
+                    if (direction && !DirectionEditable) mode = TimelineDrag.None;
+                    if (mode == TimelineDrag.None) { e.Use(); RepaintBoth(); return; }
+                    float s0, e0; BlockRange(t, t.song.lines[hit], direction, out s0, out e0);
+                    drag = mode; dragDirection = direction; dragChanged = false;
+                    dragTrack = ti; dragLine = hit; dragMouseX = e.mousePosition.x;
+                    dragStart0 = s0 - t.timeOffset; dragEnd0 = e0 - t.timeOffset;
                     Undo.IncrementCurrentGroup();
                     dragGroup = Undo.GetCurrentGroup();
                 }
@@ -490,26 +547,87 @@ namespace LyricParticleLive
                     var song = performance.tracks[dragTrack].song;
                     if (dragLine < song.lines.Count)
                     {
-                        var l = song.lines[dragLine];
                         float dt = (e.mousePosition.x - dragMouseX) / w * len;
-                        EditSong(song, "Drag lyric timing", () =>
+                        if (dragDirection) DragDirection(song, dt);
+                        else
                         {
-                            if (drag == TimelineDrag.Start) l.start = Ms(Mathf.Clamp(dragStart0 + dt, 0f, l.end - .01f));
-                            else if (drag == TimelineDrag.End) l.end = Ms(Mathf.Max(l.start + .01f, dragEnd0 + dt));
-                            else { float d = Mathf.Max(-dragStart0, dt); l.start = Ms(dragStart0 + d); l.end = Ms(dragEnd0 + d); }
-                        });
+                            var l = song.lines[dragLine];
+                            EditSong(song, "Drag lyric timing", () =>
+                            {
+                                if (drag == TimelineDrag.Start) l.start = Ms(Mathf.Clamp(dragStart0 + dt, 0f, l.end - LyricSong.MinLineDuration));
+                                else if (drag == TimelineDrag.End) LyricSong.SetLineDuration(l, dragEnd0 + dt - l.start);
+                                else LyricSong.MoveLine(l, dragStart0 + Mathf.Max(-dragStart0, dt));
+                            });
+                        }
                     }
                 }
                 e.Use();
             }
             else if (e.type == EventType.MouseUp && GUIUtility.hotControl == control)
             {
-                if (drag != TimelineDrag.Scrub && drag != TimelineDrag.None) Undo.CollapseUndoOperations(dragGroup);
+                if (drag != TimelineDrag.Scrub && drag != TimelineDrag.None)
+                {
+                    Undo.CollapseUndoOperations(dragGroup);
+                    if (dragDirection && dragChanged) FinishDirectionDrag();
+                }
                 drag = TimelineDrag.None;
                 GUIUtility.hotControl = 0;
                 e.Use();
                 RepaintBoth();
             }
+        }
+
+        // 手動仕上げ drag → the existing manual nudge (ShiftLineTiming), so "AI適用時の値へ戻す" and Undo keep working.
+        // Left edge: direction start (exit start kept). Right edge: display duration (start kept). Body: whole direction (duration kept).
+        // A position that LineTimingValid rejects (appear < 0, exit before appear) is simply not applied.
+        void DragDirection(LyricSong song, float dt)
+        {
+            var l = song.lines[dragLine];
+            float appear = dragStart0, exit = dragEnd0;
+            if (drag == TimelineDrag.Start) appear = Mathf.Min(dragStart0 + dt, dragEnd0 - LyricSong.MinLineDuration);
+            else if (drag == TimelineDrag.End) exit = Mathf.Max(dragEnd0 + dt, dragStart0 + LyricSong.MinLineDuration);
+            else { appear += dt; exit += dt; }
+            float da = Ms(appear) - song.LineAppearTime(l), de = Ms(exit) - song.LineExitTime(l);
+            if (Mathf.Abs(da) < 1e-5f) da = 0f;
+            if (Mathf.Abs(de) < 1e-5f) de = 0f;
+            if ((da == 0f && de == 0f) || !song.LineTimingValid(l, da, de)) return;
+            Undo.RecordObject(song, "Drag direction timing");
+            song.ShiftLineTiming(dragLine, da, de);
+            EditorUtility.SetDirty(song);   // the preview is rebuilt in place from the dirty count (keeps playback)
+            dragChanged = true;
+            RepaintBoth();
+        }
+
+        void FinishDirectionDrag()
+        {
+            var song = performance.tracks[dragTrack].song;
+            AssetDatabase.SaveAssetIfDirty(song);   // same as the numeric timing tab
+            CheckStale();
+            Say("行 " + (dragLine + 1) + " の演出タイミングを調整しました（保存済み・Undo可）。", MessageType.Info);
+        }
+
+        // 手動仕上げ: collapsible waveform timeline above the line list / panel. Same timeline, clock and audio as 素材.
+        void DrawFinishTimeline()
+        {
+            var tracks = TunableTracks();
+            if (tracks.Count == 0) return;
+            EditorGUILayout.BeginVertical(Ui.Card);
+            EditorGUILayout.BeginHorizontal();
+            foldFinishTimeline = EditorGUILayout.Foldout(foldFinishTimeline, "波形タイムライン", true);
+            GUILayout.FlexibleSpace();
+            if (foldFinishTimeline)
+                GUILayout.Label(DirectionEditable
+                    ? new GUIContent("ドラッグ編集: 演出の開始・表示時間", "色のバー = 演出（登場 → 退場開始）、薄い帯 = 消えるまで、背景の薄いバー = 歌詞の開始・終了\n左端: 演出開始　右端: 表示時間　中央: 全体移動")
+                    : new GUIContent("読み取り専用（AI案を仮表示中）", "AI案を適用してから、独立プレビューで「現在の演出を表示」にすると編集できます"), Ui.Muted);
+            EditorGUILayout.EndHorizontal();
+            if (foldFinishTimeline)
+            {
+                HandleLyricKeys();
+                DrawSharedTransport();
+                GUILayout.Space(2);
+                DrawTimeline(tracks, true);
+            }
+            EditorGUILayout.EndVertical();
         }
 
         // ---------- line table ----------
@@ -534,8 +652,8 @@ namespace LyricParticleLive
             }
             using (new EditorGUI.DisabledScope(song.lines.Count == 0))
             {
-                if (GUILayout.Button("開始 ← 再生位置", GUILayout.Height(22))) SetLineStart(song, tuneLine, songNow);
-                if (GUILayout.Button("終了 ← 再生位置", GUILayout.Height(22))) SetLineEnd(song, tuneLine, songNow);
+                if (GUILayout.Button(new GUIContent("開始 ← 再生位置", "選択行を再生位置へ移動（歌唱時間は維持）"), GUILayout.Height(22))) SetLineStart(song, tuneLine, songNow);
+                if (GUILayout.Button(new GUIContent("終了 ← 再生位置", "開始は維持し、歌唱時間を再生位置までに変更"), GUILayout.Height(22))) SetLineLength(song, tuneLine, songNow - song.lines[tuneLine].start);
             }
             GUILayout.FlexibleSpace();
             GUILayout.Label("増減", GUILayout.Width(28));
@@ -551,8 +669,9 @@ namespace LyricParticleLive
             EditorGUILayout.BeginHorizontal();
             GUILayout.Label("#", Ui.Muted, GUILayout.Width(34));
             GUILayout.Label("歌詞", Ui.Muted, GUILayout.MinWidth(80));
-            GUILayout.Label("開始（秒）", Ui.Muted, GUILayout.Width(128));
-            GUILayout.Label("終了（秒）", Ui.Muted, GUILayout.Width(128));
+            GUILayout.Label(new GUIContent("歌唱開始（秒）", "変更すると行全体が移動します（歌唱時間は維持）"), Ui.Muted, GUILayout.Width(128));
+            GUILayout.Label(new GUIContent("歌唱時間（秒）", "開始は維持し、終了が変わります"), Ui.Muted, GUILayout.Width(128));
+            GUILayout.Label("歌唱終了", Ui.Muted, GUILayout.Width(62));
             GUILayout.Label("", GUILayout.Width(50));
             EditorGUILayout.EndHorizontal();
 
@@ -587,10 +706,12 @@ namespace LyricParticleLive
                 float start = EditorGUILayout.DelayedFloatField(l.start, GUILayout.Width(66));
                 if (Mathf.Abs(start - l.start) > 1e-6f) SetLineStart(song, li, start);
                 if (GUILayout.Button("+", GUILayout.Width(20))) SetLineStart(song, li, l.start + step);
-                if (GUILayout.Button("−", GUILayout.Width(20))) SetLineEnd(song, li, l.end - step);
-                float end = EditorGUILayout.DelayedFloatField(l.end, GUILayout.Width(66));
-                if (Mathf.Abs(end - l.end) > 1e-6f) SetLineEnd(song, li, end);
-                if (GUILayout.Button("+", GUILayout.Width(20))) SetLineEnd(song, li, l.end + step);
+                float length = LyricSong.LineDuration(l);
+                if (GUILayout.Button("−", GUILayout.Width(20))) SetLineLength(song, li, length - step);
+                float typedLength = EditorGUILayout.DelayedFloatField(Ms(length), GUILayout.Width(66));
+                if (Mathf.Abs(typedLength - Ms(length)) > 1e-6f) SetLineLength(song, li, typedLength);
+                if (GUILayout.Button("+", GUILayout.Width(20))) SetLineLength(song, li, length + step);
+                GUILayout.Label(ShortClock(l.end), Ui.RowTime, GUILayout.Width(62));
                 if (GUILayout.Button(new GUIContent("▶", LeadIn + "秒前から再生"), GUILayout.Width(24))) { tuneLine = li; PlaySharedFrom(l.start + track.timeOffset - LeadIn); }
                 if (GUILayout.Button(new GUIContent("×", "この行を削除（Undo可）"), GUILayout.Width(22))) { DeleteLine(song, li); EditorGUILayout.EndHorizontal(); break; }
                 EditorGUILayout.EndHorizontal();
