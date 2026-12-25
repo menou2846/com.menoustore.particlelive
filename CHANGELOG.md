@@ -1,5 +1,10 @@
 # Changelog
 
+## [2.0.0-beta.3] - 2026-12-26
+
+- 認証パッケージ `com.menoustore.license` の指定を「1.0.0 ちょうど」から「1.0.0 以上 2.0.0 未満」に変更。1.0.1 へ更新すると競合の警告が出る問題を修正
+- 表示名を `[menotool] Lyric Particle Live 歌詞演出 (要認証)`、リポジトリ名を `menou-store Lyric Particle Live` に変更(パッケージIDとURLは変更なし)
+
 ## [2.0.0-beta.2] - 2026-12-26
 
 FANBOX支援者向けの初回公開版。

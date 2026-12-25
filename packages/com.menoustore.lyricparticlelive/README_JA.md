@@ -1,4 +1,4 @@
-# VPMパッケージ 2.0.0-beta.2（検証用ベータ・FANBOX支援者向け）
+# VPMパッケージ 2.0.0-beta.3（検証用ベータ・FANBOX支援者向け）
 
 **使用にはパスワード認証が必要です。** メニュー `Meno Tools > Lyric Particle Live` のどの項目を選んでも、未認証なら認証ウィンドウが開きます。[FANBOX](https://kannazukimenou.fanbox.cc/)の支援者限定記事のパスワードを入力してください。Color Variant Applier / PhysBone Auto Binder / Folder GUID Duplicator と共通の認証なので、認証済みのPCでは追加の操作は不要です。生成済みのPrefab・アニメーション・FBXは未認証の環境でも表示・再生できます。
 

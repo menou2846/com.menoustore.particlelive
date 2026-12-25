@@ -1,5 +1,5 @@
 {
-  "name": "menou-store Particle Live Listing",
+  "name": "menou-store Lyric Particle Live",
   "author": "menou-store",
   "id": "dev.menou2846.com.menoustore.particlelive",
   "url": "https://raw.githubusercontent.com/menou2846/com.menoustore.particlelive/main/index.json",
@@ -21,6 +21,22 @@
           },
           "url": "https://raw.githubusercontent.com/menou2846/com.menoustore.particlelive/main/Releases/com.menoustore.lyricparticlelive-2.0.0-beta.2.zip",
           "zipSHA256": "849dc3c2f056629114cb99bbce8f3a3cb4e4a979ea3092794e73482b46449aa8"
+        },
+        "2.0.0-beta.3": {
+          "name": "com.menoustore.lyricparticlelive",
+          "version": "2.0.0-beta.3",
+          "displayName": "[menotool] Lyric Particle Live 歌詞演出 (要認証)",
+          "description": "歌詞を行・文字単位に調整し、Timeline用Prefabとアニメーション、厚み付き文字FBXと再生用Prefabを生成するEditor拡張",
+          "unity": "2022.3",
+          "author": {
+            "name": "menou-store",
+            "url": "https://github.com/menou2846"
+          },
+          "vpmDependencies": {
+            "com.menoustore.license": ">=1.0.0 <2.0.0"
+          },
+          "url": "https://raw.githubusercontent.com/menou2846/com.menoustore.particlelive/main/Releases/com.menoustore.lyricparticlelive-2.0.0-beta.3.zip",
+          "zipSHA256": "1c3dfde11c16dc12952964905a55e7f46c100b3a8db3ac52e20c0feca37ac656"
         }
       }
     }

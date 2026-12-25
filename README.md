@@ -6,7 +6,7 @@ menou-store で使用しているパーティクルライブ演出制作用のUn
 
 | | パッケージID | 内容 |
 |---|---|---|
-| 🔒 **FANBOX支援者向け(要パスワード認証)** | `com.menoustore.lyricparticlelive` | **[MenoTool] Lyric Particle Live** — 歌詞を行・文字単位に調整し、Timeline用Prefabとアニメーション、厚み付き文字FBXと再生用Prefabを生成するEditor拡張。詳細は[パッケージ内README_JA.md](packages/com.menoustore.lyricparticlelive/README_JA.md) |
+| 🔒 **FANBOX支援者向け(要パスワード認証)** | `com.menoustore.lyricparticlelive` | **[menotool] Lyric Particle Live 歌詞演出 (要認証)** — 歌詞を行・文字単位に調整し、Timeline用Prefabとアニメーション、厚み付き文字FBXと再生用Prefabを生成するEditor拡張。詳細は[パッケージ内README_JA.md](packages/com.menoustore.lyricparticlelive/README_JA.md) |
 
 **インストールできること**と**機能が使えること**は別です。認証するまでは、メニューを実行しても認証ウィンドウが開くだけで、ツールの機能は動きません。
 
@@ -23,7 +23,7 @@ https://raw.githubusercontent.com/menou2846/com.menoustore.license/main/index.js
 ```
 
 2. ベータ版のため、プレリリースの表示をONにします(ALCOM: `Settings` → `Show Prerelease Packages` / VCC: `Settings` → `Show Pre-release Packages`)。
-3. 対象プロジェクトの管理画面で `[MenoTool] Lyric Particle Live (要認証)` をインストールします。認証用の `com.menoustore.license` は依存パッケージとして自動で入ります。
+3. 対象プロジェクトの管理画面で `[menotool] Lyric Particle Live 歌詞演出 (要認証)` をインストールします。認証用の `com.menoustore.license` は依存パッケージとして自動で入ります。
 
 以前、アクセストークン付きのURL(`api.github.com/...`)で登録していた場合は、その登録を削除してから上のURLを追加してください。
 
@@ -34,7 +34,7 @@ https://raw.githubusercontent.com/menou2846/com.menoustore.license/main/index.js
 3. もう一度メニューを開くと使えます。
 
 - 認証は Color Variant Applier / PhysBone Auto Binder / Folder GUID Duplicator と共通です。同じPCの同じユーザーで認証済みなら、追加の認証は不要です。
-- 認証状態の解除は `menou-store > Reset License Authentication` です(認証パッケージ 1.0.1 以降では `Meno Tools > ライセンス認証をリセット`。上記の全ツールに影響します)。
+- 認証状態の解除は `Meno Tools > ライセンス認証をリセット` です(認証パッケージ 1.0.0 では `menou-store > Reset License Authentication`。上記の全ツールに影響します)。
 - 認証が必要なのは制作ツールの操作だけです。生成済みのPrefab・アニメーション・FBXは、未認証の環境でもそのまま表示・再生できます。
 
 使い方の詳細は[パッケージ内README_JA.md](packages/com.menoustore.lyricparticlelive/README_JA.md)を参照してください。
