@@ -17,7 +17,10 @@ namespace LyricParticleLive
         }
         public Texture2D texture;
         public Group[] lines;
-        public static LyricFontAtlas Build(LyricSong song)
+        public static LyricFontAtlas Build(LyricSong song) { return Build(song, 64); }
+
+        // pixels: the size the glyphs are rasterised at (3.0, GPU lyric only). The CharacterInfo metrics are then in `pixels` units; the caller scales them back to 64.
+        public static LyricFontAtlas Build(LyricSong song, int pixels)
         {
             var result=new LyricFontAtlas {lines=new Group[song.lines.Count]};
             var byKey=new Dictionary<string,Group>();var groups=new List<Group>();var images=new List<Texture2D>();
@@ -46,10 +49,10 @@ namespace LyricParticleLive
                         string all=new string(group.lines.SelectMany(i=>song.lines[i].text).Distinct().ToArray());
                         foreach(char c in all)if(char.IsSurrogate(c)||(!char.IsWhiteSpace(c)&&!font.HasCharacter(c)))
                             throw new InvalidOperationException("フォント「"+(windows?name:font.name)+"」で表示できない文字: "+c);
-                        font.RequestCharactersInTexture(all,64,FontStyle.Normal);
+                        font.RequestCharactersInTexture(all,pixels,FontStyle.Normal);
                         foreach(char c in all)
                         {
-                            CharacterInfo info;if(!font.GetCharacterInfo(c,out info,64,FontStyle.Normal))throw new InvalidOperationException("文字画像を作れません: "+c);
+                            CharacterInfo info;if(!font.GetCharacterInfo(c,out info,pixels,FontStyle.Normal))throw new InvalidOperationException("文字画像を作れません: "+c+(pixels>64?"（文字の解像度 "+pixels+"px ではフォントのテクスチャに収まりません。解像度を下げてください）":""));
                             group.characters[c]=info;
                         }
                         images.Add(Copy(font.material.mainTexture));

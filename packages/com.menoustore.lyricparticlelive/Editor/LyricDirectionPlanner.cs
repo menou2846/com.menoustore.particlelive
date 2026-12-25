@@ -69,7 +69,7 @@ namespace LyricParticleLive
                         var co = new JsonObject();
                         co.Add("index", ci); co.Add("char", line.text[ci].ToString());
                         var style = new JsonObject();
-                        foreach (var f in LyricDirectionSchema.StyleFields) style.Add(f.Name, ToJson(f, Get(c.style, f)));
+                        foreach (var f in LyricDirectionSchema.StyleFields) if (f.InCharacter) style.Add(f.Name, ToJson(f, Get(c.style, f)));
                         co.Add("style", style);
                         chars.Add(co);
                     }
@@ -170,6 +170,15 @@ namespace LyricParticleLive
             return Get(CharStyle(song, line, ci), f);
         }
 
+        // The resolved values of one line in the JSON form of lines[].style (prompt reference for a limited re-proposal: what the line looks like now).
+        internal static JsonObject ResolvedLineStyle(LyricSong song, LyricLine line)
+        {
+            var style = new JsonObject();
+            foreach (var f in LyricDirectionSchema.StyleFields) style.Add(f.Name, ToJson(f, LineValue(song, line, f)));
+            foreach (var f in LyricDirectionSchema.LayoutFields) style.Add(f.Name, ToJson(f, LineValue(song, line, f)));
+            return style;
+        }
+
         // ---------- plan ----------
 
         public static DirectionPlan Plan(LyricSong song, DirectionDoc doc)
@@ -189,6 +198,7 @@ namespace LyricParticleLive
                 BuildChanges(song, clone, doc, plan);
                 SelfCheck(song, clone, doc, plan);
                 TimingCheck(song, clone, plan);
+                MotionCheck(clone, doc, plan);
             }
             catch (Exception ex) { plan.Errors.Add("内部エラー: " + ex.Message); }
             finally { if (clone != null) UnityEngine.Object.DestroyImmediate(clone); }
@@ -396,6 +406,31 @@ namespace LyricParticleLive
                 if (start < 0 || end <= start) return true;
             }
             return false;
+        }
+
+        // Motion Engine 2.0: comfort warnings for the lines this document writes (never an error: the values are inside the schema ranges).
+        static void MotionCheck(LyricSong clone, DirectionDoc doc, DirectionPlan plan)
+        {
+            foreach (var dl in doc.Lines)
+            {
+                var line = clone.lines[dl.Index]; var s = clone.LineStyle(line);
+                bool wrote = dl.Ops.Any(o => o.Field.Name == "entrance" || o.Field.Name == "entryOffset" || o.Field.Name == "enter" || o.Field.Name == "enterEase" || o.Field.Name.StartsWith("pulse", StringComparison.Ordinal) || o.Field.Name == "exitStagger");
+                if (!wrote) continue;
+                string label = LineLabel(dl.Index, line);
+                if (s.entrance == LyricMotion.EntranceFly)
+                {
+                    float distance = s.entryOffset.magnitude, speed = distance / Mathf.Max(.01f, s.enter);
+                    if (distance < .05f) plan.Warnings.Add(label + ": flyIn の entryOffset がほぼ0です。その場でフェードして現れます。");
+                    else if (speed > LyricDirectionSchema.ComfortEntrySpeed)
+                        plan.Warnings.Add(label + ": 登場が速すぎます（" + distance.ToString("0.#", CultureInfo.InvariantCulture) + "m を " + s.enter.ToString("0.##", CultureInfo.InvariantCulture) + "秒 = 約" + speed.ToString("0", CultureInfo.InvariantCulture) + "m/秒）。VRでは " + LyricDirectionSchema.ComfortEntrySpeed + "m/秒以下が目安です。enter を長くするか距離を短くしてください。");
+                }
+                else if (dl.Ops.Any(o => o.Field.Name == "entryOffset" || o.Field.Name == "entrySpin" || o.Field.Name == "entryScale"))
+                    plan.Warnings.Add(label + ": entryOffset / entrySpin / entryScale は entrance が flyIn のときだけ使われます。");
+                if (s.pulseTime > 0 && s.pulseTime < .15f && s.pulseScale != 1) plan.Warnings.Add(label + ": pulseTime が短すぎます（" + s.pulseTime.ToString("0.##", CultureInfo.InvariantCulture) + "秒）。点滅のように見えるため 0.2 秒以上にしてください。");
+                if (s.pulseTime > 0 && s.pulseAt + .01f < s.enter) plan.Warnings.Add(label + ": pulseAt が登場時間（enter）より前です。強調は登場が終わってから始まります。");
+                float hold = line.end + s.endOffset - (line.start + s.delay) - s.enter;
+                if ((s.enterEase == 5 || s.enterEase == 6) && hold < .4f) plan.Warnings.Add(label + ": overshoot / bounce の後に読む時間がほとんどありません（保持 " + hold.ToString("0.##", CultureInfo.InvariantCulture) + "秒）。");
+            }
         }
 
         static void TimingCheck(LyricSong song, LyricSong clone, DirectionPlan plan)

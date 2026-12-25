@@ -54,7 +54,7 @@ Unity上でのウィンドウの描画・操作、Undo/Redoの実動作、`Asset
 Unity上部の `Meno Tools > Lyric Particle Live` は、普段の制作を優先し次のように分類しています。
 
 - **AI Director（統合制作）**: show/1によるプロンプト作成→回答検証→一括適用→Prefab出力（推奨）。
-- **Performance（複数トラック） / AI Director ライブプレビュー**: トラックと再生確認の入口（旧「歌詞エディター」「プレビュー」はAI Directorへ統合して廃止）。
+- **AI Director ライブプレビュー**: 再生確認の入口（旧「歌詞エディター」「プレビュー」「Performance（複数トラック）」メニューはAI Directorへ統合して廃止。トラックの追加・編集はAI Director「素材 → トラック管理」から）。
 - **詳細ツール**: 旧AI Director（mood/1、互換用）、演出JSON、GPU出力、Typography、Visual、Particle Fusion、Spatial FXの個別ツールと設定アセット作成。
 - **サンプル・検証**: 各種デモ生成、比較用出力（既存Assetの意図しない上書きをしないよう、従来どおりの処理を使用）。
 - **ユーティリティ**: 生成済みFBXのRead/Write修復。

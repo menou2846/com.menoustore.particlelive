@@ -33,6 +33,41 @@ static class ShowExportTests
         PlacementTests();
         ClipTests();
         SpatialLengthTests();
+        CenterTests();
+        LyricFileTests();
+    }
+
+    // LRC / TXT export: singing start only, start order (ties in line order), invalid times named not fixed, re-import gives the same lines.
+    static void LyricFileTests()
+    {
+        var lines = new List<LyricLine>
+        {
+            new LyricLine { text = "時間 Time!", start = 21.5f, end = 24.25f },
+            new LyricLine { text = "first", start = 1.234f, end = 9 },
+            new LyricLine { text = "tie-a", start = 5, end = 6 },
+            new LyricLine { text = "tie-b", start = 5, end = 7 },
+            new LyricLine { text = "bad", start = float.NaN },
+            new LyricLine { text = "   ", start = 8 },
+            new LyricLine { text = "long", start = 3725.5f },
+        };
+        var w = new List<string>();
+        string lrc = LyricSong.ToLrc(lines, 0, w);
+        T.Ok(lrc == "[00:01.23]first\n[00:05.00]tie-a\n[00:05.00]tie-b\n[00:21.50]時間 Time!\n[62:05.50]long\n", "lrc: [mm:ss.xx] by start, ties in line order, start only (" + lrc.Replace("\n", "|") + ")");
+        T.Ok(w.Count == 3 && w.Any(x => x.Contains("5行目") && x.Contains("補正していません")) && w.Any(x => x.Contains("6行目")) && w.Any(x => x.Contains("開始時刻順")), "lrc: invalid time / empty line / reordering are warned, not corrected");
+        T.Ok(LyricSong.ToLrc(lines.Take(2).ToList(), .5f, null).StartsWith("[00:01.73]first"), "lrc: the Performance time offset only when asked");
+        var back = LyricSong.ParsePasted(lrc, 0);
+        T.Ok(back.Count == 5 && back[3].text == "時間 Time!" && Math.Abs(back[3].start - 21.5f) < .006f && Math.Abs(back[0].start - 1.23f) < .006f, "lrc: re-import with the existing importer gives the same lines and starts");
+        T.Ok(LyricSong.ToText(lines, new List<string>()) == "bad\nfirst\ntie-a\ntie-b\n時間 Time!\nlong\n", "txt: lyrics only, same order (a line without a valid time is kept in TXT)");
+    }
+
+    // The integrated export moves this point to the Prefab origin: the middle of all glyph rest points (track offset / scale applied).
+    static void CenterTests()
+    {
+        var a = new LyricGpuGlyph { rest = new Vector3(-1, 0, 0), trackOffset = new Vector3(0, 2, 1), trackScale = 1 };
+        var b = new LyricGpuGlyph { rest = new Vector3(2, 1, 0), trackOffset = new Vector3(0, 2, 1), trackScale = 2 };
+        var c = LyricShowExportPlan.LyricCenter(new[] { a, b });
+        T.Ok(Near(c, new Vector3(1.5f, 3f, 1f)), "lyric centre: middle of the rest box with track offset / scale (" + c.x + "," + c.y + "," + c.z + ")");
+        T.Ok(Near(LyricShowExportPlan.LyricCenter(new LyricGpuGlyph[0]), Vector3.zero), "lyric centre: no glyphs = origin (nothing moves)");
     }
 
     static void CheckTests()
@@ -48,7 +83,7 @@ static class ShowExportTests
         // not applied / not validated / invalid answers are not exported as if they were fine
         var fresh = ShowTests.MakeRig();
         var unapplied = LyricShowExportPlan.Check(Input(fresh, Plan(fresh, ShowTests.Valid(fresh))));
-        T.Ok(!unapplied.CanExport && HasError(unapplied, "未適用の変更"), "export check: changes that are still unapplied block the output");
+        T.Ok(unapplied.CanExport && unapplied.Warnings.Any(w => w.Contains("未適用の変更") && w.Contains("現在の演出のみ")), "export check: unapplied AI changes warn but the current show can still be exported");
         T.Ok(!LyricShowExportPlan.Check(Input(r, null, true)).CanExport && HasError(LyricShowExportPlan.Check(Input(r, null, true)), "未検証"), "export check: an answer that was not validated blocks the output");
         var noJson = LyricShowExportPlan.Check(Input(r, null, false));
         T.Ok(noJson.CanExport && noJson.Warnings.Any(w => w.Contains("AI演出が適用済みかどうかは確認できません")), "export check: without an AI answer the output is allowed but says the AI show cannot be confirmed");

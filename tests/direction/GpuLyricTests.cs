@@ -453,7 +453,7 @@ static class GpuLyricTests
         bool slots = true; for (int k = 0; k < LyricGpuFormat.TexelsPerGlyph; k++) if (!s.Contains("Texel(id, " + k + ")")) slots = false;
         T.Ok(slots && !s.Contains("Texel(id, " + LyricGpuFormat.TexelsPerGlyph + ")"), "gpu shader: reads exactly texel slots 0..11");
         T.Ok(s.Contains("float3 Direction(") && s.Contains("float3 RotateEuler(") && s.Contains("float3 Helix(") && s.Contains("12.31") && s.Contains("5.17") && s.Contains("8.91") && s.Contains("* 137"), "gpu shader: carries the same helper functions / constants as LyricGpuEval");
-        T.Ok(s.Contains(".92") && s.Contains("* .35") && s.Contains("pow(1 - intro, 3)"), "gpu shader: CharacterScatter constants");
+        T.Ok(s.Contains(".92") && s.Contains("* .35") && s.Contains("pow(1 - t, 3)") && s.Contains("float EnterEase(int id, float t)"), "gpu shader: CharacterScatter constants");
         T.Ok(!s.Contains("#pragma geometry") && !s.Contains("#pragma hull") && !s.Contains("ComputeBuffer") && !s.Contains("StructuredBuffer") && !s.Contains("#pragma target 5"), "gpu shader: plain vertex/fragment only (no geometry / compute / structured buffers)");
         int open = s.Count(c => c == '{'), close = s.Count(c => c == '}'), po = s.Count(c => c == '('), pc = s.Count(c => c == ')');
         T.Ok(open == close && po == pc, "gpu shader: balanced braces and parentheses");
@@ -467,7 +467,7 @@ static class GpuLyricTests
         // the new files must not be referenced by, nor replace, the legacy shaders (names / ids unchanged)
         string dir = "../../packages/com.menoustore.lyricparticlelive/Shaders/";
         T.Ok(File.ReadAllText(dir + "LyricTiles.shader").Contains("\"LyricParticleLive/Glyph Scatter PC\"") && File.ReadAllText(dir + "CharacterScatter.shader").Contains("\"LyricParticleLive/Character Scatter\""), "existing shaders keep their names");
-        T.Ok(CharacterStyle.EntranceNames.Length == 14 && CharacterStyle.ExitNames.Length == 10 && LyricMotion.PathHelix == 4, "existing ids unchanged");
+        T.Ok(CharacterStyle.EntranceNames.Length == 15 && LyricDirectionSchema.EntranceIds.Length == 15 && LyricDirectionSchema.EntranceIds[13] == "neonOn" && LyricDirectionSchema.EntranceIds[LyricMotion.EntranceFly] == "flyIn" && CharacterStyle.ExitNames.Length == 10 && LyricMotion.PathHelix == 4, "existing ids unchanged");
     }
 
     public static void Run()
@@ -480,5 +480,42 @@ static class GpuLyricTests
         MetricTests();
         ShaderTextTests();
         ExistingUntouchedTests();
+        EchoTests();
+    }
+
+    // 2.1 Phase 2A: display-only Echo copies of one line; every other glyph and the source line stay as they were.
+    static void EchoTests()
+    {
+        LyricSong en, ja;
+        var plain = Layout(Demo(out en, out ja));
+        var echo = new LyricEchoCopy { track = 0, line = 1, offset = new Vector3(1, .5f, 2), scale = 1.5f, delay = .3f, alpha = .25f };
+        var withEcho = Layout(Demo(out en, out ja), new LyricGpuBuildOptions { echoes = new List<LyricEchoCopy> { echo, echo } });
+        var src = plain.glyphs.Where(g => g.planTrack == 0 && g.line == 1).ToList();
+        var copies = withEcho.glyphs.Where(g => g.echo).ToList();
+        T.Ok(src.Count > 0 && copies.Count == 2 * src.Count && withEcho.glyphs.Count == plain.glyphs.Count + copies.Count, "echo: 2 copies of the line only (" + copies.Count + " / " + src.Count + ")");
+        var real = withEcho.glyphs.Where(g => !g.echo).ToList();
+        bool same = real.Count == plain.glyphs.Count;
+        for (int i = 0; same && i < real.Count; i++) same = real[i].rest == plain.glyphs[i].rest && real[i].start == plain.glyphs[i].start && real[i].color == plain.glyphs[i].color && real[i].scale == plain.glyphs[i].scale;
+        T.Ok(same, "echo: the real glyphs are unchanged");
+        var a = src[0]; var k = copies[0];
+        T.Ok(Math.Abs(k.start - Math.Min(a.start + .3f, a.end - .1f)) < 1e-4f && k.end == a.end && Math.Abs(k.color.a - a.color.a * .25f) < 1e-4f && Math.Abs(k.scale.x - a.scale.x * 1.5f) < 1e-4f, "echo: later start, same exit, fainter, larger");
+        T.Ok(withEcho.groups.Sum(g => g.glyphs.Count) == withEcho.glyphs.Count && withEcho.glyphs.IndexOf(copies[0]) == 0, "echo: copies are grouped and drawn first (behind)");
+        T.Ok(LyricShowExportPlan.LyricCenter(withEcho.glyphs) == LyricShowExportPlan.LyricCenter(plain.glyphs), "echo: the Prefab anchor ignores the copies");
+        var none = Layout(Demo(out en, out ja), new LyricGpuBuildOptions { echoes = new List<LyricEchoCopy> { new LyricEchoCopy { track = 0, line = 999 } } });
+        T.Ok(none.glyphs.Count == plain.glyphs.Count, "echo: an unknown line adds nothing");
+
+        // 2.1 Phase 2B: the copies saved on a typography line (track index -> plan slot), on/off, and the old asset without echo
+        var perf = Demo(out en, out ja);
+        var ty = ScriptableObject.CreateInstance<LyricTypographySettings>(); ty.performance = perf;
+        var noEcho = Layout(perf, new LyricGpuBuildOptions { typography = ty });
+        var entry = new LyricLineLayout { trackIndex = 0, lineIndex = 1, echoEnabled = true, echoes = new List<LyricEchoCopy> { LyricEchoCopy.Default(0), LyricEchoCopy.Default(1) } };
+        ty.lines.Add(entry);
+        var stored = Layout(perf, new LyricGpuBuildOptions { typography = ty });
+        var sc = stored.glyphs.Where(g => g.echo).ToList();
+        bool realSame = stored.glyphs.Where(g => !g.echo).Select(g => g.rest).SequenceEqual(noEcho.glyphs.Select(g => g.rest));
+        T.Ok(sc.Count == 2 * src.Count && sc.All(g => g.planTrack == 0 && g.line == 1) && realSame, "echo: copies saved on the typography line are drawn; the real glyphs keep their places (" + sc.Count + ")");
+        entry.echoEnabled = false;
+        T.Ok(Layout(perf, new LyricGpuBuildOptions { typography = ty }).glyphs.Count == noEcho.glyphs.Count, "echo: switched off = nothing added (copies kept on the line)");
+        T.Ok(noEcho.glyphs.Count == plain.glyphs.Count && noEcho.glyphs.Select(g => g.rest).SequenceEqual(plain.glyphs.Select(g => g.rest)), "echo: a typography asset without echo lays out exactly as before");
     }
 }

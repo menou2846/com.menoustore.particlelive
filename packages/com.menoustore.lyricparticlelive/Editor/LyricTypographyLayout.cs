@@ -101,6 +101,7 @@ namespace LyricParticleLive
             g.rotation = (r * LyricMat3.FromEuler(g.rotation)).ToEuler();
             g.move = r.Apply(g.move * s);
             g.exitDirection = r.Apply(g.exitDirection);
+            g.entryOffset = r.Apply(g.entryOffset);
             g.pathRotation = (r * LyricMat3.FromEuler(g.pathRotation)).ToEuler();
             g.radius *= s; g.entryDistance *= s; g.drift *= s; g.jitter *= s;
         }

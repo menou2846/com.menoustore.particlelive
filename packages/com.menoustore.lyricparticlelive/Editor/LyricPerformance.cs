@@ -68,11 +68,13 @@ namespace LyricParticleLive
             return track;
         }
 
-        // Initial layout: original = centre / large, translation = below / small (subtitle-like).
+        // Initial layout: original = centre, translation = below and slightly smaller (subtitle-like pair).
+        // New tracks only (stored values are never changed). Translation used to start at 0.6, which made a second language about half the
+        // size of the original and hard to read from the audience; original and translation now start as a readable pair (1.0 / 0.9).
         public static void ApplyRoleDefaults(LyricTrack t)
         {
-            if (t.role == LyricTrackRole.Original) { t.positionOffset = new Vector3(0, .15f, 0); t.scale = 1.2f; if (string.IsNullOrEmpty(t.language)) t.language = "en"; }
-            else if (t.role == LyricTrackRole.Translation) { t.positionOffset = new Vector3(0, -.3f, 0); t.scale = .6f; if (string.IsNullOrEmpty(t.language)) t.language = "ja"; }
+            if (t.role == LyricTrackRole.Original) { t.positionOffset = new Vector3(0, .15f, 0); t.scale = 1f; if (string.IsNullOrEmpty(t.language)) t.language = "en"; }
+            else if (t.role == LyricTrackRole.Translation) { t.positionOffset = new Vector3(0, -.3f, 0); t.scale = .9f; if (string.IsNullOrEmpty(t.language)) t.language = "ja"; }
             else { t.positionOffset = new Vector3(0, 0, 0); t.scale = 1; }
         }
 

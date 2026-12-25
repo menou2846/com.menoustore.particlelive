@@ -36,7 +36,9 @@ namespace LyricParticleLive
         public bool HasVisual { get { foreach (var g in glyphs) if (g.visual != null) return true; return false; } }
         public bool HasDust { get { foreach (var g in glyphs) if (g.visual != null && g.visual.UsesDust) return true; return false; } }
         public bool HasBoost { get { foreach (var g in glyphs) if (g.visual != null && g.visual.UsesBoost) return true; return false; } }
-        public int TexelsPerGlyph { get { return HasBoost ? LyricGpuFormat.TexelsPerGlyphBoost : HasDust ? LyricGpuFormat.TexelsPerGlyphDust : HasVisual ? LyricGpuFormat.TexelsPerGlyphVisual : LyricGpuFormat.TexelsPerGlyph; } }   // data texture width
+        public bool HasMotion2 { get { foreach (var g in glyphs) if (g.UsesMotion2) return true; return false; } }
+        public int TexelsPerGlyph { get { return BaseTexels + (HasMotion2 ? LyricGpuFormat.MotionTexels : 0); } }
+        public int BaseTexels { get { return HasBoost ? LyricGpuFormat.TexelsPerGlyphBoost : HasDust ? LyricGpuFormat.TexelsPerGlyphDust : HasVisual ? LyricGpuFormat.TexelsPerGlyphVisual : LyricGpuFormat.TexelsPerGlyph; } }   // data texture width
         public Vector3 boundsMin, boundsMax;
         public int VertexCount { get { return vertices == null ? 0 : vertices.Length; } }
         public int TriangleCount { get { return indices == null ? 0 : indices.Length / 3; } }
@@ -73,8 +75,55 @@ namespace LyricParticleLive
                     LayoutLine(result, warned, pt, tp, song, li, fonts, options, typography, visual);
             }
             if (result.glyphs.Count == 0) throw new InvalidOperationException("表示できる文字がありません。");
+            var echoes = StoredEchoes(plan, options);
+            if (echoes.Count > 0) AddEchoes(result, echoes);
             Group(result, plan, options);
             return result;
+        }
+
+        // 2.1 Phase 2B: the build option list plus the copies saved on the typography lines (track index -> plan slot; a skipped track adds nothing).
+        static List<LyricEchoCopy> StoredEchoes(LyricPerformanceExportPlan plan, LyricGpuBuildOptions options)
+        {
+            var list = new List<LyricEchoCopy>();
+            if (options.echoes != null) list.AddRange(options.echoes);
+            if (options.typography == null || options.typography.lines == null) return list;
+            foreach (var l in options.typography.lines)
+            {
+                if (l == null || !l.HasEcho) continue;
+                int pt = plan.tracks.FindIndex(t => t.trackIndex == l.trackIndex);
+                if (pt < 0) continue;
+                for (int n = 0; n < l.echoes.Count && n < LyricEchoCopy.MaxCopies; n++)
+                    if (l.echoes[n] != null) { var c = l.echoes[n].Copy(); c.track = pt; c.line = l.lineIndex; list.Add(c); }
+            }
+            return list;
+        }
+
+        // 2.1 Phase 2A: faint copies of finished glyphs (typography already baked). Same motion and exit as the main line, a later start,
+        // no flash / boosts / mid-line burst. Inserted first so they are drawn behind the main text in the same mesh.
+        static void AddEchoes(LyricGpuLayoutResult result, List<LyricEchoCopy> echoes)
+        {
+            var copies = new List<LyricGpuGlyph>();
+            foreach (var e in echoes)
+            {
+                if (e == null) continue;
+                var src = result.glyphs.FindAll(x => x.planTrack == e.track && x.line == e.line);
+                if (src.Count == 0) continue;
+                Vector3 lo = src[0].rest, hi = lo;
+                foreach (var g in src) { lo = Vector3.Min(lo, g.rest); hi = Vector3.Max(hi, g.rest); }
+                var c = (lo + hi) * .5f;
+                foreach (var g in src)
+                {
+                    var k = g.Clone(); k.echo = true;
+                    k.rest = c + (g.rest - c) * e.scale + e.offset / g.trackScale;
+                    k.scale = g.scale * e.scale;
+                    k.start = Mathf.Min(g.start + e.delay, g.end - .1f);
+                    k.color.a = g.color.a * Mathf.Clamp01(e.alpha);
+                    k.rebuildStart = 0; k.rebuildSeconds = 0;
+                    if (g.visual != null) { k.visual = g.visual.Clone(); k.visual.flash = 0; k.visual.arriveBoost = k.visual.burstBoost = k.visual.exitBoost = k.visual.stateDust = 0; }
+                    copies.Add(k);
+                }
+            }
+            result.glyphs.InsertRange(0, copies);
         }
 
         static LyricLine CloneLine(LyricLine source)
@@ -100,7 +149,8 @@ namespace LyricParticleLive
         {
             float[] values = { s.height, s.proportions.x, s.proportions.y, s.offset.x, s.offset.y, s.offset.z, s.rotation.x, s.rotation.y, s.rotation.z,
                 s.exitDirection.x, s.exitDirection.y, s.exitDirection.z, s.move.x, s.move.y, s.move.z, s.delay, s.endOffset, s.enter, s.scatterTime, s.scatterDistance, s.drift, s.brightness,
-                s.curveA.x, s.curveA.y, s.curveA.z, s.curveB.x, s.curveB.y, s.curveB.z, s.pathRotation.x, s.pathRotation.y, s.pathRotation.z, s.radius, s.turns, s.entryDistance, s.jitter, s.frequency, s.glitch, s.warp, s.pathStrength };
+                s.curveA.x, s.curveA.y, s.curveA.z, s.curveB.x, s.curveB.y, s.curveB.z, s.pathRotation.x, s.pathRotation.y, s.pathRotation.z, s.radius, s.turns, s.entryDistance, s.jitter, s.frequency, s.glitch, s.warp, s.pathStrength,
+                s.entryOffset.x, s.entryOffset.y, s.entryOffset.z, s.entrySpin.x, s.entrySpin.y, s.entrySpin.z, s.entryScale, s.pulseAt, s.pulseTime, s.pulseScale, s.exitStagger };
             foreach (var v in values) if (!Finite(v)) throw new InvalidOperationException("文字サイズは1mm以上、縦横倍率・時間は正の数、散る距離は0以上にしてください。");
             if (s.height < .001f || s.proportions.x <= 0 || s.proportions.y <= 0 || s.enter <= 0 || s.scatterTime <= 0 || s.scatterDistance < 0)
                 throw new InvalidOperationException("文字サイズは1mm以上、縦横倍率・時間は正の数、散る距離は0以上にしてください。");
@@ -128,6 +178,7 @@ namespace LyricParticleLive
             float x = -width / 2;
             int staggerOrder = line.customStyle ? line.staggerOrder : song.staggerOrder;
             float gap = Mathf.Min(stagger, Mathf.Max(0, line.end - line.start - song.LineStyle(line).enter) / Mathf.Max(1, count - 1));
+            float exitGap = LyricMotion.ExitGap(song.LineStyle(line).exitStagger, count);   // Motion 2.0: the characters leave one after another (0 = together, as before)
             var vis = visual == null ? null : visual.Entry(tp.trackIndex, li);
             if (vis != null) LyricVisualContext.CheckChars(vis, count, tp.track.name + " " + (li + 1) + "行目：");
             var typo = typography == null ? null : PrepareTypography(result, warned, typography, tp, song, line, li, metrics, spacing);
@@ -149,7 +200,7 @@ namespace LyricParticleLive
                 x += m.advance / LyricGpuFormat.Pixels * s.height * s.proportions.x + spacing;
                 if (char.IsWhiteSpace(c) || !m.hasImage) continue;
 
-                float start = line.start + LyricMotion.StaggerSlot(ci, count, staggerOrder) * gap + s.delay, end = line.end + s.endOffset;
+                float start = line.start + LyricMotion.StaggerSlot(ci, count, staggerOrder) * gap + s.delay, end = line.end + s.endOffset + LyricMotion.StaggerSlot(ci, count, staggerOrder) * exitGap;
                 if (start < 0 || end <= start) throw new InvalidOperationException((li + 1) + "行目「" + c + "」の終了は開始より後、開始は0以上にしてください。");
                 Warn(result, warned, tp, li, s);
 
@@ -168,8 +219,17 @@ namespace LyricParticleLive
                     trackOffset = tp.positionOffset, trackScale = tp.scale,
                     color = new Color(s.color.r * s.brightness, s.color.g * s.brightness, s.color.b * s.brightness, s.color.a),
                     div = options.divisions > 0 ? options.divisions : song.divisions,
-                    meshW = (m.maxX - m.minX) / LyricGpuFormat.Pixels, meshH = (m.maxY - m.minY) / LyricGpuFormat.Pixels, metrics = m
+                    meshW = (m.maxX - m.minX) / LyricGpuFormat.Pixels, meshH = (m.maxY - m.minY) / LyricGpuFormat.Pixels, metrics = m,
+                    entryOffset = s.entryOffset, entrySpin = s.entrySpin, entryScale = Mathf.Clamp(s.entryScale, .01f, 8f),
+                    enterEase = Mathf.Clamp(s.enterEase, 0, LyricMotion.EnterEaseNames.Length - 1), exitEase = Mathf.Clamp(s.exitEase, 0, LyricMotion.ExitEaseNames.Length - 1)
                 };
+                if (s.pulseTime > 0 && s.pulseScale != 1)
+                {
+                    // the emphasis never starts before the glyph has arrived and is over when it starts to leave
+                    g.pulseStart = Mathf.Max(g.start + Mathf.Min(g.enter, g.end - g.start), g.start + s.pulseAt);
+                    g.pulseSeconds = Mathf.Min(s.pulseTime, g.end - g.pulseStart); g.pulseScale = Mathf.Clamp(s.pulseScale, .2f, 4f);
+                    if (g.pulseSeconds < .03f) { g.pulseSeconds = 0; g.pulseScale = 1; }
+                }
                 if (!LyricGpuFormat.ExitSupported(g.exit)) g.exit = 1;
                 if (typo != null) { g.scale = g.scale * typo.emphasis[ci]; LyricTypographyContext.Bake(g, typo); }
                 if (vis != null && LyricVisualContext.Apply(g, vis, s.color, s.brightness)) Once(result, warned, tp, li, "glowEnd", "発光終了が文字の消失完了より後になっているため、消失完了に合わせました");
@@ -316,14 +376,17 @@ namespace LyricParticleLive
 
         static void BuildTexels(LyricGpuGroup group)
         {
-            int stride = group.TexelsPerGlyph * 4;
-            group.texels = new float[group.glyphs.Count * stride];
+            // stride = the width without the Motion 2.0 texels (they follow at the end of each row); row = the whole row
+            bool motion2 = group.HasMotion2;
+            int stride = group.BaseTexels * 4, row = group.TexelsPerGlyph * 4;
+            group.texels = new float[group.glyphs.Count * row];
             foreach (var g in group.glyphs)
             {
-                WriteTexels(g, group.texels, g.idInGroup * stride);
-                if (stride > LyricGpuFormat.TexelsPerGlyph * 4) WriteVisualTexels(g, group.texels, g.idInGroup * stride + LyricGpuFormat.TexelsPerGlyph * 4);
-                if (stride > LyricGpuFormat.TexelsPerGlyphVisual * 4) WriteDustTexels(g, group.texels, g.idInGroup * stride + LyricGpuFormat.TexelsPerGlyphVisual * 4);
-                if (stride > LyricGpuFormat.TexelsPerGlyphDust * 4) WriteBoostTexels(g, group.texels, g.idInGroup * stride + LyricGpuFormat.TexelsPerGlyphDust * 4);
+                WriteTexels(g, group.texels, g.idInGroup * row);
+                if (stride > LyricGpuFormat.TexelsPerGlyph * 4) WriteVisualTexels(g, group.texels, g.idInGroup * row + LyricGpuFormat.TexelsPerGlyph * 4);
+                if (stride > LyricGpuFormat.TexelsPerGlyphVisual * 4) WriteDustTexels(g, group.texels, g.idInGroup * row + LyricGpuFormat.TexelsPerGlyphVisual * 4);
+                if (stride > LyricGpuFormat.TexelsPerGlyphDust * 4) WriteBoostTexels(g, group.texels, g.idInGroup * row + LyricGpuFormat.TexelsPerGlyphDust * 4);
+                if (motion2) WriteMotionTexels(g, group.texels, g.idInGroup * row + stride);
             }
         }
 
@@ -348,6 +411,19 @@ namespace LyricParticleLive
             Array.Copy(t, 0, d, o, t.Length);
         }
 
+        // Motion Engine 2.0: the MotionTexels texels at the end of the row (see LyricGpuFormat).
+        public static void WriteMotionTexels(LyricGpuGlyph g, float[] d, int o)
+        {
+            float[] t =
+            {
+                g.entryOffset.x, g.entryOffset.y, g.entryOffset.z, g.enterEase + 8 * g.exitEase,
+                g.pulseStart, g.pulseSeconds, g.pulseScale, 0,
+                g.entrySpin.x, g.entrySpin.y, g.entrySpin.z, g.entryScale,
+                0, 0, 0, 0
+            };
+            Array.Copy(t, 0, d, o, t.Length);
+        }
+
         // Texels 12..17 of the glyph (see LyricGpuFormat). A glyph without a visual gets the neutral values: the shader then draws it like the legacy path.
         public static void WriteVisualTexels(LyricGpuGlyph g, float[] d, int o)
         {
@@ -356,7 +432,7 @@ namespace LyricParticleLive
             float[] t =
             {
                 v.glow, v.core, v.halo, v.haloWidth,
-                v.coreWhite, v.fillOpacity, v.outlineWidth, v.style,
+                v.coreWhite, v.fillOpacity, v.outlineWidth, LyricGlowEval.PackStyle(v),
                 v.outlineColor.r, v.outlineColor.g, v.outlineColor.b, LyricGlowEval.PackPadFar(g.pad, g.visual),
                 v.glowDelay, v.glowIn, v.glowEnd, v.glowOut,
                 v.flash, v.flashSeconds, g.meshW, g.meshH,
@@ -391,10 +467,11 @@ namespace LyricParticleLive
                 float move = g.move.magnitude;
                 float path = g.path == 4 ? move + 2 * g.radius * Mathf.Max(1, g.pathStrength) : g.path == 2 || g.path == 3 ? move + 2 * g.radius : move;
                 float entrance = g.entrance == 0 ? .3f : g.entrance == 1 || g.entrance == 5 || g.entrance == 6 ? .5f : g.entrance == 4 ? .8f : g.entrance == 7 ? .2f
-                    : g.entrance == 8 ? 1.75f * g.entryDistance : 0;                       // |Direction| <= sqrt(3)
+                    : g.entrance == 8 ? 1.75f * g.entryDistance : g.entrance == LyricMotion.EntranceFly ? 1.3f * g.entryOffset.magnitude : 0;   // |Direction| <= sqrt(3); flyIn: overshoot / bounce stay inside 1.3 x
                 float exit = g.exit == 3 ? .7f : g.exit == 4 || g.exit == 7 || g.exit == 8 ? .8f : g.exit == 6 ? 1.2f : g.exit == 9 ? g.exitDirection.magnitude : 0;
                 float displacement = path + entrance + exit + g.drift + g.jitter * 1.75f;
-                float local = (Mathf.Sqrt(g.QuadW * g.QuadW + g.QuadH * g.QuadH) / 2 + g.distance * 1.8f) * Mathf.Max(g.scale.x, Mathf.Max(g.scale.y, g.scale.z)) * 1.5f;
+                float local = (Mathf.Sqrt(g.QuadW * g.QuadW + g.QuadH * g.QuadH) / 2 + g.distance * 1.8f) * Mathf.Max(g.scale.x, Mathf.Max(g.scale.y, g.scale.z)) * 1.5f
+                    * Mathf.Max(1, Mathf.Max(g.entrance == LyricMotion.EntranceFly ? g.entryScale : 1, g.pulseSeconds > 0 ? g.pulseScale : 1));
                 float reach = (displacement + local) * g.trackScale;
                 var c = g.trackOffset + g.rest * g.trackScale;
                 var lo = new Vector3(c.x - reach, c.y - reach, c.z - reach); var hi = new Vector3(c.x + reach, c.y + reach, c.z + reach);

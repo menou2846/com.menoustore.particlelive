@@ -251,6 +251,8 @@ static class Program
         InkEmissionTests.Run();
         ShowTests.Run();
         ComposeTests.Run();
+        GuardTests.Run();
+        MotionEngineTests.Run();
         ShowExportTests.Run();
         CreativeGuideTests.Run();
         MotionKnowledgeTests.Run();

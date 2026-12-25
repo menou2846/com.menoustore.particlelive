@@ -376,7 +376,7 @@ static class VisualTests
         string s = File.ReadAllText(path);
         bool slots = true; for (int k = 12; k < LyricGpuFormat.TexelsPerGlyphBoost; k++) if (!s.Contains("VisData(id, " + k + ")")) slots = false;
         T.Ok(slots && !s.Contains("VisData(id, " + LyricGpuFormat.TexelsPerGlyphBoost + ")") && !s.Contains("Texel(id, 12)"), "visual shader: glow / dust / boost texels 12..20 are read through VisData, nothing beyond");
-        T.Ok(s.Contains("_GlyphData_TexelSize.z > 12.5") && LyricGpuFormat.TexelsPerGlyph == 12, "visual shader: width of the data texture switches the glow data on");
+        T.Ok(s.Contains("bool wide = baseW > 12.5") && LyricGpuFormat.TexelsPerGlyph == 12, "visual shader: width of the data texture switches the glow data on");
         T.Ok(s.Contains("Blend One OneMinusSrcAlpha") && !s.Contains("Blend SrcAlpha OneMinusSrcAlpha") && s.Contains("float4(i.color.rgb * a, a)"), "visual shader: premultiplied blend, the legacy path writes rgb x alpha once");
         T.Ok(s.Contains("HALO_ALPHA = " + LyricVisualParams.HaloAlpha.ToString(".##", System.Globalization.CultureInfo.InvariantCulture)), "visual shader: HALO_ALPHA equals LyricVisualParams.HaloAlpha");
         T.Ok(s.Contains("float HaloShape(float blur)") && s.Contains("saturate(blur / .5)") && s.Contains("t * t * (3 - 2 * t)"), "visual shader: HaloShape = LyricGlowEval.HaloShape");
@@ -661,7 +661,7 @@ static class VisualTests
         string path = "../../packages/com.menoustore.lyricparticlelive/Shaders/GpuLyric.shader";
         if (!File.Exists(path)) { T.Ok(false, "dust shader: file exists"); return; }
         string s = File.ReadAllText(path); var inv = System.Globalization.CultureInfo.InvariantCulture;
-        T.Ok(s.Contains("_GlyphData_TexelSize.z > 18.5") && LyricGpuFormat.TexelsPerGlyphVisual == 18 && LyricGpuFormat.TexelsPerGlyphDust == 20, "dust shader: width of the data texture switches the dust data on");
+        T.Ok(s.Contains("bool dusty = baseW > 18.5") && LyricGpuFormat.TexelsPerGlyphVisual == 18 && LyricGpuFormat.TexelsPerGlyphDust == 20, "dust shader: width of the data texture switches the dust data on");
         T.Ok(s.Contains("SPARK_CELL = " + LyricVisualParams.SparkleCell.ToString(".##", inv)) && s.Contains("SPARK_DENSITY = " + LyricVisualParams.SparkleDensity.ToString(".##", inv)) && s.Contains("MIST_FREQ = " + LyricVisualParams.MistFreq.ToString("0.0", inv)) && s.Contains("DISS_FREQ = " + LyricVisualParams.DissolveFreq.ToString("0", inv)), "dust shader: constants equal LyricVisualParams");
         T.Ok(s.Contains("frac(float3(p.x, p.y, p.x) * float3(.1031, .1030, .0973))") && s.Contains("p3 += dot(p3, p3.yzx + 33.33)") && s.Contains("frac((p3.xx + p3.yz) * p3.zy)"), "dust shader: Hash22 arithmetic = LyricGlowEval.Hash22");
         T.Ok(s.Contains("tw = tw * tw * tw") && s.Contains("saturate(1 - m / (size * .15))") && s.Contains("saturate(1 - d / (size * 3))") && s.Contains("dp = (g - cellId - (.2 + .6 * h01)) * SPARK_CELL") && s.Contains("h23.x < amount * SPARK_DENSITY"), "dust shader: sparkle star = LyricGlowEval.Sparkle");
@@ -841,7 +841,7 @@ static class VisualTests
         string path = "../../packages/com.menoustore.lyricparticlelive/Shaders/GpuLyric.shader";
         if (!File.Exists(path)) { T.Ok(false, "boost shader: file exists"); return; }
         string sh = File.ReadAllText(path); var inv = System.Globalization.CultureInfo.InvariantCulture;
-        T.Ok(sh.Contains("_GlyphData_TexelSize.z > 20.5") && sh.Contains("BURST_CHARGE = " + LyricVisualParams.BurstCharge.ToString(".##", inv)) && LyricGpuFormat.TexelsPerGlyphBoost == 21, "boost shader: width of the data texture switches the boost data on; BURST_CHARGE = LyricVisualParams");
+        T.Ok(sh.Contains("bool boosty = baseW > 20.5") && sh.Contains("BURST_CHARGE = " + LyricVisualParams.BurstCharge.ToString(".##", inv)) && LyricGpuFormat.TexelsPerGlyphBoost == 21, "boost shader: width of the data texture switches the boost data on; BURST_CHARGE = LyricVisualParams");
         T.Ok(sh.Contains("burstE = time < t11.x ? c * c : pow(d, 1.5)") && sh.Contains("(time - (t11.x - BURST_CHARGE)) / BURST_CHARGE") && sh.Contains("1 - saturate((time - t11.x) / t11.y)") && sh.Contains("pow(max(1 - intro, 0), .6) * smoothstep(0, .15, intro)") && sh.Contains("b0.x * arrive + b0.y * burstE + b0.z * pow(max(exitD, 0), 1.2) * saturate(scatterExit * 6)"), "boost shader: arrive / burst / exit energy = LyricGlowEval.StateEnergy");
         T.Ok(sh.Contains("energy * live * alphaBase") && sh.Contains("lerp(i.color.rgb, float3(1, 1, 1), EMIT_WHITE) * (HdrGain(i.dust2.w) * fillCover)") && sh.Contains("EMIT_FADE = " + LyricVisualParams.EmitFadeStart.ToString(".##", inv)) && sh.Contains("EMIT_WHITE = " + LyricVisualParams.EmitWhite.ToString(".##", inv)) && sh.Contains("STATE_SIZE = " + LyricVisualParams.StateDustMinSize.ToString(".###", inv)), "boost shader: the state energy is emitted additively from the glyph coverage (not dimmed by the exit alpha), constants = LyricVisualParams");
         T.Ok(sh.Contains("pe * (1 - ar * .55)") && sh.Contains("pe * (1 - bu * .5)") && sh.Contains("pe * (1 - ex * .5)") && sh.Contains("4 * ar * (1 - ar)") && sh.Contains("4 * ex * (1 - ex)") && sh.Contains("i.dust1.x <= 0"), "boost shader: state dust flows in on arrival, out on burst / exit (not doubled on a dissolving glyph)");

@@ -23,12 +23,45 @@ namespace LyricParticleLive
         public bool keepInkAtlas;                   // D3B-4B: also return the layout and the atlas alpha in the export result (Particle Fusion ink emission); off = nothing extra is kept
         public LyricTypographySettings typography;  // D3A: free 3D placement of lines. null = the legacy layout, byte for byte
         public LyricVisualSettings visual;          // D3B-1: colour / glow / outline per line and character. null = the legacy drawing, byte for byte
+        public List<LyricEchoCopy> echoes;          // 2.1 Phase 2A: display-only faint copies of a line (Echo Typography). null / empty = nothing added; never saved in Song / Typography
 
         public void Validate()
         {
             if (divisions != 0 && (divisions < 2 || divisions > 16)) throw new InvalidOperationException("GPU方式の分割数は0（曲の設定に従う）または2〜16にしてください。");
             if (float.IsNaN(rebuildAtFraction) || float.IsInfinity(rebuildAtFraction) || float.IsNaN(rebuildSeconds) || float.IsInfinity(rebuildSeconds) || rebuildSeconds < 0)
                 throw new InvalidOperationException("再集合の設定が不正です。");
+        }
+    }
+
+    // 2.1 Phase 2A Echo Typography: one faint display-only copy of an already laid-out line.
+    // offset is in performance (Song local) space as the audience sees it: +x screen-right, +y up, +z further from the audience.
+    // 2.1 Phase 2B: stored per line in LyricLineLayout.echoes (track / line then come from the entry and are not saved).
+    [Serializable]
+    public sealed class LyricEchoCopy
+    {
+        [NonSerialized] public int track, line;          // plan track slot and line index (filled by the layout)
+        public Vector3 offset;
+        public float scale = 1, delay, alpha = .3f;   // size around the line centre, seconds after the main glyph appears, x the glyph alpha
+
+        public const int MaxCopies = 3;
+        public const float MaxOffset = 10, MinScale = .3f, MaxScale = 4, MaxDelay = 3, MaxAlpha = .6f;
+        public LyricEchoCopy Copy() { return (LyricEchoCopy)MemberwiseClone(); }
+
+        // The quiet default after-images: further back, larger, later and fainter one after another (never in front of the main line).
+        public static LyricEchoCopy Default(int n)
+        {
+            switch (n)
+            {
+                case 0: return new LyricEchoCopy { offset = new Vector3(1.2f, .75f, 2.2f), scale = 1.6f, delay = .35f, alpha = .2f };
+                case 1: return new LyricEchoCopy { offset = new Vector3(-1.5f, 1.9f, 4.5f), scale = 2.4f, delay = .7f, alpha = .12f };
+                default: return new LyricEchoCopy { offset = new Vector3(.3f, 2.8f, 6.5f), scale = 3.0f, delay = 1.0f, alpha = .08f };
+            }
+        }
+
+        public string Summary()
+        {
+            Func<float, string> f = v => v.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+            return "(" + f(offset.x) + "," + f(offset.y) + "," + f(offset.z) + ") x" + f(scale) + " +" + f(delay) + "s a" + f(alpha);
         }
     }
 
@@ -68,10 +101,17 @@ namespace LyricParticleLive
         // 18: sparkle, sparkleSize (em), sparkleSpeed, sparkleReach (em)                       (only when the data texture is TexelsPerGlyphDust wide)
         // 19: dissolve, dissolveEdge, dissolveDrift (em), mist
         // 20: arriveBoost, burstBoost, exitBoost (HDR gain added to the core), stateDust             (only when the data texture is TexelsPerGlyphBoost wide)
+        // Motion Engine 2.0 (3.0): a group with at least one glyph that uses it carries MotionTexels more texels AFTER everything above, so the
+        // texture is 16 / 22 / 24 / 25 wide (never one of the widths above; the shader tells the two apart by the width alone). b = the width without them:
+        // b+0: entryOffset.xyz (song-local, typography baked), enterEase + 8 * exitEase
+        // b+1: pulseStart (absolute seconds), pulseSeconds (0 = off), pulseScale, 0
+        // b+2: entrySpin.xyz (degrees), entryScale
+        // b+3: reserved (0)
+        public const int MotionTexels = 4;
         public const int FlagAssemble = 1, FlagScatterWithExit = 2;
 
         // Entrance / path ids the GPU evaluation implements. Everything else falls back (fade / linear) and is reported as a warning.
-        public static bool EntranceSupported(int id) { return (id >= 0 && id <= 8) || id == 12; }
+        public static bool EntranceSupported(int id) { return (id >= 0 && id <= 8) || id == 12 || id == LyricMotion.EntranceFly; }
         public static bool PathSupported(int id) { return id == 0 || id == 2 || id == 3 || id == LyricMotion.PathHelix; }
         public static bool ExitSupported(int id) { return id >= 0 && id <= 9; }
     }
@@ -97,6 +137,14 @@ namespace LyricParticleLive
         public float meshW, meshH;                        // glyph ink size in mesh units (em/64px)
         public LyricGpuVisual visual;                     // D3B-1: null = legacy drawing, no extra texels
         public float pad;                                 // D3B-1: quad padding on every side (mesh units) so the halo is not cut at the glyph rectangle
+        public bool echo;                                 // 2.1 Phase 2A: a display-only Echo copy (not part of the lyric centre)
+        // Motion Engine 2.0 (see LyricGpuFormat.MotionTexels). The defaults draw exactly like before.
+        public Vector3 entryOffset, entrySpin;
+        public float entryScale = 1;
+        public int enterEase, exitEase;
+        public float pulseStart, pulseSeconds, pulseScale = 1;
+        public bool UsesMotion2 { get { return entrance == LyricMotion.EntranceFly || enterEase != 0 || exitEase != 0 || pulseSeconds > 0; } }
+        public LyricGpuGlyph Clone() { return (LyricGpuGlyph)MemberwiseClone(); }
         public float QuadW { get { return meshW + 2 * pad; } }
         public float QuadH { get { return meshH + 2 * pad; } }
         public LyricGpuGlyphMetrics metrics;
@@ -138,8 +186,9 @@ namespace LyricParticleLive
             float age = time - g.start;
             float enter = Mathf.Min(g.enter, g.end - g.start);
             float intro = Mathf.Clamp01(age / enter);
-            float ease = 1 - Mathf.Pow(1 - intro, 3);
+            float ease = LyricMotion.EnterEase(g.enterEase, intro);
             float scatter = Mathf.Clamp01((time - g.end) / g.scatterTime);
+            float ex = LyricMotion.ExitEase(g.exitEase, scatter);   // the exit MOTION may be eased; fade and tile scatter stay linear
             float progress = Mathf.Clamp01(age / (g.end - g.start));
             var p = g.rest + g.move * progress;
             if (g.path == 2 || g.path == 3)
@@ -164,6 +213,8 @@ namespace LyricParticleLive
                 p += random * g.entryDistance * (1 - ease); euler += random * 170 * (1 - ease);
             }
             else if (e == 12) euler += new Vector3(80, 130, 40) * (1 - ease);
+            else if (e == LyricMotion.EntranceFly) { p += g.entryOffset * (1 - ease); euler += g.entrySpin * (1 - ease); scale = Mathf.Max(.01f, g.entryScale + (1 - g.entryScale) * ease); }
+            if (g.pulseSeconds > 0) scale *= 1 + (g.pulseScale - 1) * Mathf.Sin(Mathf.PI * Mathf.Clamp01((time - g.pulseStart) / g.pulseSeconds));
             p.y += Mathf.Sin(Mathf.Max(0, age) * 2 + g.character * .6f) * g.drift * intro;
             float phase = Mathf.Max(0, age) * Mathf.Max(.1f, g.frequency) * Mathf.PI * 2 + g.character * 1.7f;
             p += new Vector3(Mathf.Sin(phase), Mathf.Sin(phase * 1.31f), Mathf.Sin(phase * .79f)) * g.jitter * intro;
@@ -172,14 +223,14 @@ namespace LyricParticleLive
             if (g.exit != 0)
             {
                 if (!g.scatterWithExit && !dissolve) opacity *= 1 - scatter;
-                if (g.exit == 2) scale *= 1 - scatter;
-                else if (g.exit == 3) p.y += scatter * .7f;
-                else if (g.exit == 4) p.y -= scatter * scatter * .8f;
-                else if (g.exit == 5) { euler.z += scatter * 180; scale *= 1 - scatter; }
-                else if (g.exit == 6) { p.z += scatter * 1.2f; scale *= 1 - scatter * .9f; }
-                else if (g.exit == 7) p.x += scatter * .8f;
-                else if (g.exit == 8) p.x -= scatter * .8f;
-                else if (g.exit == 9) p += g.exitDirection * scatter;
+                if (g.exit == 2) scale *= 1 - ex;
+                else if (g.exit == 3) p.y += ex * .7f;
+                else if (g.exit == 4) p.y -= ex * ex * .8f;
+                else if (g.exit == 5) { euler.z += ex * 180; scale *= 1 - ex; }
+                else if (g.exit == 6) { p.z += ex * 1.2f; scale *= 1 - ex * .9f; }
+                else if (g.exit == 7) p.x += ex * .8f;
+                else if (g.exit == 8) p.x -= ex * .8f;
+                else if (g.exit == 9) p += g.exitDirection * ex;
             }
             float burst = g.rebuildSeconds > 0 ? Mathf.Sin(Mathf.PI * Mathf.Clamp01((time - g.rebuildStart) / g.rebuildSeconds)) : 0;
             return new LyricGpuPose

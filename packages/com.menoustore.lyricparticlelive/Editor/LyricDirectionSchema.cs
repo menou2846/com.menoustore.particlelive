@@ -55,11 +55,16 @@ namespace LyricParticleLive
         // Stable IDs. The order MUST equal CharacterStyle.EntranceNames / ExitNames and the path popup order (append only).
         public static readonly string[] EntranceIds = {
             "riseFromBelow","flowFromLeft","rotateIn","fadeIn","zoomFromDepth","dropFromAbove","flowFromRight",
-            "bounceIn","assemble3D","stretchVertical","stretchHorizontal","unwarp","rotate3D","neonOn" };
+            "bounceIn","assemble3D","stretchVertical","stretchHorizontal","unwarp","rotate3D","neonOn","flyIn" };
         public static readonly string[] ExitIds = {
             "scatter","fadeOut","shrink","riseAway","fall","spinShrink","recedeDepth","flowRight","flowLeft","directional" };
         public static readonly string[] PathIds = { "line","bezier","circle","spiral","helix" };
-        public static readonly string[] StaggerOrderIds = { "forward","reverse" };
+        public static readonly string[] StaggerOrderIds = { "forward","reverse","fromCenter","fromEdges" };
+        // Motion Engine 2.0 (order = LyricMotion.EnterEaseNames / ExitEaseNames)
+        public static readonly string[] EnterEaseIds = { "auto","easeIn","easeOut","easeInOut","linear","overshoot","bounce" };
+        public static readonly string[] ExitEaseIds = { "auto","easeIn","easeOut","easeInOut" };
+        // Comfort limits of the fly-in (VR): the planner warns above these, the ranges below are the hard limits.
+        public const float MaxEntryOffset = 12, ComfortEntrySpeed = 15;
 
         static DirectionField F(string name, float min, float max, bool common = false, bool character = true)
         { return new DirectionField { Name = name, Kind = DirectionFieldKind.Float, Min = min, Max = max, InCommon = common, InCharacter = character }; }
@@ -85,7 +90,12 @@ namespace LyricParticleLive
             E("path", PathIds), V("curveA", DirectionFieldKind.Vec3, -100, 100), V("curveB", DirectionFieldKind.Vec3, -100, 100),
             F("radius", 0, 100), F("turns", -100, 100), F("pathStrength", 0, 5), V("pathRotation", DirectionFieldKind.Vec3, -3600, 3600), F("entryDistance", 0, 100),
             F("jitter", 0, 10), F("frequency", .1f, 15), F("glitch", 0, 1), F("warp", 0, 1),
-            B("background"), C("backgroundColor")
+            B("background"), C("backgroundColor"),
+            // Motion Engine 2.0 (GPU lyric output). Line / character values only: the song has no common value for them.
+            V("entryOffset", DirectionFieldKind.Vec3, -MaxEntryOffset, MaxEntryOffset), V("entrySpin", DirectionFieldKind.Vec3, -360, 360), F("entryScale", .05f, 4),
+            E("enterEase", EnterEaseIds), E("exitEase", ExitEaseIds),
+            F("pulseAt", 0, 60), F("pulseTime", 0, 3), F("pulseScale", .5f, 2),
+            F("exitStagger", 0, 1, false, false)
         };
 
         // Line/song-wide spacing. Not allowed per character.

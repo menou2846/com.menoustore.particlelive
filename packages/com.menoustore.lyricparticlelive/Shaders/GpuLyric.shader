@@ -4,6 +4,8 @@ Shader "LyricParticleLive/GPU Lyric (PoC)"
     // Per-glyph values live in _GlyphData (RGBAFloat, width 12, one row per glyph, see LyricGpuFormat) and the vertex only carries
     // the glyph id. vert() follows LyricGpuEval (C#) function by function, which in turn mirrors LyricTimelineBuilder.Evaluate
     // (motion / entrance / exit) and CharacterScatter.shader (tile scatter). Plain vertex + fragment, no compute / geometry shader.
+    // 3.0 Motion Engine 2.0: free 3D fly-in (entrance 14), entrance / exit easing and a mid-hold emphasis pulse come from 4 extra texels at the end of
+    // the row, present only in groups that use them (see LyricGpuFormat.MotionTexels). A texture without them is evaluated exactly as before.
     // Phase D3B-1 (glow): when the data texture is LyricGpuFormat.TexelsPerGlyphVisual (18) wide, texels 12..17 carry per-glyph colour / glow / outline
     // values. The glow is drawn by this shader itself (a soft halo sampled from the glyph's own alpha, inside a quad that is padded by the halo width),
     // so it does not depend on the world's Bloom; HDR values (core / flash > 1) still feed a Bloom when there is one. A 12 wide texture = the legacy drawing.
@@ -114,6 +116,24 @@ Shader "LyricParticleLive/GPU Lyric (PoC)"
                 return float4((g0.x * fin * fout + flash) * g0.z * live * alphaBase, g0.y + flash * FLASH_CORE, fin * fout * live * alphaBase, energy * live * alphaBase);
             }
 
+            // LyricMotion.EnterEase / ExitEase (Motion Engine 2.0). id 0 is the expression the shader always used.
+            float EnterEase(int id, float t)
+            {
+                if (id == 1) return t * t;
+                if (id == 3) return t * t * (3 - 2 * t);
+                if (id == 4) return t;
+                if (id == 5) { float u = t - 1; return 1 + 2.70158 * u * u * u + 1.70158 * u * u; }
+                if (id == 6) return 1 - abs(cos(t * 7.853981633974483)) * (1 - t) * (1 - t) * (1 - t);
+                return 1 - pow(1 - t, 3);
+            }
+            float ExitEase(int id, float t)
+            {
+                if (id == 1) return t * t;
+                if (id == 2) return 1 - (1 - t) * (1 - t);
+                if (id == 3) return t * t * (3 - 2 * t);
+                return t;
+            }
+
             // LyricGpuEval.Direction
             float3 Direction(float n)
             {
@@ -168,9 +188,17 @@ Shader "LyricParticleLive/GPU Lyric (PoC)"
                 // ---- glow (D3B-1) / sparkle, dissolve, mist (D3B-2): only when the data texture carries texels 12..17 / 18..19 ----
                 float4 g0 = float4(0, 1, 1, 0), g1 = float4(0, 1, 0, 0), g2 = float4(1, 1, 1, 0), g3 = float4(0, 0, 0, 0), g4 = float4(0, .4, 1, 1), g5 = float4(0, 0, 0, 0);
                 float4 d0 = float4(0, .02, 1, .25), d1 = float4(0, .18, .3, 0);
-                bool wide = _GlyphData_TexelSize.z > 12.5;
-                bool dusty = _GlyphData_TexelSize.z > 18.5;
-                bool boosty = _GlyphData_TexelSize.z > 20.5;
+                // Motion Engine 2.0: 4 more texels at the end of the row make the texture 16 / 22 / 24 / 25 wide (LyricGpuFormat.MotionTexels); baseW = the width without them
+                float dataW = _GlyphData_TexelSize.z;
+                bool motion2 = dataW > 21.5 || abs(dataW - 16) < .5;
+                float baseW = motion2 ? dataW - 4 : dataW;
+                float4 m0 = float4(0, 0, 0, 0), m1 = float4(0, 0, 1, 0), m2 = float4(0, 0, 0, 1);
+                if (motion2) { m0 = VisData(id, baseW); m1 = VisData(id, baseW + 1); m2 = VisData(id, baseW + 2); }
+                float easePack = m0.w + .5;
+                int exitEaseId = (int)(easePack * .125), enterEaseId = (int)(easePack - floor(easePack * .125) * 8);
+                bool wide = baseW > 12.5;
+                bool dusty = baseW > 18.5;
+                bool boosty = baseW > 20.5;
                 float4 b0 = float4(0, 0, 0, 0);
                 if (wide)
                 {
@@ -188,8 +216,9 @@ Shader "LyricParticleLive/GPU Lyric (PoC)"
                 float age = time - gStart;
                 float enter = min(gEnter, gEnd - gStart);
                 float intro = saturate(age / enter);
-                float ease = 1 - pow(1 - intro, 3);
+                float ease = EnterEase(enterEaseId, intro);
                 float scatterExit = saturate((time - gEnd) / gScatterTime);
+                float ex = ExitEase(exitEaseId, scatterExit);   // the exit MOTION may be eased; fade and tile scatter stay linear
                 float progress = saturate(age / (gEnd - gStart));
                 float3 p = rest + move * progress;
                 if (path == 2 || path == 3)
@@ -217,6 +246,8 @@ Shader "LyricParticleLive/GPU Lyric (PoC)"
                     p += random * entryDistance * (1 - ease); euler += random * 170 * (1 - ease);
                 }
                 else if (entrance == 12) euler += float3(80, 130, 40) * (1 - ease);
+                else if (entrance == 14) { p += m0.xyz * (1 - ease); euler += m2.xyz * (1 - ease); scale = max(.01, m2.w + (1 - m2.w) * ease); }
+                if (m1.y > 0) scale *= 1 + (m1.z - 1) * sin(3.141592653589793 * saturate((time - m1.x) / m1.y));
                 p.y += sin(max(0, age) * 2 + character * .6) * drift * intro;
                 float phase = max(0, age) * max(.1, frequency) * 6.283185307179586 + character * 1.7;
                 p += float3(sin(phase), sin(phase * 1.31), sin(phase * .79)) * jitter * intro;
@@ -225,14 +256,14 @@ Shader "LyricParticleLive/GPU Lyric (PoC)"
                 if (exitId != 0)
                 {
                     if (!scatterWithExit && !dissolving) opacity *= 1 - scatterExit;
-                    if (exitId == 2) scale *= 1 - scatterExit;
-                    else if (exitId == 3) p.y += scatterExit * .7;
-                    else if (exitId == 4) p.y -= scatterExit * scatterExit * .8;
-                    else if (exitId == 5) { euler.z += scatterExit * 180; scale *= 1 - scatterExit; }
-                    else if (exitId == 6) { p.z += scatterExit * 1.2; scale *= 1 - scatterExit * .9; }
-                    else if (exitId == 7) p.x += scatterExit * .8;
-                    else if (exitId == 8) p.x -= scatterExit * .8;
-                    else if (exitId == 9) p += exitDirection * scatterExit;
+                    if (exitId == 2) scale *= 1 - ex;
+                    else if (exitId == 3) p.y += ex * .7;
+                    else if (exitId == 4) p.y -= ex * ex * .8;
+                    else if (exitId == 5) { euler.z += ex * 180; scale *= 1 - ex; }
+                    else if (exitId == 6) { p.z += ex * 1.2; scale *= 1 - ex * .9; }
+                    else if (exitId == 7) p.x += ex * .8;
+                    else if (exitId == 8) p.x -= ex * .8;
+                    else if (exitId == 9) p += exitDirection * ex;
                 }
                 if (dissolving && _SongTime >= gEnd + gScatterTime) opacity = 0;
                 float scatter = max(assembleOnEnter ? 1 - ease : 0, ((exitId == 0 || scatterWithExit) && !dissolving) ? scatterExit : 0);
@@ -393,6 +424,19 @@ Shader "LyricParticleLive/GPU Lyric (PoC)"
 
                 // ---- LyricGlowEval.Compose ----
                 float cover = GlyphA(i, float2(0, 0), 0);
+                // 3.0 (LyricGlowEval.PackStyle): the style word also carries the edge sharpness and the body brightness limit. Plain style ids decode to 0 / 0 = the previous drawing.
+                float styleRaw = i.glow1.z + .0005, styleId = floor(styleRaw);
+                float packQ = floor((styleRaw - styleId) * 256);
+                float sharpQ = floor(packQ / 16);
+                float sharpK = sharpQ / 15, bodyCap = (packQ - sharpQ * 16) * .25;
+                float coverW = max(fwidth(cover), 1e-4);
+                if (sharpK > 0)
+                {
+                    // Magnified glyph: the bilinear atlas gives a wide soft edge. Re-threshold it to about one screen pixel; thin strokes that never reach 0.5 keep
+                    // their own (slightly tightened) coverage instead of disappearing. Minified text has a large coverW and stays as it is.
+                    float hard = saturate((cover - .5) / coverW + .5);
+                    cover = lerp(cover, max(hard, cover * smoothstep(0, .5, cover)), sharpK);
+                }
                 // glow data word (LyricGlowEval.PackPadFar): floor = far cloud code (0 = legacy strength), fraction / .99 = quad padding in em
                 float pk = i.glow1.w - 1 + .005;
                 float farCode = floor(pk);
@@ -412,7 +456,7 @@ Shader "LyricParticleLive/GPU Lyric (PoC)"
                 }
                 float haloWidth = i.glow0.y;
                 bool halo = i.glow0.x > 0 && haloWidth > 0;
-                bool outlined = i.glow1.z > 1.5 && i.glow1.y > 0;
+                bool outlined = styleId > 1.5 && i.glow1.y > 0;
                 float blur = 0, cloud = 0, band = 0;
                 if (halo)
                 {
@@ -438,6 +482,7 @@ Shader "LyricParticleLive/GPU Lyric (PoC)"
                 float whiteLevel = 1 + (gain - 1) * WHITE_HDR;   // the white core takes only part of the extra energy: a coloured glyph keeps its hue under Bloom
                 float3 body = lerp(i.color.rgb * gain, whiteLevel.xxx, i.glow0.w);
                 if (outlined) body = lerp(body, i.outline.rgb * gain, band);
+                if (bodyCap > 0) body *= min(1, bodyCap / max(max(body.r, max(body.g, body.b)), 1e-4));   // readable core: the stroke stays below the Bloom's reach, the halo carries the light
                 float fillA = fillCover * i.color.a;
                 float haloA = halo ? min((1 - (1 - HaloShape(blur)) * (1 - cloud)) * i.glow0.x, 2) * (1 - fillCover) : 0;
                 // emitted state energy (D3B-3.1): additive light from the glyph's own coverage, independent of the entrance / exit alpha, tinted towards white

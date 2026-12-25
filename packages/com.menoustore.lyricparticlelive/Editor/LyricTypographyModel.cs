@@ -50,14 +50,28 @@ namespace LyricParticleLive
         public bool spacingOverride;
         public float charSpacing;                                     // m, between characters (song-local units); used when spacingOverride
         public List<LyricCharEmphasis> emphasis = new List<LyricCharEmphasis>();
+        public bool echoEnabled;                                      // 2.1 Echo Typography: faint display-only copies of this line (off = the copies are kept but not drawn)
+        public List<LyricEchoCopy> echoes = new List<LyricEchoCopy>();
 
         public LyricLineLayout Copy()
         {
             var c = (LyricLineLayout)MemberwiseClone();
             c.emphasis = emphasis == null ? new List<LyricCharEmphasis>() : emphasis.Select(e => e == null ? null : e.Copy()).ToList();
+            c.echoes = echoes == null ? new List<LyricEchoCopy>() : echoes.Select(e => e == null ? null : e.Copy()).ToList();
             return c;
         }
-        public bool IsDefault { get { return preset == LyricLayoutPreset.Default && !positionOverride && !rotationOverride && !scaleOverride && !spacingOverride && scale == 1 && (emphasis == null || emphasis.Count == 0); } }
+        public bool HasEcho { get { return echoEnabled && echoes != null && echoes.Count > 0; } }
+        public string EchoText
+        {
+            get
+            {
+                int n = echoes == null ? 0 : echoes.Count;
+                if (n == 0) return "なし";
+                if (!echoEnabled) return "OFF（" + n + "個保持）";
+                return string.Join(" / ", echoes.Select(e => e == null ? "?" : e.Summary()).ToArray());
+            }
+        }
+        public bool IsDefault { get { return preset == LyricLayoutPreset.Default && !positionOverride && !rotationOverride && !scaleOverride && !spacingOverride && scale == 1 && (emphasis == null || emphasis.Count == 0) && !echoEnabled && (echoes == null || echoes.Count == 0); } }
     }
 
     // The stage: where the avatar is assumed to stand, and the distances the presets use. All in live space, metres.
@@ -205,6 +219,18 @@ namespace LyricParticleLive
             if (!Finite(l.rotation) || !Within(l.rotation, 3600)) errors.Add(label + "回転が不正です。");
             if (!Finite(l.position) || !Within(l.position, MaxCoordinate)) errors.Add(label + "位置が不正です。");
             if (l.spacingOverride && (!Finite(l.charSpacing) || l.charSpacing < 0 || l.charSpacing > MaxSpacing)) errors.Add(label + "文字間隔は0〜" + MaxSpacing + "mにしてください。");
+            if (l.echoes != null)
+            {
+                if (l.echoes.Count > LyricEchoCopy.MaxCopies) errors.Add(label + "Echoのコピーは最大 " + LyricEchoCopy.MaxCopies + " 個です。");
+                foreach (var e in l.echoes)
+                {
+                    if (e == null) { errors.Add(label + "Echoに空の項目があります。"); continue; }
+                    if (!Finite(e.offset) || !Within(e.offset, LyricEchoCopy.MaxOffset)) errors.Add(label + "Echoの位置は各軸 ±" + LyricEchoCopy.MaxOffset + "m 以内にしてください。");
+                    if (!Finite(e.scale) || e.scale < LyricEchoCopy.MinScale || e.scale > LyricEchoCopy.MaxScale) errors.Add(label + "Echoの大きさは" + LyricEchoCopy.MinScale + "〜" + LyricEchoCopy.MaxScale + "にしてください。");
+                    if (!Finite(e.delay) || e.delay < 0 || e.delay > LyricEchoCopy.MaxDelay) errors.Add(label + "Echoの遅れは0〜" + LyricEchoCopy.MaxDelay + "秒にしてください。");
+                    if (!Finite(e.alpha) || e.alpha < 0 || e.alpha > LyricEchoCopy.MaxAlpha) errors.Add(label + "Echoの透明度は0〜" + LyricEchoCopy.MaxAlpha + "にしてください（主役より薄く）。");
+                }
+            }
             if (l.emphasis == null) { errors.Add(label + "強調文字の一覧がありません。"); return; }
             if (l.emphasis.Count > MaxEmphasis) errors.Add(label + "強調文字が多すぎます（最大 " + MaxEmphasis + "）。");
             var seen = new HashSet<int>();

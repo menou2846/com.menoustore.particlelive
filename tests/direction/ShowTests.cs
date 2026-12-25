@@ -86,6 +86,27 @@ static class ShowTests
         PromptTests();
         CompatTests();
         DriftTests();
+        ChoreographyPromptTests();
+    }
+
+    // 2.1 AI Choreography Director: the motion table follows the GPU support tables, Fusion OFF is respected, self-check present.
+    static void ChoreographyPromptTests()
+    {
+        var rig = MakeRig();
+        string p = LyricShowPrompt.Build(rig.Targets, null).Text;
+        T.Ok(p.Contains("- riseFromBelow: 下から浮上") && p.Contains("- zoomFromDepth: 奥から手前") && p.Contains("- assemble3D: 文字ごとにランダム") && p.Contains("- directional: exitDirection"), "choreography prompt: supported motion ids are explained");
+        bool marks = true;
+        for (int i = 0; i < LyricDirectionSchema.EntranceIds.Length; i++) marks &= p.Contains("- " + LyricDirectionSchema.EntranceIds[i] + ": 使わない") == !LyricGpuFormat.EntranceSupported(i);
+        for (int i = 0; i < LyricDirectionSchema.PathIds.Length; i++) marks &= p.Contains("- " + LyricDirectionSchema.PathIds[i] + ": 使わない") == !LyricGpuFormat.PathSupported(i);
+        T.Ok(marks, "choreography prompt: exactly the ids the GPU export replaces are marked as not to use");
+        T.Ok(p.Contains("大胆な登場と静かな保持") && p.Contains("- flyIn: 【自由な3D飛来】") && p.Contains("enterEase") && p.Contains("entryOffset") && !p.Contains("イージングの項目はありません") && p.Contains("出力する前に次を自分で確認"), "choreography prompt: entrance / hold / exit policy, no invented easing or diagonal entrance, self-check");
+        T.Ok(p.Contains("予兆 → 展開 → 余韻") && p.Contains("意図した突然の変化") && p.Contains("使う数に目標や割合はありません") && !p.Contains("1〜2割") && p.Contains("唐突な特殊構図") && p.Contains("無理に追加していないか") && p.Contains("共通のモチーフ") && p.Contains("ペア全体として読める") && p.Contains("(1) 曲全体") && !p.Contains("Time="), "choreography prompt: continuity (foreshadow / development / afterglow), context over quotas, three-level design, generic rules, extra self-checks");
+        T.Ok(!p.Contains("Particle Fusion は現在 OFF"), "choreography prompt: an active Fusion is not called off");
+        foreach (var l in rig.Fusion.layers) l.enabled = false;
+        T.Ok(LyricShowPrompt.Build(rig.Targets, null).Text.Contains("Particle Fusion は現在 OFF"), "choreography prompt: Fusion with every layer off asks for shader particles instead of a particles section");
+        var off = LyricShowPrompt.Example(rig.Targets, rig.Perf, new List<int> { 0, 1 });
+        var offPlan = LyricShowPlanner.Plan(rig.Targets, Doc(LyricJsonWriter.Write(off)));
+        T.Ok(!off.Contains("particles") && off.Contains("tracks") && offPlan.Errors.Count == 0, "choreography prompt: with Fusion off the example has no particles section and still plans cleanly (" + string.Join(" | ", offPlan.Errors.ToArray()) + ")");
     }
 
     // ---------- 1. parsing ----------

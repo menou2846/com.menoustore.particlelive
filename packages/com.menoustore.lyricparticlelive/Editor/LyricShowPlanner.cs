@@ -23,6 +23,7 @@ namespace LyricParticleLive
         public HashSet<int> SelectedTracks;              // null = every track. Items for other tracks are skipped with a warning, never applied
         public Dictionary<LyricSong, DirectionDoc> BaseDirections;   // direction/1 documents applied BEFORE the show's own (mood/1); the explicit ones are merged on top
         public LyricParticleFusionSettings OriginalFusion;           // Fusion above already contains the mood/1 changes; differences are listed against this
+        public ShowGuard Guard;                                      // 3.0: line locks / limited re-proposal (LyricShowGuard). null or inactive = no restriction
     }
 
     public sealed class ShowChange
@@ -265,6 +266,19 @@ namespace LyricParticleLive
                     if (Math.Abs(was - em.scale) > Eps) plan.Changes.Add(new ShowChange { Area = "typography", Scope = scope + " 文字" + ch.Index + "「" + ch.Char + "」", Field = "emphasis.scale", Before = F(was), After = F(em.scale) });
                     if (em.scale > LyricTypographyParams.SoftEmphasis) plan.Warnings.Add(cp + ": 拡大率 " + F(em.scale) + " は大きめです（" + LyricTypographyParams.SoftEmphasis + "超）。");
                 }
+                if (e.Echo != null)
+                {
+                    // replaces the line's copies; an omitted field keeps the quiet default of that slot. [] = remove (off, no copies).
+                    cur.echoes = new List<LyricEchoCopy>();
+                    for (int k = 0; k < e.Echo.Count; k++)
+                    {
+                        var copy = LyricEchoCopy.Default(k);
+                        foreach (var op in e.Echo[k]) Set(copy, op.Name, op);
+                        cur.echoes.Add(copy);
+                    }
+                    cur.echoEnabled = cur.echoes.Count > 0;
+                    if (before.EchoText != cur.EchoText) plan.Changes.Add(new ShowChange { Area = "typography", Scope = scope, Field = "echo", Before = before.EchoText, After = cur.EchoText });
+                }
                 DiffFields(plan, "typography", scope, before, cur);
             }
             foreach (string e in s.Validate()) plan.Errors.Add("typography: " + e);
@@ -439,6 +453,8 @@ namespace LyricParticleLive
                 if (ex != null && !string.IsNullOrEmpty(ex.aiKey) && ex.aiKey.StartsWith(SpatialKeyPrefix, StringComparison.Ordinal))
                 {
                     if (skipped.Contains(ex.aiKey)) { result.Add(ex); continue; }
+                    // 3.0: an event on a locked / out-of-scope line stays exactly as it is (the guard already removed the document's entries for that line)
+                    if (t.Guard != null && t.Guard.Active && ex.anchor != LyricSpatialFxAnchor.Absolute && t.Guard.Protected(ex.trackIndex, ex.lineIndex)) { result.Add(ex); continue; }
                     if (keys.Contains(ex.aiKey)) continue;   // replaced below
                     plan.Changes.Add(new ShowChange { Area = "spatialFx", Scope = "「" + ex.label + "」", Field = "（削除）", Before = LyricMoodSpatialFx.Describe(ex), After = "—" });
                     continue;                                 // an earlier show document's event that this one no longer lists

@@ -21,7 +21,7 @@ namespace LyricParticleLive
         const int PageMaterial = 0, PageAi = 1, PageFinish = 2, PageOutput = 3, PageDetail = 4;
         static readonly string[] PageNames = { "素材", "AI提案", "手動仕上げ", "出力", "詳細" };
         static readonly string[] PageNotes = { "曲・トラック・演出の希望", "プロンプト・検証・適用", "行ごとに演出を調整", "Prefab出力", "JSON・差分・高度な設定" };
-        static readonly string[] LineTabs = { "タイミング", "動き", "見た目", "粒子", "詳細" };
+        static readonly string[] LineTabs = { "タイミング", "動き", "見た目", "粒子", "残像", "詳細" };
 
         // Persist only on this PC and in this Unity project; no scene or asset writes.
         static string ProjectDraftKey()
@@ -83,6 +83,10 @@ namespace LyricParticleLive
             public float bloomStrength, bloomThreshold, bloomRadius;
             public bool useCustomPreviewProfile;
             public string customPreviewProfileGuid, customPreviewProfilePath;
+            // 3.0 line locks / limited re-proposal (missing in older drafts = no lock, whole show, every area)
+            public List<LyricLineLock> locks, scopeLines;
+            public bool scopeOn, scopeNoDirection, scopeNoTypography, scopeNoVisual;
+            public string scopeInstruction, concept;
         }
         static readonly string[] Tabs = { "演出の流れ", "差分（正確な一覧）", "警告・未反映" };
 
@@ -135,6 +139,14 @@ namespace LyricParticleLive
         LyricPerformance visualPerformance;
         bool visualPrepared, visualProposed, visualOwnsAudio;
         string visualError;
+        // GPU Live Preview: the integrated Prefab's own GPU build of the preview copies, made lazily on the first GPU frame and kept until the
+        // next rebuild (each frame only sets _SongTime). Typography / Visual are the proposal's planned clones in AI-proposal mode, the real assets otherwise.
+        LyricGpuLivePreview visualGpu;
+        string visualGpuError;
+        [NonSerialized] bool visualUseGpu = true;
+        LyricTypographySettings visualTypography;
+        LyricVisualSettings visualVisual;
+        int visualTypographyDirty, visualVisualDirty;
         // The picture is drawn only by LyricShowPreviewWindow (own camera / PPS helpers); this window keeps the shared state.
         // Camera size factor (smaller = zoomed in). 1 = the whole preview bounds; the default is a readable closer view.
         const float VisualDefaultZoom = .4f;
@@ -274,7 +286,10 @@ namespace LyricParticleLive
                 bloomThreshold = visualBloomThreshold, bloomRadius = visualBloomRadius,
                 useCustomPreviewProfile = visualCustomProfileEnabled,
                 customPreviewProfileGuid = GuidOf(visualCustomProfile),
-                customPreviewProfilePath = visualCustomProfile ? AssetDatabase.GetAssetPath(visualCustomProfile) : ""
+                customPreviewProfilePath = visualCustomProfile ? AssetDatabase.GetAssetPath(visualCustomProfile) : "",
+                locks = new List<LyricLineLock>(locks), scopeLines = new List<LyricLineLock>(scopeLines), scopeOn = scopeOn,
+                scopeNoDirection = !scopeDirection, scopeNoTypography = !scopeTypography, scopeNoVisual = !scopeVisual,
+                scopeInstruction = scopeInstruction, concept = concept
             };
             string raw = JsonUtility.ToJson(draft), key = ProjectDraftKey();
             SessionState.SetString(key, raw);
@@ -326,6 +341,10 @@ namespace LyricParticleLive
             useMood = draft.useMood; excluded = draft.excluded ?? new List<int>();
             outputFolder = string.IsNullOrEmpty(draft.outputFolder) ? "Assets" : draft.outputFolder;
             prefabName = draft.prefabName ?? "";
+            locks = draft.locks != null ? draft.locks.Where(k => k != null).ToList() : new List<LyricLineLock>();
+            scopeLines = draft.scopeLines != null ? draft.scopeLines.Where(k => k != null).ToList() : new List<LyricLineLock>();
+            scopeOn = draft.scopeOn; scopeDirection = !draft.scopeNoDirection; scopeTypography = !draft.scopeNoTypography; scopeVisual = !draft.scopeNoVisual;
+            scopeInstruction = draft.scopeInstruction ?? ""; concept = draft.concept ?? ""; marked.Clear();
             if (draft.version >= 2)
             {
                 // Version 2 used step 4 for export; in version 3 preview takes step 4. Version 5 has five pages.
@@ -369,6 +388,8 @@ namespace LyricParticleLive
             bpm = 0f; audioAttached = false; useMood = true;
             json = ""; prompt = null; promptResult = null;
             excluded.Clear();
+            // Locks belong to one LyricPerformance (its own draft): never carried over to another song.
+            locks.Clear(); scopeLines.Clear(); marked.Clear(); scopeOn = false; scopeDirection = scopeTypography = scopeVisual = true; scopeInstruction = ""; concept = "";
             outputFolder = "Assets"; prefabName = "";
             tab = 0;
             // Each performance has its own saved preview preferences, do not carry a different song's PPS profile.
@@ -436,7 +457,7 @@ namespace LyricParticleLive
 
         ShowTargets Targets()
         {
-            return new ShowTargets { Performance = performance, Typography = typography, Visual = visual, Fusion = EffectiveFusion(), Spatial = spatial, SelectedTracks = Selected() };
+            return new ShowTargets { Performance = performance, Typography = typography, Visual = visual, Fusion = EffectiveFusion(), Spatial = spatial, SelectedTracks = Selected(), Guard = BuildGuard() };
         }
 
         string InputKey() { return json + "\u0001" + useMood; }
@@ -663,6 +684,7 @@ namespace LyricParticleLive
 
         void DrawAiPage()
         {
+            DrawScopeCard();
             DrawPrompt();
             DrawAnswer();
             DrawResult();
@@ -795,6 +817,32 @@ namespace LyricParticleLive
                 }
         }
 
+        // Track settings the preview copies at build time (song edits are rebuilt by WatchSongEdits). Compared only while drawing the
+        // transport, never saved and never recorded in Undo: a mismatch only shows "press 更新".
+        string visualBuiltFrom;
+        string VisualSignature()
+        {
+            if (!performance) return "";
+            var sb = new System.Text.StringBuilder();
+            for (int i = 0; i < performance.tracks.Count; i++)
+            {
+                var t = performance.tracks[i];
+                if (t == null) { sb.Append("-|"); continue; }
+                sb.Append(t.song ? t.song.GetInstanceID() : 0).Append(',').Append(t.enabled).Append(',').Append(t.previewVisible).Append(',').Append(excluded.Contains(i))
+                  .Append(',').Append(t.timeOffset).Append(',').Append(t.positionOffset).Append(',').Append(t.scale).Append('|');
+            }
+            return sb.ToString();
+        }
+        bool CurrentVisualOutdated()
+        {
+            if (!visualPrepared || visualProposed) return false;
+            if (VisualSignature() != visualBuiltFrom) return true;
+            if (visualUseGpu && ((typography ? EditorUtility.GetDirtyCount(typography) : 0) != visualTypographyDirty
+                || (visual ? EditorUtility.GetDirtyCount(visual) : 0) != visualVisualDirty)) return true;
+            foreach (var kv in visualDirty) if (kv.Key && EditorUtility.GetDirtyCount(kv.Key) != kv.Value) return true;
+            return false;
+        }
+
         // A changed JSON / mood selection invalidates the temporary AI proposal immediately (on every page and in the detached window).
         internal void ReleaseStaleProposal()
         {
@@ -817,6 +865,8 @@ namespace LyricParticleLive
                 visualRetryCurrent = false;
             }
             visualSession.Dispose();
+            if (visualGpu != null) visualGpu.Dispose();
+            visualGpu = null; visualGpuError = null; visualTypography = null; visualVisual = null;
             foreach (var song in visualClones) if (song) DestroyImmediate(song);
             visualClones.Clear(); visualOrigins.Clear(); visualDirty.Clear();
             if (visualPerformance) DestroyImmediate(visualPerformance);
@@ -903,7 +953,12 @@ namespace LyricParticleLive
                 for (int i = 0; i < performance.tracks.Count; i++)
                 {
                     var t = performance.tracks[i];
-                    if (t == null || !t.enabled || !t.song || excluded.Contains(i)) continue;
+                    if (t == null || !t.enabled || !t.song || excluded.Contains(i))
+                    {
+                        // placeholder: never drawn, never read (no song), keeps the track index of the real performance
+                        visualPerformance.tracks.Add(new LyricTrack { name = t == null ? "" : t.name, enabled = false });
+                        continue;
+                    }
                     var song = UnityEngine.Object.Instantiate(t.song);
                     song.hideFlags = HideFlags.HideAndDontSave;
                     visualClones.Add(song); visualOrigins[song] = t.song;
@@ -924,7 +979,7 @@ namespace LyricParticleLive
                         timeOffset = t.timeOffset, positionOffset = t.positionOffset, scale = t.scale
                     });
                 }
-                if (visualPerformance.tracks.Count == 0)
+                if (!visualPerformance.tracks.Any(x => x.enabled))
                     throw new InvalidOperationException("表示対象トラックがありません。");
                 visualSession.Rebuild(visualPerformance);
                 if (visualSession.Errors.Count > 0)
@@ -933,6 +988,11 @@ namespace LyricParticleLive
                     throw new InvalidOperationException("歌詞のプレビューを作成できませんでした。");
                 visualClock.Duration = visualPerformance.Duration;
                 foreach (var origin in visualOrigins.Values) if (origin) visualDirty[origin] = EditorUtility.GetDirtyCount(origin);
+                visualBuiltFrom = VisualSignature();
+                visualTypography = proposed && plan.Show.Typography ? plan.Show.Typography : typography;
+                visualVisual = proposed && plan.Show.Visual ? plan.Show.Visual : visual;
+                visualTypographyDirty = typography ? EditorUtility.GetDirtyCount(typography) : 0;
+                visualVisualDirty = visual ? EditorUtility.GetDirtyCount(visual) : 0;
                 visualPrepared = true;
                 visualRetryCurrent = false;
                 visualProposed = proposed;
@@ -1107,7 +1167,7 @@ namespace LyricParticleLive
             Undo.RecordObject(performance, undoName);
             change();
             EditorUtility.SetDirty(performance);   // saved with the project; no forced save, so the AI validation stays valid
-            Repaint();
+            RepaintBoth();   // the detached preview shows its "not reflected" notice right away
         }
 
         void DrawLineList()
@@ -1123,6 +1183,8 @@ namespace LyricParticleLive
             EditorGUILayout.EndHorizontal();
             var song = performance.tracks[tuneTrack].song;
             BuildListRows(tracks, (lineFilter ?? "").Trim());
+            var lockedKeys = LockedKeys();
+            DrawLockBar(lockedKeys);
 
             float now; bool hasTime = PlaybackTime(out now);
             bool multi = tracks.Count(ti => !performance.tracks[ti].listHidden) > 1;
@@ -1145,9 +1207,12 @@ namespace LyricParticleLive
                 bool playing = hasTime && now >= row.Start && now < row.End;   // several rows when parts sing together
                 bool tuned = l.manualAppearShift != 0 || l.manualExitShift != 0 || LyricManualStyle.EditedCount(l) > 0;
                 Color tc = TrackColor(row.Track);
+                long rowKey = ShowGuard.Key(row.Track, row.Line);
+                bool rowLocked = lockedKeys.Contains(rowKey);
                 if (e.type == EventType.Repaint)
                 {
                     if (playing) EditorGUI.DrawRect(r, new Color(tc.r, tc.g, tc.b, .2f));
+                    else if (rowLocked) EditorGUI.DrawRect(r, new Color(1f, .8f, .3f, .13f));
                     else if (i % 2 == 0) EditorGUI.DrawRect(r, Ui.Stripe);
                     if (selected)
                     {
@@ -1161,7 +1226,11 @@ namespace LyricParticleLive
                 GUI.Label(new Rect(r.x + 8, r.y, 30, r.height), playing ? "♪" : (row.Line + 1).ToString(), playing ? Ui.RowPlaying : Ui.RowIndex);
                 float tagWidth = multi ? 52f : 0f;
                 if (multi) { Ui.RowTag.normal.textColor = tc; GUI.Label(new Rect(r.x + 36, r.y, tagWidth - 4, r.height), t.DisplayLabel, Ui.RowTag); }
-                GUI.Label(new Rect(r.x + 36 + tagWidth, r.y, Mathf.Max(10f, r.width - 36 - tagWidth - 64), r.height), (LyricManualStyle.CharacterOverrideCount(l) > 0 ? "◆ " : "") + (tuned ? "● " : "") + (l.text ?? ""), selected ? Ui.RowTextSelected : Ui.RowText);
+                GUI.Label(new Rect(r.x + 36 + tagWidth, r.y, Mathf.Max(10f, r.width - 36 - tagWidth - 86), r.height), (rowLocked ? "鍵 " : "") + (LyricManualStyle.CharacterOverrideCount(l) > 0 ? "◆ " : "") + (tuned ? "● " : "") + (l.text ?? ""), selected ? Ui.RowTextSelected : Ui.RowText);
+                // Check box (lock / unlock / re-propose several rows at once). Drawn before the row click so ticking never changes the edited line.
+                bool wasMarked = marked.Contains(rowKey);
+                bool nowMarked = GUI.Toggle(new Rect(r.xMax - 84, r.y + 3, 18, r.height - 6), wasMarked, GUIContent.none);
+                if (nowMarked != wasMarked) { if (nowMarked) marked.Add(rowKey); else marked.Remove(rowKey); listTouchedAt = EditorApplication.timeSinceStartup; }
                 GUI.Label(new Rect(r.xMax - 62, r.y, 58, r.height), ShortClock(row.Start), Ui.RowTime);
                 if (e.type == EventType.MouseDown && r.Contains(e.mousePosition)) { SelectLine(row.Track, row.Line, false); listTouchedAt = EditorApplication.timeSinceStartup; e.Use(); }
             }
@@ -1180,7 +1249,7 @@ namespace LyricParticleLive
             using (new EditorGUI.DisabledScope(tuneLine >= song.lines.Count - 1))
                 if (GUILayout.Button("次の行 ▶", GUILayout.Height(22))) SelectLine(tuneTrack, tuneLine + 1, true);
             EditorGUILayout.EndHorizontal();
-            GUILayout.Label("枠 = 編集中の行　色付き・♪ = 再生中の行　● = 手動調整あり　◆ = 文字別設定あり　前後の移動は編集中のトラック内", Ui.Note);
+            GUILayout.Label("枠 = 編集中の行　色付き・♪ = 再生中の行　● = 手動調整あり　◆ = 文字別設定あり　鍵 = ロック中　チェック = まとめて操作する行　前後の移動は編集中のトラック内", Ui.Note);
         }
 
         // Follows the preview clock: when the playing (or most recent) row leaves the visible part, aim the scroll so it sits
@@ -1238,17 +1307,28 @@ namespace LyricParticleLive
             GUILayout.Label("● " + PreviewSummary(), live ? Ui.StatusOk : Ui.StatusIdle);
             EditorGUILayout.EndVertical();
             EditorGUILayout.EndHorizontal();
-            DrawCharacterOverrideNotice(song, line);
+            // A locked line is shown but not editable: its motion, look, particles and echo stay exactly as they are.
+            bool lineLocked = IsLineLocked(tuneTrack, tuneLine);
+            if (lineLocked)
+            {
+                EditorGUILayout.BeginHorizontal();
+                EditorGUILayout.HelpBox("この行はロック中です。手動調整とAIの回答のどちらでも変更されません。", MessageType.Info);
+                if (GUILayout.Button("この行の\nロックを解除", GUILayout.Width(110), GUILayout.Height(38))) { SetLocked(new[] { ShowGuard.Key(tuneTrack, tuneLine) }, false); lineLocked = false; }
+                EditorGUILayout.EndHorizontal();
+            }
+            using (new EditorGUI.DisabledScope(lineLocked)) DrawCharacterOverrideNotice(song, line);
             GUILayout.Space(6);
             lineTab = GUILayout.Toolbar(Mathf.Clamp(lineTab, 0, LineTabs.Length - 1), LineTabs, GUILayout.Height(26));
             GUILayout.Space(6);
             EditorGUILayout.BeginVertical(Ui.Inset);
+            using (new EditorGUI.DisabledScope(lineLocked))
             switch (lineTab)
             {
                 case 0: DrawTimingTab(track, line); break;
                 case 1: DrawMotionTab(track, line); break;
                 case 2: DrawLookTab(track, line); break;
                 case 3: DrawParticleTab(track, line); break;
+                case 4: DrawEchoTab(); break;
                 default: DrawLineDetailTab(song, line); break;
             }
             EditorGUILayout.EndVertical();
@@ -1325,6 +1405,72 @@ namespace LyricParticleLive
             else TuneLine(song, index, "Move direction start", () => song.MoveLineDirection(index, Mathf.Max(0f, target)));
         }
 
+        // 2.1 Echo Typography: faint display-only copies of the selected line, stored on its typography entry (Undo; saved with the asset).
+        void DrawEchoTab()
+        {
+            if (visualProposed)
+            {
+                EditorGUILayout.HelpBox("独立プレビューでAI案を仮表示中は調整できません。AI案を適用してから、独立プレビューで「現在の演出を表示」にしてください。", MessageType.Info);
+                return;
+            }
+            if (!typography) { EditorGUILayout.HelpBox("Typography設定がありません（「詳細」で指定、またはAI案の適用で作成されます）。", MessageType.Info); return; }
+            GUILayout.Label("同じ歌詞の薄いコピーを主役の奥に表示します（表示専用。歌詞・歌唱タイミング・主役の位置は変わりません）。", Ui.Note);
+            EditorGUILayout.HelpBox("残像（Echo）は独立プレビューの「GPU（統合Prefabと同じ描画）」で表示されます（簡易表示では出ません）。変更後は「更新」を押してください。", MessageType.Info);
+            var e = typography.Find(tuneTrack, tuneLine);
+            int count = e == null || e.echoes == null ? 0 : e.echoes.Count;
+            bool on = e != null && e.echoEnabled;
+            bool want = EditorGUILayout.ToggleLeft("この行の残像（Echo）を表示", on);
+            if (want != on)
+            {
+                EditEcho(want ? "Enable lyric echo" : "Disable lyric echo", x => { x.echoEnabled = want; if (want && x.echoes.Count == 0) { x.echoes.Add(LyricEchoCopy.Default(0)); x.echoes.Add(LyricEchoCopy.Default(1)); } });
+                return;
+            }
+            for (int i = 0; i < count; i++)
+            {
+                var c = e.echoes[i];
+                if (c == null) continue;
+                EditorGUILayout.BeginVertical(EditorStyles.helpBox);
+                EditorGUILayout.BeginHorizontal();
+                GUILayout.Label("コピー " + (i + 1), EditorStyles.boldLabel);
+                GUILayout.FlexibleSpace();
+                int k = i;
+                if (GUILayout.Button("削除", GUILayout.Width(60))) { EditEcho("Remove lyric echo copy", x => { x.echoes.RemoveAt(k); if (x.echoes.Count == 0) x.echoEnabled = false; }); EditorGUILayout.EndHorizontal(); EditorGUILayout.EndVertical(); return; }
+                EditorGUILayout.EndHorizontal();
+                EditorGUI.BeginChangeCheck();
+                var off = EditorGUILayout.Vector3Field(new GUIContent("位置（右・上・奥 m）", "主役の行からのずれ。観客から見て +x=右、+y=上、+z=奥"), c.offset);
+                float sc = EditorGUILayout.Slider("大きさ", c.scale, LyricEchoCopy.MinScale, LyricEchoCopy.MaxScale);
+                float de = EditorGUILayout.Slider(new GUIContent("遅れ（秒）", "主役の文字より遅れて現れる。退場は主役と同時"), c.delay, 0, LyricEchoCopy.MaxDelay);
+                float al = EditorGUILayout.Slider(new GUIContent("透明度", "主役に対する不透明度。薄い残像は 0.08〜0.25"), c.alpha, 0, LyricEchoCopy.MaxAlpha);
+                if (EditorGUI.EndChangeCheck())
+                {
+                    float m = LyricEchoCopy.MaxOffset;
+                    off = new Vector3(Mathf.Clamp(off.x, -m, m), Mathf.Clamp(off.y, -m, m), Mathf.Clamp(off.z, -m, m));
+                    EditEcho("Edit lyric echo", x => { var d = x.echoes[k]; d.offset = off; d.scale = sc; d.delay = de; d.alpha = al; });
+                }
+                EditorGUILayout.EndVertical();
+            }
+            EditorGUILayout.BeginHorizontal();
+            using (new EditorGUI.DisabledScope(count >= LyricEchoCopy.MaxCopies))
+                if (GUILayout.Button("コピーを追加")) EditEcho("Add lyric echo copy", x => { x.echoes.Add(LyricEchoCopy.Default(x.echoes.Count)); x.echoEnabled = true; });
+            if (GUILayout.Button("既定に戻す")) EditEcho("Reset lyric echo", x => { x.echoes.Clear(); x.echoes.Add(LyricEchoCopy.Default(0)); x.echoes.Add(LyricEchoCopy.Default(1)); x.echoEnabled = true; });
+            using (new EditorGUI.DisabledScope(count == 0))
+                if (GUILayout.Button("解除")) EditEcho("Remove lyric echo", x => { x.echoes.Clear(); x.echoEnabled = false; });
+            EditorGUILayout.EndHorizontal();
+            GUILayout.Label("1行あたり最大 " + LyricEchoCopy.MaxCopies + " 個。現在: " + (e == null ? "なし" : e.EchoText), Ui.Note);
+        }
+
+        void EditEcho(string undoName, Action<LyricLineLayout> change)
+        {
+            Undo.RecordObject(typography, undoName);
+            var e = typography.Find(tuneTrack, tuneLine);
+            if (e == null) { e = new LyricLineLayout { trackIndex = tuneTrack, lineIndex = tuneLine }; typography.lines.Add(e); }
+            if (e.echoes == null) e.echoes = new List<LyricEchoCopy>();
+            change(e);
+            EditorUtility.SetDirty(typography);
+            CheckStale();
+            RepaintBoth();
+        }
+
         void DrawLineDetailTab(LyricSong song, LyricLine line)
         {
             Prop("行", (tuneLine + 1) + "（index " + tuneLine + "） / 全 " + song.lines.Count + " 行");
@@ -1333,7 +1479,7 @@ namespace LyricParticleLive
             var overrides = LyricManualStyle.CharacterOverrides(song, line);
             Prop("文字ごとの設定", overrides.Count == 0 ? "なし" : string.Join(" / ", overrides.Select(OverrideText).ToArray()));
             Prop("文字間隔（spacing）", F(line.customStyle ? line.spacing : song.spacing));
-            Prop("時間差の順序", (line.customStyle ? line.staggerOrder : song.staggerOrder) == 1 ? "後ろの文字から" : "前の文字から");
+            Prop("時間差の順序", LyricMotion.StaggerOrderNames[Mathf.Clamp(line.customStyle ? line.staggerOrder : song.staggerOrder, 0, LyricMotion.StaggerOrderNames.Length - 1)]);
             Prop("手動調整の記録", "登場 " + Signed(line.manualAppearShift) + " 秒 / 退場 " + Signed(line.manualExitShift) + " 秒");
             int edited = LyricManualStyle.EditedCount(line);
             Prop("動き・見た目・粒子の手動変更", edited == 0 ? "なし" : edited + " 項目（" + string.Join(", ", line.manualEdits.Select(m => m.field).ToArray()) + "）");
@@ -1351,12 +1497,46 @@ namespace LyricParticleLive
         {
             EditorGUILayout.BeginHorizontal();
             using (new EditorGUI.DisabledScope(!performance))
-                if (GUILayout.Button("現在の演出を表示", GUILayout.Height(26))) RebuildVisual(false);
+                if (GUILayout.Button("現在の演出を表示（適用済み）", GUILayout.Height(26))) SwitchVisual(false);
             bool canPreviewPlan = performance && plan != null && plan.Show != null && plan.Errors.Count == 0
                 && !stale && checkedKey == InputKey();
             using (new EditorGUI.DisabledScope(!canPreviewPlan))
-                if (GUILayout.Button("AI案を仮表示（文字モーションのみ）", GUILayout.Height(26))) RebuildVisual(true);
+                if (GUILayout.Button("AI案を仮表示（未適用）", GUILayout.Height(26))) SwitchVisual(true);
             EditorGUILayout.EndHorizontal();
+            bool gpu = GUILayout.Toolbar(visualUseGpu ? 0 : 1, new[] { "GPU（統合Prefabと同じ描画）", "簡易（従来の文字モーション）" }) == 0;
+            if (gpu != visualUseGpu) { visualUseGpu = gpu; RepaintBoth(); }
+        }
+
+        // Switching between the AI proposal and the applied direction keeps the play position, so both can be compared at the same time.
+        void SwitchVisual(bool proposed)
+        {
+            float time = visualClock.Time; bool playing = visualClock.IsPlaying;
+            RebuildVisual(proposed, true);
+            if (!visualPrepared) return;
+            visualClock.Seek(time, EditorApplication.timeSinceStartup);
+            if (playing && !visualClock.IsPlaying) visualClock.Play(EditorApplication.timeSinceStartup);
+            if (playing && !visualOwnsAudio) StartVisualAudio();
+            RepaintBoth();
+        }
+
+        // Built once per preview (font atlas, mesh, glyph data); a failure is shown and the simple preview is used instead.
+        LyricGpuLivePreview VisualGpu()
+        {
+            if (!visualUseGpu || !visualPrepared) return null;
+            if (visualGpu == null && visualGpuError == null)
+            {
+                try { visualGpu = LyricGpuLivePreview.Create(visualPerformance, visualTypography, visualVisual); }
+                catch (Exception ex) { visualGpuError = ex.GetBaseException().Message; }
+            }
+            return visualGpu;
+        }
+
+        internal string VisualGpuStatus()
+        {
+            if (!visualUseGpu || !visualPrepared) return null;
+            if (visualGpuError != null) return "GPU表示を作成できません（簡易表示に切り替えました）: " + visualGpuError;
+            if (visualGpu == null) return null;
+            return "GPU表示: 文字 " + visualGpu.Glyphs + (visualGpu.EchoGlyphs > 0 ? "・残像 " + visualGpu.EchoGlyphs : "") + "（配置・奥行き・残像・登場/退場・シェーダー粒子・HDRは統合Prefabと同じ）";
         }
 
         // Returns false when nothing is prepared (the caller then skips transport and drawing).
@@ -1370,12 +1550,15 @@ namespace LyricParticleLive
                 EditorGUILayout.HelpBox("表示したいモードを選んでください。AI案はJSON検証後、元の歌詞を変更せず一時コピーで表示します。", MessageType.Info);
                 return false;
             }
-            EditorGUILayout.LabelField(visualProposed ? "表示中: AI案の文字モーション（仮・未適用）" : "表示中: 現在の文字モーション（適用済み）", EditorStyles.miniBoldLabel);
+            EditorGUILayout.LabelField(visualProposed ? "表示中: AI案（仮表示・未適用。本番のアセットは変わりません）" : "表示中: 現在の演出（適用済み）", EditorStyles.miniBoldLabel);
             return true;
         }
 
         internal void DrawVisualTransport()
         {
+            bool outdated = CurrentVisualOutdated();
+            if (outdated)
+                EditorGUILayout.HelpBox("プレビューに未反映の変更があります（トラックの表示・時間オフセット・位置・スケール・配置・残像・発光など）。最新の演出を見るには「更新」を押してください。\n※ Particle Fusion（Particle System）と Spatial FX は更新しても表示されません。", MessageType.Warning);
             EditorGUILayout.BeginHorizontal();
             if (GUILayout.Button(visualClock.IsPlaying ? "一時停止" : "再生", GUILayout.Width(75)))
             {
@@ -1389,7 +1572,11 @@ namespace LyricParticleLive
                 StopVisualAudio();
                 RepaintBoth();
             }
-            if (GUILayout.Button("更新", GUILayout.Width(55)))
+            var bg = GUI.backgroundColor;
+            if (outdated) GUI.backgroundColor = new Color(1f, .78f, .25f);
+            bool refresh = GUILayout.Button(new GUIContent(outdated ? "更新 ●" : "更新", outdated ? "未反映の変更をプレビューに反映します（再生位置は維持）" : "プレビューを作り直します"), GUILayout.Width(outdated ? 70 : 55));
+            GUI.backgroundColor = bg;
+            if (refresh)
             {
                 if (visualProposed) RebuildVisual(true); else RestoreCurrentVisual(visualClock.Time, visualClock.IsPlaying);
             }
@@ -1525,9 +1712,10 @@ namespace LyricParticleLive
 
         float VisualBaseSize(Rect rect, out float aspect)
         {
+            aspect = Mathf.Max(.25f, rect.width / Mathf.Max(1f, rect.height));
+            if (visualUseGpu && visualGpu != null) return visualGpu.HalfSize / Mathf.Min(1f, aspect);
             Bounds bounds;
             if (!visualSession.TryGetBounds(out bounds)) bounds = new Bounds(Vector3.zero, new Vector3(1f, 1f, 1f));
-            aspect = Mathf.Max(.25f, rect.width / Mathf.Max(1f, rect.height));
             return Mathf.Max(.05f, bounds.extents.magnitude / Mathf.Min(1f, aspect));
         }
 
@@ -1640,7 +1828,21 @@ namespace LyricParticleLive
                 // The official Profile is applied directly to the preview Camera before rendering.
                 // Modes None and Simple Bloom actively detach any previously configured Profile.
                 profilePreview.TryConfigure(renderer, visualPostMode == 2 ? VisualEffectiveProfile() : null, out visualProfileIssue);
+                var gpu = VisualGpu();
                 renderer.BeginPreview(rect, EditorStyles.helpBox); opened = true;
+                if (gpu != null)
+                {
+                    float gpuAspect;
+                    var gcam = renderer.camera;
+                    gcam.clearFlags = CameraClearFlags.SolidColor;
+                    gcam.backgroundColor = new Color(.025f, .035f, .06f);
+                    gpu.SetupCamera(gcam, VisualBaseSize(rect, out gpuAspect) * zoom, pan);
+                    gpu.Draw(renderer, visualClock.Time);
+                    renderer.Render(true);
+                    var gframe = renderer.EndPreview(); opened = false;
+                    GUI.DrawTexture(rect, visualPostMode == 1 ? bloom.Apply(gframe, visualBloomStrength, visualBloomThreshold, visualBloomRadius) : gframe, ScaleMode.StretchToFill, false);
+                    return;
+                }
                 Bounds bounds;
                 if (!visualSession.TryGetBounds(out bounds)) bounds = new Bounds(Vector3.zero, new Vector3(1f, 1f, 1f));
                 float aspect = Mathf.Max(.25f, rect.width / Mathf.Max(1f, rect.height));
@@ -1691,6 +1893,7 @@ namespace LyricParticleLive
             }
 
             DrawPlanCounts();
+            DrawGuardResult();
             EditorGUILayout.BeginHorizontal();
             GUILayout.FlexibleSpace();
             if (GUILayout.Button("差分・警告の一覧を「詳細」で見る", GUILayout.Width(220))) { activeStep = PageDetail; tab = 1; GUI.FocusControl(null); }
@@ -1846,6 +2049,11 @@ namespace LyricParticleLive
             BeginCard("統合Prefabを出力", "GPU歌詞・粒子・空間FXを、共通AnimationClipの統合Prefabへ出力します。既存の出力は上書きしません。");
             DrawOutput();
             EndCard();
+            BeginCard("文字サイズ・中央配置（観客からの読みやすさ）", "実際の表示幅から、短い歌詞は大きく・長い歌詞は横に伸びすぎない大きさを提案し、左右にずれた中央揃えの行を中央へ戻します。押したときだけTypographyの行スケールを変更します（Undo可、出力時の自動変更はしません）。");
+            using (new EditorGUI.DisabledScope(!performance || !typography))
+                if (GUILayout.Button("表示幅から読みやすいサイズを提案…")) Guard(SuggestReadableSizes);
+            if (!typography) GUILayout.Label("Typography設定がありません（「詳細」で指定、またはAI案の適用で作成されます）。", Ui.Note);
+            EndCard();
             DrawLegacyExport();
         }
 
@@ -1895,12 +2103,28 @@ namespace LyricParticleLive
             }
         }
 
+        void SuggestReadableSizes()
+        {
+            var lines = LyricReadableSize.Measure(performance, typography, visual);
+            LyricReadableSize.Suggest(lines);
+            int n = lines.Count(LyricReadableSize.Changes);
+            if (n == 0) { Say("変更が必要な行はありません。", MessageType.Info); return; }
+            string msg = n + " 行のTypographyを変更します（スケールと、中央揃えの行の左右位置のみ。高さ・奥行き・回転・文字別設定・粒子設定は変えません）。\n\n" + LyricReadableSize.Summary(lines)
+                + "\n目安: 通常 " + LyricReadableSize.BodyHeight + "m / 短い行 最大 " + LyricReadableSize.ShortHeight + "m / 横幅 最大 " + LyricReadableSize.MaxWidth + "m（Prefabスケール1のとき）";
+            if (!EditorUtility.DisplayDialog("読みやすいサイズに調整", msg, "適用（Undo可）", "キャンセル")) return;
+            int changed = LyricReadableSize.Apply(typography, lines);
+            CheckStale();
+            Say(changed + " 行の文字サイズを調整しました（Undo可）。最終の大きさは独立プレビューのGPU表示（「更新」後）で確認できます。", MessageType.Info);
+            RepaintBoth();
+        }
+
         void ExportPrefab()
         {
             exportResult = null;
             var check = RunExportCheck();
             if (!check.CanExport) { Say("出力前の検証でエラーがあります。出力しません（内容は上の赤いメッセージを確認してください）。", MessageType.Error); return; }
             string warn = check.Warnings.Count > 0 ? "\n警告が " + check.Warnings.Count + " 件あります（内容を確認済みの場合のみ続行してください）。" : "";
+            if (check.Warnings.Any(w => w.Contains("未適用の変更"))) warn += "\nAI提案の未適用分は出力に含まれません（現在の演出のみを出力します）。";
             if (!EditorUtility.DisplayDialog("統合Prefabを出力", "「" + check.BaseFolder + "」に新しいフォルダーを作成して出力します。既存のファイルは変更しません。" + warn, "出力", "キャンセル")) return;
             string pasted = string.IsNullOrWhiteSpace(json) ? null : LyricDirectionPrompt.ExtractJson(json);
             var pending = exportParsed != null && exportParsed.Ok ? LyricShowCompose.Plan(Targets(), exportParsed.Doc, useMood, InputKey()) : null;
@@ -1944,12 +2168,22 @@ namespace LyricParticleLive
         {
             CheckStale();
             if (plan == null || stale || checkedKey != InputKey()) { Say("先に検証してください（入力や設定が変わっています）。", MessageType.Warning); return; }
-            if (!EditorUtility.DisplayDialog("統合演出を一括適用", plan.Changes.Count + " 件の変更を適用します。\n"
+            // Hold the validated plan: creating an asset below fires projectChanged synchronously, and OnProjectChange -> Invalidate()
+            // clears the `plan` field in the middle of Apply (the new-song case then failed and rolled back the created Fusion asset).
+            var applying = plan;
+            var live = Targets();
+            bool createFusion = !fusion && live.Fusion && applying.Changes.Any(c => c.Area == "particles");
+            var willCreate = new List<string>();
+            if (!typography && applying.Show.Typography != null && applying.Changes.Any(c => c.Area == "typography")) willCreate.Add("Typography設定");
+            if (!visual && applying.Show.Visual != null && applying.Changes.Any(c => c.Area == "visual")) willCreate.Add("Visual設定");
+            if (createFusion) willCreate.Add("Particle Fusion設定");
+            if (!spatial && applying.Show.SpatialEvents != null && applying.Changes.Any(c => c.Area == "spatialFx")) willCreate.Add("Spatial FX設定");
+            if (!EditorUtility.DisplayDialog("統合演出を一括適用", applying.Changes.Count + " 件の変更を適用します。\n"
+                + (willCreate.Count > 0 ? "未割り当てのため新規作成する設定: " + string.Join("・", willCreate.ToArray()) + "（保存先: " + AssetFolderPath() + "）\n" : "")
+                + (applying.Guarded ? "ロック中 " + LockedKeys().Count + " 行" + (ScopeActive ? "と、再提案の対象外の行" : "") + "は変更されません" + (applying.Rejected.Count > 0 ? "（拒否した指定 " + applying.Rejected.Count + " 件は適用しません）" : "") + "。\n" : "")
                 + "既存の設定・歌詞プロジェクトの変更はCtrl+ZでUndoできます（新規作成した設定アセットはUndoでは削除されません）。\n失敗した場合は、すべて元に戻します。", "適用", "キャンセル")) return;
 
             // Keep planning read-only: materialize the temporary particle settings only when needed by Apply.
-            var live = Targets();
-            bool createFusion = !fusion && live.Fusion && plan.Changes.Any(c => c.Area == "particles");
             string newFusionPath = null;
             var hooks = new ShowApplyHooks
             {
@@ -1975,7 +2209,7 @@ namespace LyricParticleLive
                     AssetDatabase.CreateAsset(live.Fusion, newFusionPath);
                     if (string.IsNullOrEmpty(AssetDatabase.GetAssetPath(live.Fusion))) throw new InvalidOperationException("Particle Fusion設定の保存に失敗しました。");
                 }
-                result = LyricShowCompose.Apply(plan, live, hooks);
+                result = LyricShowCompose.Apply(applying, live, hooks);
             }
             catch
             {
@@ -2008,9 +2242,17 @@ namespace LyricParticleLive
                 else if (c is LyricSpatialFxSettings) spatial = (LyricSpatialFxSettings)c;
             }
             AssetDatabase.SaveAssets();
+            // The AI's own summary of a whole-show answer is the concept later limited re-proposals are given as reference.
+            if (!ScopeActive && applying.Doc != null && !string.IsNullOrWhiteSpace(applying.Doc.Notes)) concept = applying.Doc.Notes.Trim();
+            SaveDraft();   // keep the new references when the window is reopened
             int count = result.Changes;
+            var made = new List<string>();
+            if (!string.IsNullOrEmpty(newFusionPath)) made.Add(newFusionPath);
+            foreach (var c in result.Created) made.Add(AssetDatabase.GetAssetPath(c));
             Validate();   // plan again: what is left to apply should be nothing
-            Say(count + " 件を適用しました（" + string.Join("・", result.Areas.ToArray()) + "）。再検証の結果: " + (plan != null && plan.Changes.Count == 0 ? "差分なし" : "差分あり（内容を確認してください）") + "。Ctrl+ZでUndoできます。", MessageType.Info);
+            Say(count + " 件を適用しました（" + string.Join("・", result.Areas.ToArray()) + "）。"
+                + (made.Count > 0 ? "\n新規作成して割り当てた設定: " + string.Join(", ", made.ToArray()) : "")
+                + "\n再検証の結果: " + (plan != null && plan.Changes.Count == 0 ? "差分なし" : "差分あり（内容を確認してください）") + "。Ctrl+ZでUndoできます。", MessageType.Info);
         }
     }
 }

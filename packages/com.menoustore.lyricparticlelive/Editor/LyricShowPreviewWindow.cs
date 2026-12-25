@@ -76,7 +76,10 @@ namespace LyricParticleLive
             owner.DrawVisualAudio();
             owner.DrawSelectedLineSummary();
             LyricShowWindow.DrawVisualZoom(ref zoom, ref pan);
-            EditorGUILayout.LabelField("歌詞の時間・文字モーションを確認する簡易プレビューです（GPU文字のHDR色・Typography・InkMesh・Particle Fusion・Spatial FXの最終出力は再現しません）。", EditorStyles.wordWrappedMiniLabel);
+            string gpu = owner.VisualGpuStatus();
+            EditorGUILayout.LabelField(gpu != null
+                ? gpu + "。観客側からの透視カメラで表示します。Particle Fusion（Particle System）・Spatial FX・ワールドのポストプロセスは再現しません。"
+                : "簡易プレビュー: 歌詞の時間・文字モーションのみ（Typography・残像（Echo）・HDR色・シェーダー粒子・Particle Fusion・Spatial FXは再現しません）。", EditorStyles.wordWrappedMiniLabel);
             EditorGUILayout.LabelField("ホイール: ズーム（カーソル中心）　右／中ドラッグ・Alt+左ドラッグ: パン", EditorStyles.miniLabel);
             Rect rect = GUILayoutUtility.GetRect(100f, 160f, GUILayout.ExpandWidth(true), GUILayout.ExpandHeight(true));
             owner.HandleVisualInput(rect, ref zoom, ref pan);

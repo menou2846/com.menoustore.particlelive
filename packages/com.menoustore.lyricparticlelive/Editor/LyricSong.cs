@@ -66,7 +66,7 @@ namespace LyricParticleLive
     [Serializable]
     public class CharacterStyle
     {
-        public static readonly string[] EntranceNames={"下から浮かぶ","左から流れる","回転して現れる","その場でフェード","奥からズーム","上から降りる","右から流れる","バウンドして登場","3Dでバラバラから集合","縦に伸ばして登場","横に伸ばして登場","歪みを戻して登場","3D回転で登場","ネオン点灯"};
+        public static readonly string[] EntranceNames={"下から浮かぶ","左から流れる","回転して現れる","その場でフェード","奥からズーム","上から降りる","右から流れる","バウンドして登場","3Dでバラバラから集合","縦に伸ばして登場","横に伸ばして登場","歪みを戻して登場","3D回転で登場","ネオン点灯","指定した方向から飛来（3D・GPU出力）"};
         public static readonly string[] ExitNames={"粒子に散る","フェードアウト","小さく消える","上へ抜ける","下へ落ちる","回転しながら縮小","奥へ遠ざかる","右へ流れる","左へ流れる","指定方向へ"};
         public float height = .22f;
         public Vector2 proportions = Vector2.one;
@@ -80,6 +80,13 @@ namespace LyricParticleLive
         public Vector3 curveA=new Vector3(0,.5f,.5f),curveB=new Vector3(0,.5f,-.5f),pathRotation;
         public float radius=.4f,turns=1,entryDistance=1,jitter,frequency=8,glitch,warp;
         public float pathStrength=1; // orbit scale for the helix path only
+        // Motion Engine 2.0 (3.0). GPU lyric output only: the old per-glyph output ignores these. Every default = the previous behaviour.
+        public Vector3 entryOffset=new Vector3(-2,0,0); // entrance "flyIn" (LyricMotion.EntranceFly): where the glyph starts, relative to its rest position (m)
+        public Vector3 entrySpin; // flyIn: extra rotation at the start, gone when it arrives (degrees)
+        public float entryScale=1; // flyIn: size factor at the start (1 = none)
+        public int enterEase,exitEase; // LyricMotion.EnterEaseIds / ExitEaseIds. 0 = the previous curve
+        public float pulseAt,pulseTime,pulseScale=1.2f; // short emphasis while the line is held: seconds after the glyph appeared / length (0 = off) / peak size factor
+        public float exitStagger; // seconds between the characters' exits, in the stagger order (line style only). 0 = all leave together
         public bool background;
         public Color backgroundColor=new Color(.03f,.08f,.16f,.85f);
         public Color color = new Color(.4f,.85f,1);
@@ -121,7 +128,7 @@ namespace LyricParticleLive
             {
                 float duration = music ? music.length : 1;
                 foreach (var l in lines) duration = Mathf.Max(duration, l.end + scatterTime + .05f);
-                foreach(var l in lines)if(l.customStyle)duration=Mathf.Max(duration,l.end+l.style.endOffset+l.style.scatterTime+.05f);
+                foreach(var l in lines)if(l.customStyle)duration=Mathf.Max(duration,l.end+l.style.endOffset+l.style.scatterTime+.05f+LyricMotion.ExitSpread(l.style.exitStagger,(l.text??"").Length));
                 foreach (var l in lines)
                     if (l.characters != null) foreach (var c in l.characters)
                         if (c.custom) duration = Mathf.Max(duration,l.end+c.style.endOffset+c.style.scatterTime+.05f);
@@ -273,6 +280,54 @@ namespace LyricParticleLive
             }
             else {float duration=lines[index].end-lines[index].start;lines[index].start=target;lines[index].end=target+duration;}
             if(index>0)lines[index-1].end=target;
+        }
+
+        // LRC / TXT export (AI Director 素材 → 歌詞・タイミング), the reverse of ParsePasted. Only the singing start is written
+        // (no end, no direction delay / appear time); lines in start order, equal starts in line order. timeOffset = 0 writes the
+        // times saved in the song; the track's Performance offset may be passed to write the times on the show's clock.
+        // Nothing is corrected silently: a line that cannot be written is left out and named in `warnings`.
+        public static string ToLrc(IList<LyricLine> lines, float timeOffset, List<string> warnings)
+        {
+            var sb = new System.Text.StringBuilder();
+            foreach (var e in ExportOrder(lines, timeOffset, warnings, true)) sb.Append(LrcStamp(e.Value)).Append(e.Key).Append('\n');
+            return sb.ToString();
+        }
+
+        public static string ToText(IList<LyricLine> lines, List<string> warnings)
+        {
+            var sb = new System.Text.StringBuilder();
+            foreach (var e in ExportOrder(lines, 0, warnings, false)) sb.Append(e.Key).Append('\n');
+            return sb.ToString();
+        }
+
+        public static string LrcStamp(float seconds)
+        {
+            long cs = (long)Math.Round(seconds * 100.0, MidpointRounding.AwayFromZero);
+            return "[" + (cs / 6000).ToString("00", CultureInfo.InvariantCulture) + ":" + (cs % 6000 / 100).ToString("00", CultureInfo.InvariantCulture) + "." + (cs % 100).ToString("00", CultureInfo.InvariantCulture) + "]";
+        }
+
+        static List<KeyValuePair<string, float>> ExportOrder(IList<LyricLine> lines, float timeOffset, List<string> warnings, bool timed)
+        {
+            var rows = new List<KeyValuePair<string, float>>();
+            var order = new List<int>();
+            bool reordered = false;
+            for (int i = 0; lines != null && i < lines.Count; i++)
+            {
+                var l = lines[i];
+                string text = l == null || l.text == null ? "" : l.text.Replace("\r", "").Trim();
+                if (text.Length == 0) { if (warnings != null) warnings.Add((i + 1) + "行目: 歌詞が空のため書き出しません。"); continue; }
+                if (text.Contains("\n")) { text = Regex.Replace(text, @"\s*\n\s*", " "); if (warnings != null) warnings.Add((i + 1) + "行目: 行内の改行を空白にして1行で書き出します。"); }
+                float t = l.start + timeOffset;
+                if (timed && (float.IsNaN(t) || float.IsInfinity(t) || t < 0)) { if (warnings != null) warnings.Add((i + 1) + "行目「" + text + "」: 開始時刻 " + t + " 秒は書き出せないため除外します（補正していません）。"); continue; }
+                if (rows.Count > 0 && !float.IsNaN(l.start) && l.start < rows[rows.Count - 1].Value - timeOffset) reordered = true;
+                rows.Add(new KeyValuePair<string, float>(text, t)); order.Add(rows.Count - 1);
+            }
+            if (reordered && warnings != null) warnings.Add("行の並びと開始時刻の順が違う箇所があります。開始時刻順に並べて書き出します（同時刻は元の行順）。");
+            // stable: start time, then the original line order
+            order.Sort((a, b) => { int c = rows[a].Value.CompareTo(rows[b].Value); return c != 0 ? c : a.CompareTo(b); });
+            var sorted = new List<KeyValuePair<string, float>>();
+            foreach (int i in order) sorted.Add(rows[i]);
+            return sorted;
         }
 
         // Pasted lyrics (AI Director 素材 → 歌詞・タイミング): one LyricLine per non-blank line, in paste order, any language.

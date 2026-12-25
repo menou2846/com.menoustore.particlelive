@@ -38,6 +38,8 @@ namespace LyricParticleLive
             { "glow", "Glow" }, { "core", "Core" }, { "halo", "Halo" }, { "haloWidth", "Halo幅" }, { "coreWhite", "白い芯" }, { "flash", "Flash" }, { "sparkle", "きらめき" },
             { "dissolve", "Dissolve" }, { "mist", "Mist" }, { "arriveBoost", "集合HDR" }, { "burstBoost", "破裂HDR" }, { "exitBoost", "退場HDR" }, { "stateDust", "状態粒" },
             { "outlineWidth", "輪郭幅" }, { "opacity", "不透明度" }, { "style", "スタイル" }, { "coreBoost", "Core加算" }, { "boostMultiplier", "ブースト倍率" },
+            { "entryOffset", "飛来の開始位置" }, { "entrySpin", "飛来時の回転" }, { "entryScale", "飛来時の大きさ" }, { "enterEase", "登場の動き方" }, { "exitEase", "退場の動き方" },
+            { "pulseAt", "強調の時刻" }, { "pulseTime", "強調の長さ" }, { "pulseScale", "強調の倍率" }, { "exitStagger", "退場の時間差" }, { "sharpness", "輪郭のシャープさ" }, { "bodyLimit", "文字本体の明るさ上限" },
             { "count", "粒数" }, { "size", "粒の大きさ" }, { "lifetime", "寿命" }, { "speed", "速さ" }, { "hdr", "HDR" }, { "inkPoints", "Ink点数" }, { "inkRadius", "Gather開始距離" }
         };
 
@@ -123,6 +125,7 @@ namespace LyricParticleLive
                 if (extra.Count > 0) sb.Append("（").Append(string.Join("・", extra.ToArray())).Append("）");
                 var emph = e.Chars.Select(c => "「" + c.Char + "」×" + F(l.emphasis.Where(x => x.index == c.Index).Select(x => x.scale).DefaultIfEmpty(1).First())).ToArray();
                 if (emph.Length > 0) sb.Append("、重要文字 ").Append(string.Join(" ", emph));
+                if (e.Echo != null) sb.Append(l.HasEcho ? "、残像（Echo）" + l.echoes.Count + "個" : "、残像（Echo）なし");
                 Add(pv, span(e.Track, e.Line), t.name, "typography", "「" + Short(t.song.lines[e.Line].text) + "」を" + sb);
             }
             if (doc.Stage.Count > 0 && changed("ステージ")) pv.Global.Add(new ShowPreviewRow { Area = "typography", Text = "ステージ: " + Ops(doc.Stage) });

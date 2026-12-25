@@ -34,6 +34,7 @@ namespace LyricParticleLive
         {
             public LyricFontAtlas[] fonts;
             public Rect[] trackRegion;
+            public float unit = 1;   // 64 / the pixel size the atlas was rasterised at: metrics stay in the 64 px units the layout expects
 
             public bool TryGet(int planTrack, int line, char c, out LyricGpuGlyphMetrics m)
             {
@@ -49,7 +50,7 @@ namespace LyricParticleLive
                 };
                 m = new LyricGpuGlyphMetrics
                 {
-                    advance = info.advance, minX = info.minX, maxX = info.maxX, minY = info.minY, maxY = info.maxY,
+                    advance = info.advance * unit, minX = info.minX * unit, maxX = info.maxX * unit, minY = info.minY * unit, maxY = info.maxY * unit,
                     uvBottomLeft = map(info.uvBottomLeft), uvBottomRight = map(info.uvBottomRight),
                     uvTopLeft = map(info.uvTopLeft), uvTopRight = map(info.uvTopRight),
                     hasImage = info.glyphWidth != 0 && info.glyphHeight != 0
@@ -68,6 +69,8 @@ namespace LyricParticleLive
             var build = new LyricGpuBuild { plan = plan };
             var source = new AtlasFontSource { fonts = new LyricFontAtlas[plan.tracks.Count], trackRegion = new Rect[plan.tracks.Count] };
             var textures = new List<Texture2D>();
+            int pixels = options.visual ? options.visual.GlyphPixels : LyricVisualSettings.DefaultGlyphPixels;   // 3.0: sharper big text on request; 64 = the previous atlas
+            source.unit = LyricGpuFormat.Pixels / pixels;
             try
             {
                 // 1. glyph atlas: reuse LyricFontAtlas per track, then pack the tracks into ONE atlas (single Material).
@@ -75,7 +78,7 @@ namespace LyricParticleLive
                 {
                     var song = plan.tracks[i].track.song;
                     song.Validate();
-                    try { source.fonts[i] = LyricFontAtlas.Build(song); }
+                    try { source.fonts[i] = LyricFontAtlas.Build(song, pixels); }
                     catch (Exception ex) { throw new InvalidOperationException("トラック「" + plan.tracks[i].track.name + "」：" + ex.GetBaseException().Message, ex); }
                     textures.Add(source.fonts[i].texture);
                     source.trackRegion[i] = new Rect(0, 0, 1, 1);

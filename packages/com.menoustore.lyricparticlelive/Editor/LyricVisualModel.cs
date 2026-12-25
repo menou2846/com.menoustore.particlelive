@@ -78,6 +78,9 @@ namespace LyricParticleLive
         public float stateDust;                        // D3B-3: 0..1 stars flowing in on arrival and out on burst / exit (0 = off)
         public float burstAt = -1, burstSeconds = .8f; // D3B-3: this line's mid-life scatter -> rebuild burst (fraction of the line, -1 = follow the export option)
         public float farCloud = LyricVisualParams.FarCloudLegacy;   // D3B-2.1: strength of the wide analytic cloud, 0..1. -1 = legacy value (0.35); new lines made by the editor start at 0
+        // 3.0 readable glyphs. Both 0 = the previous drawing.
+        public float sharpness;                        // 0..1: crisper stroke edges when the glyph is magnified (large titles / names); the halo is not affected
+        public float bodyLimit;                        // 0 = off. Otherwise the brightest the stroke body may get (HDR level, 0.25 steps): the letter shape survives a strong Bloom, the light stays in the halo
         public List<LyricCharVisual> chars = new List<LyricCharVisual>();
 
         public LyricLineVisual Copy()
@@ -91,7 +94,7 @@ namespace LyricParticleLive
         {
             get
             {
-                return style == LyricGlyphStyle.Normal && !hasColor && opacity == 1 && glow == 0 && flash == 0 && coreWhite == 0 && core == 1 && fillOpacity == 1 && sparkle == 0 && dissolve == 0 && mist == 0 && arriveBoost == 0 && burstBoost == 0 && exitBoost == 0 && stateDust == 0 && burstAt < 0
+                return style == LyricGlyphStyle.Normal && !hasColor && opacity == 1 && glow == 0 && flash == 0 && coreWhite == 0 && core == 1 && fillOpacity == 1 && sparkle == 0 && dissolve == 0 && mist == 0 && arriveBoost == 0 && burstBoost == 0 && exitBoost == 0 && stateDust == 0 && burstAt < 0 && sharpness == 0 && bodyLimit == 0
                     && (chars == null || chars.All(e => e == null || e.IsDefault));
             }
         }
@@ -106,8 +109,10 @@ namespace LyricParticleLive
         public float glowDelay, glowIn, glowEnd, glowOut, flash, flashSeconds = .4f;
         public float sparkle, sparkleSize = .02f, sparkleSpeed = 1.2f, sparkleReach = .25f, dissolve, dissolveEdge = .18f, dissolveDrift = .3f, mist;   // D3B-2
         public float arriveBoost, burstBoost, exitBoost, stateDust;   // D3B-3 (boost multiplier already applied)
+        public float sharpness, bodyLimit;   // 3.0: packed into the style texel (LyricGlowEval.PackStyle); 0 / 0 = the previous drawing
         public float farCloud = LyricVisualParams.FarMass; public bool farLegacy = true;   // D3B-2.1: resolved far cloud strength (farLegacy = the line left it at the legacy value)
 
+        public LyricGpuVisual Clone() { return (LyricGpuVisual)MemberwiseClone(); }
         public bool NeedsHalo { get { return haloWidth > 0 && halo > 0 && (glow > 0 || flash > 0); } }
         public bool NeedsOutline { get { return style >= (int)LyricGlyphStyle.Outline && outlineWidth > 0; } }
         // The quad must reach as far out as the halo so the glow never gets cut by the quad edge (taps never reach further than haloWidth).
@@ -124,6 +129,7 @@ namespace LyricParticleLive
     public static class LyricVisualParams
     {
         public const int MaxLines = 512, MaxChars = 64;
+        public const float MaxBodyLimit = 3.75f;   // 3.0: bodyLimit is stored in 0.25 steps, 15 levels (0 = off)
         public const float MaxGlow = 4, MaxCore = 8, MaxHalo = 4, MaxHaloWidth = 1, MaxOutlineWidth = .06f, MaxFlash = 8, MaxTime = 60, MinFlashSeconds = .02f;
         public const float FarMass = .35f, NearRadius = .07f;   // halo = near field (sampled, <= NearRadius em) screened with a far cloud (analytic, FarMass at its peak); the shader uses the same values
         public const int NearTaps = 20;
@@ -182,6 +188,8 @@ namespace LyricParticleLive
             Range(l.burstBoost, 0, MaxBoost, "破裂ブースト", label, errors);
             Range(l.exitBoost, 0, MaxBoost, "散りブースト", label, errors);
             Range(l.stateDust, 0, 1, "状態粒", label, errors);
+            Range(l.sharpness, 0, 1, "輪郭のシャープさ", label, errors);
+            Range(l.bodyLimit, 0, MaxBodyLimit, "文字本体の明るさ上限", label, errors);
             if (l.burstAt != -1) Range(l.burstAt, 0, 1, "破裂位置", label, errors);
             Range(l.burstSeconds, .05f, 10, "破裂時間", label, errors);
             if (l.farCloud != LyricVisualParams.FarCloudLegacy) Range(l.farCloud, 0, 1, "Far Cloud（-1=従来値）", label, errors);
@@ -232,6 +240,7 @@ namespace LyricParticleLive
                 flash = glows ? line.flash * (ch == null ? 1 : ch.flashMultiplier) : 0, flashSeconds = line.flashSeconds,
                 sparkle = Mathf.Min(1, line.sparkle * (ch == null ? 1 : ch.sparkleMultiplier)), sparkleSize = line.sparkleSize, sparkleSpeed = line.sparkleSpeed, sparkleReach = line.sparkleReach,
                 dissolve = line.dissolve, dissolveEdge = line.dissolveEdge, dissolveDrift = line.dissolveDrift, mist = line.mist,
+                sharpness = line.sharpness, bodyLimit = line.bodyLimit,
                 farLegacy = line.farCloud == LyricVisualParams.FarCloudLegacy, farCloud = line.farCloud == LyricVisualParams.FarCloudLegacy ? LyricVisualParams.FarMass : line.farCloud,
                 glowDelay = line.glowDelay,
                 glowIn = line.glowIn > 0 ? line.glowIn : Mathf.Max(enter, .02f)          // 0 = follow the glyph's own entrance
@@ -348,6 +357,16 @@ namespace LyricParticleLive
 
         // Texel 14.w: quad padding (em, 0..1) and the far cloud code in one float. code = floor(w): 0 = legacy strength (also what D3B-2 data holds, w = padding),
         // else 1 + round(farCloud * 100); padding = frac(w) / 0.99.
+        // 3.0: texel 13.w = style id + (sharpness in 15 steps * 16 + bodyLimit in 0.25 steps) / 256. A glyph without either is the plain style id, as before.
+        // The shader decodes it per pixel (GpuLyric.shader frag: styleId / sharpK / bodyCap).
+        public static float PackStyle(LyricGpuVisual v)
+        {
+            int sharp = Mathf.Clamp(Mathf.RoundToInt(v.sharpness * 15), 0, 15);
+            int limit = v.bodyLimit > 0 ? Mathf.Clamp(Mathf.RoundToInt(v.bodyLimit * 4), 1, 15) : 0;
+            return v.style + (sharp * 16 + limit) / 256f;
+        }
+        public static float BodyCap(LyricGpuVisual v) { return v.bodyLimit > 0 ? Mathf.Clamp(Mathf.RoundToInt(v.bodyLimit * 4), 1, 15) * .25f : 0; }
+
         public static float PackPadFar(float pad, LyricGpuVisual v)
         {
             int code = v == null || v.farLegacy ? 0 : 1 + (int)Math.Round(Saturate(v.farCloud) * 100);
@@ -497,6 +516,8 @@ namespace LyricParticleLive
             var body = new Vector3(glyphColor.r, glyphColor.g, glyphColor.b) * gain;
             body = Vector3.Lerp(body, new Vector3(white, white, white), v.coreWhite);
             if (outlined) body = Vector3.Lerp(body, new Vector3(v.outlineColor.r, v.outlineColor.g, v.outlineColor.b) * gain, band);
+            float cap = BodyCap(v);   // 3.0: the stroke body never gets brighter than this (hue kept); halo, rim and state energy are not limited
+            if (cap > 0) body = body * Mathf.Min(1, cap / Mathf.Max(Mathf.Max(body.x, Mathf.Max(body.y, body.z)), 1e-4f));
             var emitRgb = Vector3.Lerp(new Vector3(glyphColor.r, glyphColor.g, glyphColor.b), new Vector3(1, 1, 1), LyricVisualParams.EmitWhite) * (HdrGain(s.emit) * fillCover);
             float fillA = fillCover * alpha;
             float haloA = v.NeedsHalo ? Mathf.Min(HaloMix(near, cloud, v.farCloud) * s.glow, 2) * (1 - fillCover) : 0;

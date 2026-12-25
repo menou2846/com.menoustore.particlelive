@@ -124,7 +124,7 @@ static class MotionTests
         // prompt describes the new features accurately
         var prompt = LyricDirectionPrompt.Build(Program.MakeSong(), new DirectionPromptRequest { Request = "らせん状に" }).Text;
         T.Ok(prompt.Contains("helix") && prompt.Contains("pathStrength") && prompt.Contains("staggerOrder") && prompt.Contains("forward") && prompt.Contains("reverse"), "prompt lists helix, pathStrength, staggerOrder and IDs");
-        T.Ok(prompt.Contains("- staggerOrder : ID文字列: forward | reverse（common・行style）") && prompt.Contains("- pathStrength : 数値 0〜5（行style・文字style）"), "prompt field lines are exact");
+        T.Ok(prompt.Contains("- staggerOrder : ID文字列: forward | reverse | fromCenter | fromEdges（common・行style）") && prompt.Contains("- pathStrength : 数値 0〜5（行style・文字style）"), "prompt field lines are exact");
         T.Ok(prompt.Contains("行の開始・終了時刻は変わりません"), "prompt states stagger keeps line timing");
         T.Ok(LyricDirectionSchema.Parse(PromptJson(prompt)).Ok, "prompt example still valid");
     }

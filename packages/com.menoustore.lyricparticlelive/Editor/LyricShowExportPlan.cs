@@ -80,6 +80,8 @@ namespace LyricParticleLive
                 if (i.Typography.performance != null && i.Typography.performance != perf) c.Errors.Add("Typography設定は別のLyricPerformance（" + i.Typography.performance.name + "）用です。");
                 c.TypographyLines = i.Typography.lines.Count(l => l != null && !l.IsDefault);
                 foreach (var l in i.Typography.lines) if (l != null) CheckLine(c, perf, "Typography", l.trackIndex, l.lineIndex, l.emphasis == null ? null : l.emphasis.Where(x => x != null).Select(x => x.index));
+                var echoLines = i.Typography.lines.Where(l => l != null && l.HasEcho).ToList();
+                if (echoLines.Count > 0) c.Notes.Add("残像（Echo）: " + echoLines.Count + " 行・コピー " + echoLines.Sum(l => Math.Min(l.echoes.Count, LyricEchoCopy.MaxCopies)) + " 個（表示専用。独立プレビューのGPU表示でも確認できます）。");
                 var st = i.Typography.stage;
                 if (st != null && (Math.Abs(st.center.x) > 1e-4f || Math.Abs(st.center.y) > 1e-4f || Math.Abs(st.center.z) > 1e-4f))
                     c.Warnings.Add("TypographyのStage中心（" + F(st.center.x) + ", " + F(st.center.y) + ", " + F(st.center.z) + "）がライブ原点（0, 0, 0）と異なります。Spatial FXの位置はライブ原点基準で、Stage中心には追従しません。");
@@ -123,8 +125,10 @@ namespace LyricParticleLive
             if (!i.JsonProvided) c.Warnings.Add("AI回答JSONが入力されていないため、AI演出が適用済みかどうかは確認できません。現在の設定をそのまま出力します。");
             else if (p == null) c.Errors.Add("AI回答JSONが未検証です。「検証して差分をプレビュー」→「一括適用」を行ってください。");
             else if (p.Errors.Count > 0) foreach (string e in p.Errors) c.Errors.Add("AI演出の検証エラー: " + e);
+            // Unapplied AI changes do not block: the current Performance / Song (incl. manual finishing) is what gets exported, and the
+            // exporter never reads the answer or the preview copies. Applying stays the user's choice (it could overwrite manual finishing).
             else if (p.Changes.Count > 0)
-                c.Errors.Add("AI演出に未適用の変更が " + p.Changes.Count + " 件あります（" + string.Join("・", new[] { "direction", "typography", "visual", "particles", "spatialFx" }.Where(a => p.Count(a) > 0).Select(a => a + " " + p.Count(a)).ToArray()) + "）。先に「一括適用」してください。");
+                c.Warnings.Add("AI提案に未適用の変更が " + p.Changes.Count + " 件あります（" + string.Join("・", new[] { "direction", "typography", "visual", "particles", "spatialFx" }.Where(a => p.Count(a) > 0).Select(a => a + " " + p.Count(a)).ToArray()) + "）。このまま出力すると、現在の演出のみが出力されます（未適用のAI提案は含まれません）。");
             else
             {
                 c.Notes.Add("AI演出はすべて適用済みです（再検証の差分 0）。");
@@ -148,6 +152,21 @@ namespace LyricParticleLive
         }
 
         static string F(float v) { return v.ToString("0.###", CultureInfo.InvariantCulture); }
+
+        // Centre of the box around every glyph at rest, in performance space (= the GPU root's local space). The integrated export moves this
+        // point to the Prefab origin; lyrics, particles and Spatial FX all shift by the same amount, so their relative layout is kept.
+        public static Vector3 LyricCenter(IEnumerable<LyricGpuGlyph> glyphs)
+        {
+            bool any = false; Vector3 lo = Vector3.zero, hi = Vector3.zero;
+            foreach (var g in glyphs)
+            {
+                if (g.echo) continue;   // Echo copies are decoration: the anchor stays the real lyric
+                var c = g.trackOffset + g.rest * g.trackScale;
+                if (!any) { lo = hi = c; any = true; }
+                else { lo = Vector3.Min(lo, c); hi = Vector3.Max(hi, c); }
+            }
+            return any ? (lo + hi) * .5f : Vector3.zero;
+        }
 
         // ---------- live space -> the GPU root ----------
         // GPU glyphs, particles and the Typography layout live in the root's local space (the root sits at the first track's stage position / rotation).

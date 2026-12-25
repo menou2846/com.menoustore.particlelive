@@ -279,6 +279,7 @@ namespace LyricParticleLive
             DrawLyricTrackChips(tracks);
             DrawLyricTable(ti, track);
             DrawBulkLyrics(track.song);
+            DrawLyricExport(tracks, ti, track);
             DrawTapRecorder(track);
             EndCard();
         }
@@ -527,7 +528,7 @@ namespace LyricParticleLive
                     if (hit < 0) return;
                     if (direction) SelectLine(ti, hit, true);   // also scrolls the line list on the left
                     else { tuneTrack = ti; tuneLine = hit; }
-                    if (direction && !DirectionEditable) mode = TimelineDrag.None;
+                    if (direction && (!DirectionEditable || IsLineLocked(ti, hit))) mode = TimelineDrag.None;   // a locked line can be selected, not dragged
                     if (mode == TimelineDrag.None) { e.Use(); RepaintBoth(); return; }
                     float s0, e0; BlockRange(t, t.song.lines[hit], direction, out s0, out e0);
                     drag = mode; dragDirection = direction; dragChanged = false;
@@ -728,6 +729,69 @@ namespace LyricParticleLive
             foreach (var t in performance.tracks) if (t != null && t.song) AssetDatabase.SaveAssetIfDirty(t.song);
             AssetDatabase.SaveAssetIfDirty(performance);
             Say("歌詞とトラックを保存しました。", MessageType.Info);
+        }
+
+        // LRC / TXT export (LyricSong.ToLrc / ToText): singing starts only. Default = the times saved in the song; the toggle adds the
+        // track's Performance time offset (the show's clock). File names carry the track number so equal song names never collide.
+        [NonSerialized] bool lyricExportWithOffset;
+        [NonSerialized] string lyricExportDir;
+
+        void DrawLyricExport(List<int> tracks, int ti, LyricTrack track)
+        {
+            EditorGUILayout.BeginHorizontal();
+            GUILayout.Label("書き出し", GUILayout.Width(52));
+            if (GUILayout.Button(new GUIContent("LRC…", "選択中のトラックを [mm:ss.xx]歌詞 で書き出します（歌唱開始時刻のみ・UTF-8）"), GUILayout.Width(70))) ExportLyrics(new List<int> { ti }, true);
+            if (GUILayout.Button(new GUIContent("TXT…", "選択中のトラックを時刻なしで書き出します（UTF-8）"), GUILayout.Width(70))) ExportLyrics(new List<int> { ti }, false);
+            if (GUILayout.Button(new GUIContent("全トラックLRC…", "歌詞トラックごとに個別のLRCをフォルダへ書き出します"), GUILayout.Width(120))) ExportLyrics(tracks, true);
+            lyricExportWithOffset = GUILayout.Toggle(lyricExportWithOffset, new GUIContent("トラックの時間オフセットを加える", "オフ（既定）: 曲に保存された歌唱開始時刻。オン: Performanceのトラック時間オフセットを足した、ショー全体の時刻（LRCのみ）"));
+            GUILayout.FlexibleSpace();
+            EditorGUILayout.EndHorizontal();
+            if (lyricExportWithOffset && Math.Abs(track.timeOffset) > 1e-4f) GUILayout.Label("このトラックの時間オフセット " + track.timeOffset.ToString("0.###") + " 秒を足して書き出します。", Ui.Muted);
+        }
+
+        static string LyricFileName(int ti, LyricTrack t, bool lrc)
+        {
+            return "T" + ti.ToString("00") + "_" + LyricExportNaming.Sanitize(t.song ? t.song.name : null, "Lyrics") + (lrc ? ".lrc" : ".txt");
+        }
+
+        void ExportLyrics(List<int> which, bool lrc)
+        {
+            Guard(delegate
+            {
+                var files = new List<KeyValuePair<string, string>>();   // path, content
+                var warnings = new List<string>();
+                string dir;
+                if (which.Count == 1)
+                {
+                    var t = performance.tracks[which[0]];
+                    string path = EditorUtility.SaveFilePanel(lrc ? "LRCを書き出し" : "TXTを書き出し", lyricExportDir ?? "", LyricFileName(which[0], t, lrc), lrc ? "lrc" : "txt");
+                    if (string.IsNullOrEmpty(path)) return;
+                    dir = Path.GetDirectoryName(path);
+                    var w = new List<string>();
+                    files.Add(new KeyValuePair<string, string>(path, lrc ? LyricSong.ToLrc(t.song.lines, lyricExportWithOffset ? t.timeOffset : 0, w) : LyricSong.ToText(t.song.lines, w)));
+                    foreach (string s in w) warnings.Add(s);
+                }
+                else
+                {
+                    dir = EditorUtility.OpenFolderPanel("LRCの書き出し先フォルダ", lyricExportDir ?? "", "");
+                    if (string.IsNullOrEmpty(dir)) return;
+                    foreach (int i in which)
+                    {
+                        var t = performance.tracks[i];
+                        if (t == null || !t.song) continue;
+                        var w = new List<string>();
+                        files.Add(new KeyValuePair<string, string>(Path.Combine(dir, LyricFileName(i, t, true)), LyricSong.ToLrc(t.song.lines, lyricExportWithOffset ? t.timeOffset : 0, w)));
+                        foreach (string s in w) warnings.Add("トラック" + i + "「" + t.song.name + "」 " + s);
+                    }
+                    var existing = files.Where(f => File.Exists(f.Key)).Select(f => Path.GetFileName(f.Key)).ToList();
+                    if (existing.Count > 0 && !EditorUtility.DisplayDialog("上書きの確認", "次のファイルは既にあります。上書きしますか？\n\n" + string.Join("\n", existing.ToArray()), "上書きする", "キャンセル")) return;
+                }
+                if (warnings.Count > 0 && !EditorUtility.DisplayDialog("書き出しの警告", string.Join("\n", warnings.Take(20).ToArray()) + (warnings.Count > 20 ? "\n…ほか " + (warnings.Count - 20) + " 件" : "") + "\n\nこのまま書き出しますか？", "書き出す", "キャンセル")) return;
+                var utf8 = new System.Text.UTF8Encoding(false);
+                foreach (var f in files) File.WriteAllText(f.Key, f.Value, utf8);
+                lyricExportDir = dir;
+                Say(files.Count + " 個のファイルを書き出しました（" + dir + "）。" + (warnings.Count > 0 ? "警告 " + warnings.Count + " 件。" : "") + (lrc && lyricExportWithOffset ? "トラックの時間オフセット込みの時刻です。" : ""), warnings.Count > 0 ? MessageType.Warning : MessageType.Info);
+            });
         }
 
         // Bulk input = the lyric editor's "入力から行を作成" (LyricSong.Parse, LRC time stamps supported).

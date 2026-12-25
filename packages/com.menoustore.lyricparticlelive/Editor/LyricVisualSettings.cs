@@ -12,6 +12,10 @@ namespace LyricParticleLive
         public LyricPerformance performance;                 // optional: used by the editor to list the lines and to export
         public LyricTypographySettings typography;           // optional companion layout (D3A) used at export; the layout itself is never changed here
         public List<LyricLineVisual> lines = new List<LyricLineVisual>();
+        // 3.0: pixel size the glyphs are rasterised at for the GPU lyric atlas. 0 = 64 (the previous output, byte for byte). Larger = sharper big text, a larger atlas texture.
+        public int glyphPixels;
+        public const int DefaultGlyphPixels = 64, MaxGlyphPixels = 256;
+        public int GlyphPixels { get { return glyphPixels <= 0 ? DefaultGlyphPixels : Mathf.Clamp(glyphPixels, 32, MaxGlyphPixels); } }
 
         public LyricLineVisual Find(int trackIndex, int lineIndex)
         {
@@ -46,7 +50,7 @@ namespace LyricParticleLive
         public LyricVisualSettings Clone()
         {
             var c = CreateInstance<LyricVisualSettings>();
-            c.name = name; c.performance = performance; c.typography = typography;
+            c.name = name; c.performance = performance; c.typography = typography; c.glyphPixels = glyphPixels;
             foreach (var l in lines) c.lines.Add(l == null ? null : l.Copy());
             return c;
         }

@@ -54,6 +54,36 @@ static class ComposeTests
         Failures();
         Selection();
         PreviewTests();
+        EchoTests();
+    }
+
+    // 2.1 Echo Typography through show/1: parse -> plan (clone) -> apply. Omitted = keep, [] = remove, only the named line changes.
+    static void EchoTests()
+    {
+        const string head = "{\"schema\":\"lyricparticlelive.show/1\",\"typography\":{\"lines\":[";
+        string echo2 = head + "{\"track\":0,\"line\":1,\"text\":\"Shine on us\",\"echo\":[{\"offset\":[1.2,0.75,2.2],\"scale\":1.6,\"delay\":0.35,\"alpha\":0.2},{\"offset\":[-1.5,1.9,4.5],\"alpha\":0.1}]}]}}";
+        var parsed = LyricShowSchema.Parse(echo2);
+        T.Ok(parsed.Ok && parsed.Doc.TypographyLines[0].Echo.Count == 2, "echo json: typography.lines[].echo parses (" + string.Join(" | ", parsed.Errors.ToArray()) + ")");
+        T.Ok(!LyricShowSchema.Parse(echo2.Replace("\"alpha\":0.2", "\"alpha\":0.9")).Ok && !LyricShowSchema.Parse(echo2.Replace("\"delay\":0.35", "\"blink\":1")).Ok
+             && !LyricShowSchema.Parse(echo2.Replace("\"alpha\":0.1}]", "\"alpha\":0.1},{},{},{}]")).Ok, "echo json: alpha range, unknown keys and more than 3 copies are refused");
+
+        var rig = ShowTests.MakeRig();
+        rig.Typo.lines.Add(new LyricLineLayout { trackIndex = 1, lineIndex = 0, preset = LyricLayoutPreset.Left, echoEnabled = true, echoes = new List<LyricEchoCopy> { LyricEchoCopy.Default(0) } });   // a manual echo elsewhere
+        string other = Program.Dump(rig.Typo.Find(1, 0)), stateBefore = rig.State();
+        var p = Plan(rig, echo2, false);
+        var line = p.Show.Typography.Find(0, 1);
+        T.Ok(p.Show.Errors.Count == 0 && line.HasEcho && line.echoes.Count == 2 && Math.Abs(line.echoes[1].scale - LyricEchoCopy.Default(1).scale) < 1e-4f && Math.Abs(line.echoes[1].alpha - .1f) < 1e-4f, "echo plan: copies with defaults for omitted fields");
+        T.Ok(p.Show.Changes.Any(c => c.Area == "typography" && c.Field == "echo") && rig.State() == stateBefore, "echo plan: a diff row, and the proposal stays apart from the live settings");
+        var res = Apply(rig, p, new Fake());
+        T.Ok(res.Applied && rig.Typo.Find(0, 1).HasEcho && Program.Dump(rig.Typo.Find(1, 0)) == other && rig.Typo.Find(0, 1).preset == LyricLayoutPreset.Default, "echo apply: only the named line gets the echo; the other line's manual echo is kept");
+
+        var keep = Plan(rig, head + "{\"track\":0,\"line\":1,\"text\":\"Shine on us\",\"scale\":1.1}]}}", false);
+        T.Ok(keep.Show.Typography.Find(0, 1).echoes.Count == 2 && !keep.Show.Changes.Any(c => c.Field == "echo"), "echo plan: a line without \"echo\" keeps its copies");
+        var rm = Plan(rig, head + "{\"track\":0,\"line\":1,\"text\":\"Shine on us\",\"echo\":[]}]}}", false);
+        var rl = rm.Show.Typography.Find(0, 1);
+        T.Ok(!rl.HasEcho && rl.echoes.Count == 0 && rm.Show.Typography.Find(1, 0).HasEcho, "echo plan: \"echo\": [] removes only that line's echo");
+        var copy = rig.Typo.Clone();
+        T.Ok(Program.Dump(copy) == Program.Dump(rig.Typo) && !ReferenceEquals(copy.Find(0, 1).echoes[0], rig.Typo.Find(0, 1).echoes[0]), "echo: typography Clone deep-copies the copies");
     }
 
     static void FullApply()

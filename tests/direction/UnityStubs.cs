@@ -13,6 +13,7 @@ namespace UnityEngine
     public class Object
     {
         public string name; public HideFlags hideFlags; public bool destroyed;
+        public int GetInstanceID() { return System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this); }
         public static implicit operator bool(Object o) { return !ReferenceEquals(o, null) && !o.destroyed; }
         // Unity semantics: a destroyed object ("fake null") equals null and other destroyed objects; Equals() stays a plain reference compare, as in Unity's object.Equals.
         public static bool operator ==(Object a, Object b)
@@ -57,6 +58,7 @@ namespace UnityEngine
     public static class Mathf
     {
         public static float Max(float a, float b) { return a > b ? a : b; }
+        public static float Tan(float f) { return (float)System.Math.Tan(f); }
         public static float Min(float a, float b) { return a < b ? a : b; }
         public static float Clamp(float v, float a, float b) { return v < a ? a : v > b ? b : v; }
         public const float PI = 3.14159265358979f;
@@ -100,12 +102,22 @@ namespace UnityEngine
         public static Vector3 Cross(Vector3 a, Vector3 b) { return new Vector3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x); }
         public static Vector3 operator +(Vector3 a, Vector3 b) { return new Vector3(a.x + b.x, a.y + b.y, a.z + b.z); }
         public static Vector3 operator *(Vector3 a, float f) { return new Vector3(a.x * f, a.y * f, a.z * f); }
+        public static Vector3 operator /(Vector3 a, float f) { return new Vector3(a.x / f, a.y / f, a.z / f); }
         // Added for the GPU lyric tests
         public static Vector3 operator *(float f, Vector3 a) { return new Vector3(a.x * f, a.y * f, a.z * f); }
         public static Vector3 operator -(Vector3 a, Vector3 b) { return new Vector3(a.x - b.x, a.y - b.y, a.z - b.z); }
         public static Vector3 zero { get { return new Vector3(0, 0, 0); } }
         public static Vector3 Lerp(Vector3 a, Vector3 b, float t) { t = Mathf.Clamp01(t); return new Vector3(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t); }   // D3B-1
         public float this[int i] { get { return i == 0 ? x : i == 1 ? y : z; } }
+        // Added for the Prefab origin / readable size code
+        public static Vector3 one { get { return new Vector3(1, 1, 1); } }
+        public static Vector3 Min(Vector3 a, Vector3 b) { return new Vector3(Math.Min(a.x, b.x), Math.Min(a.y, b.y), Math.Min(a.z, b.z)); }
+        public static Vector3 Max(Vector3 a, Vector3 b) { return new Vector3(Math.Max(a.x, b.x), Math.Max(a.y, b.y), Math.Max(a.z, b.z)); }
+        public static Vector3 Scale(Vector3 a, Vector3 b) { return new Vector3(a.x * b.x, a.y * b.y, a.z * b.z); }
+        public static bool operator ==(Vector3 a, Vector3 b) { return (a - b).sqrMagnitude < 1e-10f; }
+        public static bool operator !=(Vector3 a, Vector3 b) { return !(a == b); }
+        public override bool Equals(object o) { return o is Vector3 && this == (Vector3)o; }
+        public override int GetHashCode() { return x.GetHashCode() ^ y.GetHashCode() ^ z.GetHashCode(); }
     }
     // Real quaternion algebra (Unity's Euler = Y * X * Z), deliberately independent of LyricGpuEval.RotateEuler's matrix form.
     public struct Quaternion
@@ -122,6 +134,11 @@ namespace UnityEngine
             return new Quaternion(a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
                 a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z);
         }
+        public static Quaternion identity { get { return new Quaternion(0, 0, 0, 1); } }
+        public static bool operator ==(Quaternion a, Quaternion b) { return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w; }
+        public static bool operator !=(Quaternion a, Quaternion b) { return !(a == b); }
+        public override bool Equals(object o) { return o is Quaternion && this == (Quaternion)o; }
+        public override int GetHashCode() { return x.GetHashCode() ^ w.GetHashCode(); }
         public static Quaternion Euler(Vector3 e) { return Axis(0, 1, 0, e.y) * Axis(1, 0, 0, e.x) * Axis(0, 0, 1, e.z); }
         public static Vector3 operator *(Quaternion q, Vector3 v)
         {

@@ -48,19 +48,26 @@ namespace UnityEngine
         public Vector3 extents { get { return size * .5f; } }
     }
     public class Texture : Object { }
+    public class Texture2D : Texture { }
+    public struct Matrix4x4
+    {
+        public static Matrix4x4 TRS(Vector3 p, Quaternion r, Vector3 s) { return new Matrix4x4(); }
+        public Vector3 MultiplyPoint3x4(Vector3 v) { return v; }
+    }
     public class Camera : Object
     {
         public CameraClearFlags clearFlags;
         public Color backgroundColor;
         public bool orthographic, allowHDR;
         public Transform transform = new Transform();
-        public float orthographicSize, nearClipPlane, farClipPlane;
+        public float orthographicSize, nearClipPlane, farClipPlane, fieldOfView;
     }
     public sealed class Event { public EventType type; public Vector2 mousePosition, delta; public int button; public bool alt, shift; public KeyCode keyCode; public void Use() { } public static Event current = new Event(); }
     public static class GUI
     {
         public static bool changed;
         public static UnityEngine.Color backgroundColor;
+        public static bool Toggle(Rect position, bool value, GUIContent content) { return value; }
         public static void FocusControl(string name) { }
         public static void DrawTexture(Rect rect, Texture texture, ScaleMode scale, bool alphaBlend) { }
         public static void Label(Rect rect, string text, GUIStyle style) { }
@@ -118,6 +125,7 @@ namespace UnityEditor
         public void BeginPreview(UnityEngine.Rect rect, UnityEngine.GUIStyle style) { }
         public void Render(bool allowScriptableRenderPipeline = false) { }
         public UnityEngine.Texture EndPreview() { return null; }
+        public void DrawMesh(UnityEngine.Mesh mesh, UnityEngine.Matrix4x4 matrix, UnityEngine.Material material, int subMesh) { }
         public void Cleanup() { }
     }
     public class EditorWindow : UnityEngine.ScriptableObject
@@ -146,6 +154,7 @@ namespace UnityEditor
         public static float FloatField(string label, float v) { return v; }
         public static float Slider(float v, float min, float max) { return v; }
         public static float Slider(string label, float v, float min, float max) { return v; }
+        public static float Slider(GUIContent label, float v, float min, float max) { return v; }
         public static int Popup(string label, int value, string[] options) { return value; }
         public static int Popup(int value, string[] options, params GUILayoutOption[] o) { return value; }
         public static float DelayedFloatField(float v, params GUILayoutOption[] o) { return v; }
@@ -160,6 +169,7 @@ namespace UnityEditor
         public static int IntSlider(string label, int value, int min, int max, params GUILayoutOption[] o) { return value; }
         public static int IntPopup(string label, int value, string[] names, int[] values, params GUILayoutOption[] o) { return value; }
         public static Vector3 Vector3Field(string label, Vector3 v, params GUILayoutOption[] o) { return v; }
+        public static Vector3 Vector3Field(GUIContent label, Vector3 v, params GUILayoutOption[] o) { return v; }
         public static Vector2 Vector2Field(string label, Vector2 v, params GUILayoutOption[] o) { return v; }
         public static string TextField(string text, params GUILayoutOption[] o) { return text; }
         public static void BeginHorizontal() { }
@@ -257,10 +267,14 @@ namespace UnityEngine
         public T GetComponent<T>() where T : class { return null; }
         public T[] GetComponentsInChildren<T>(bool includeInactive) where T : class { return new T[0]; }
     }
-    public class Transform : Component
+    public class Transform : Component, System.Collections.IEnumerable
     {
         public Vector3 localEulerAngles; public Vector3 localPosition;
         public Vector3 position; public Quaternion rotation;
+        public Quaternion localRotation; public Vector3 localScale;
+        public Vector3 right, up, forward;
+        public void SetPositionAndRotation(Vector3 p, Quaternion r) { }
+        public System.Collections.IEnumerator GetEnumerator() { return new Transform[0].GetEnumerator(); }
         public void SetParent(Transform parent, bool worldPositionStays) { }
         public Transform Find(string n) { return null; }
     }
@@ -273,7 +287,7 @@ namespace UnityEngine
         public T[] GetComponentsInChildren<T>(bool includeInactive) where T : class { return new T[0]; }
     }
     public class Mesh : Object { }
-    public class Material : Object { }
+    public class Material : Object { public void SetFloat(string n, float v) { } }
     public class MeshFilter : Component { public Mesh sharedMesh; }
     public class Renderer : Component { public Material sharedMaterial; public ShadowCastingMode shadowCastingMode; public bool receiveShadows; public LightProbeUsage lightProbeUsage; public ReflectionProbeUsage reflectionProbeUsage; }
     public sealed class MeshRenderer : Renderer { }
@@ -373,7 +387,9 @@ namespace LyricParticleLive
     }
 
     // Existing exporters: their real files need the full Unity API; only the surface LyricShowExporter calls is declared here.
-    public sealed class LyricGpuExportResult { public string folder, prefabPath, clipPath, controllerPath; }
+    public sealed class LyricGpuExportResult { public string folder, prefabPath, clipPath, controllerPath; public LyricGpuLayoutResult layout; }
+    public sealed class LyricGpuBuild : System.IDisposable { public LyricPerformanceExportPlan plan; public LyricGpuLayoutResult layout; public System.Collections.Generic.List<UnityEngine.Mesh> meshes = new System.Collections.Generic.List<UnityEngine.Mesh>(); public System.Collections.Generic.List<UnityEngine.Texture2D> dataTextures = new System.Collections.Generic.List<UnityEngine.Texture2D>(); public System.Collections.Generic.List<UnityEngine.Material> materials = new System.Collections.Generic.List<UnityEngine.Material>(); public UnityEngine.Texture2D atlas; public void Dispose() { } }
+    public static class LyricGpuBuilder { public static LyricGpuBuild Build(LyricPerformance p, LyricGpuBuildOptions o) { return null; } }
     public sealed class LyricParticleFusionResult { public LyricGpuExportResult gpu; public LyricFusionPlan plan; public string folder, prefabPath, clipPath; }
     public static class LyricGpuExporter { public static LyricGpuExportResult Export(LyricPerformance p, string baseFolder, LyricGpuBuildOptions o) { return null; } }
     public static class LyricParticleFusionExporter { public static LyricParticleFusionResult Export(LyricPerformance p, LyricParticleFusionSettings s, LyricGpuBuildOptions o, string baseFolder) { return null; } }

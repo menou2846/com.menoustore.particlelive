@@ -27,6 +27,8 @@ namespace LyricParticleLive
         public readonly List<ShowChange> Changes = new List<ShowChange>();   // exact list, against the CURRENT settings, with the source of every value
         public readonly List<string> Overrides = new List<string>();         // explicit values that replace a mood/1 value
         public readonly List<ShowUnapplied> Unapplied = new List<ShowUnapplied>();
+        public readonly List<ShowUnapplied> Rejected = new List<ShowUnapplied>();   // 3.0: items refused because they reach a locked / out-of-scope line (also listed in Unapplied)
+        public bool Guarded;                             // planned under line locks or a limited re-proposal (mood/1 is not applied then)
         public readonly List<ShowDirectionPlan> Directions = new List<ShowDirectionPlan>();
         public LyricParticleFusionSettings FinalFusion;  // the particle settings after mood/1 and show/1 (a clone; null when nothing changes)
         public string Digest;                            // of the inputs at plan time (apply refuses when it changed)
@@ -67,6 +69,7 @@ namespace LyricParticleLive
             Dump(sb, t.Performance, 0);
             if (t.Performance != null) foreach (var tr in t.Performance.tracks) if (tr != null && tr.song) Dump(sb, tr.song, 0);
             Dump(sb, t.Typography, 0); Dump(sb, t.Visual, 0); Dump(sb, t.Fusion, 0); Dump(sb, t.Spatial, 0);
+            if (t.Guard != null && t.Guard.Active) sb.Append(t.Guard.Signature());   // other locks / another scope = another plan
             ulong h = 14695981039346656037UL;   // FNV-1a
             foreach (char c in sb.ToString()) { h ^= c; h *= 1099511628211UL; }
             return h.ToString("x16", CultureInfo.InvariantCulture) + ":" + sb.Length;
@@ -117,11 +120,22 @@ namespace LyricParticleLive
             plan.Digest = LyricStateDigest.Of(live, plan.InputKey);
             if (live.SelectedTracks != null && live.SelectedTracks.Count == 0) { plan.Errors.Add("適用対象のトラックが選ばれていません。"); return plan; }
 
+            // 0. line locks / limited re-proposal: drop what reaches a protected line before anything is planned (the document is this plan's own)
+            var guard = live.Guard != null && live.Guard.Active ? live.Guard : null;
+            if (guard != null)
+            {
+                foreach (string b in guard.Broken) plan.Errors.Add("行ロックの不整合: " + b + " 「手動仕上げ」の行一覧で、このロックを解除するか付け直してください。");
+                if (plan.Errors.Count > 0) return plan;
+                plan.Guarded = true;
+                plan.UseMood = false;   // mood/1 writes a policy onto every line and the shared particle settings
+                LyricShowGuard.Filter(live, doc, plan.Rejected);
+            }
+
             // 1. mood/1 (policy) on the real state
             var shadow = new ShowTargets
             {
                 Performance = live.Performance, Typography = live.Typography, Visual = live.Visual, Fusion = live.Fusion, Spatial = live.Spatial,
-                SelectedTracks = live.SelectedTracks, OriginalFusion = live.Fusion
+                SelectedTracks = live.SelectedTracks, OriginalFusion = live.Fusion, Guard = live.Guard
             };
             var moodDocs = new Dictionary<LyricSong, DirectionDoc>();
             LyricParticleFusionSettings moodFusion = null;
@@ -176,6 +190,11 @@ namespace LyricParticleLive
             }
             if (show.Fusion != null) plan.FinalFusion = show.Fusion;
             if (plan.Errors.Count > 0) { plan.Changes.Clear(); return plan; }
+            if (guard != null)
+            {
+                LyricShowGuard.Verify(live, plan);
+                if (plan.Errors.Count > 0) { plan.Changes.Clear(); return plan; }
+            }
 
             AddUnapplied(plan);
             if (plan.Changes.Count == 0) plan.Warnings.Add("現在の設定との差はありません。適用する変更がありません。");
@@ -231,7 +250,9 @@ namespace LyricParticleLive
         {
             var doc = plan.Doc;
             if (!string.IsNullOrEmpty(doc.Notes)) plan.Unapplied.Add(new ShowUnapplied { What = "notes（AIの説明）: " + doc.Notes, Why = "説明文です。設定値ではありません（適用される値は「差分」を確認してください）" });
-            if (doc.Mood != null && !plan.UseMood) plan.Unapplied.Add(new ShowUnapplied { What = "mood（曲・歌詞の分析）全体", Why = "「moodの方針も適用」がOFFのため適用しません" });
+            foreach (var r in plan.Rejected) plan.Unapplied.Add(r);
+            if (plan.Rejected.Count > 0) plan.Warnings.Add("行ロック・再提案の対象範囲により、" + plan.Rejected.Count + " 件の指定を拒否しました（「警告・未反映」に一覧があります）。それ以外の指定だけを適用します。");
+            if (doc.Mood != null && !plan.UseMood) plan.Unapplied.Add(new ShowUnapplied { What = "mood（曲・歌詞の分析）全体", Why = plan.Guarded ? "ロック中の行、または行を限定した再提案があるため適用しません（moodの方針は全行と粒子の共通設定を書き換えます）" : "「moodの方針も適用」がOFFのため適用しません" });
             if (plan.Mood != null)
             {
                 foreach (var u in plan.Mood.Unapplied) plan.Unapplied.Add(new ShowUnapplied { What = "mood.suggestions: " + u.Effect + (u.HasRange ? " " + u.Start.ToString("0.###", CultureInfo.InvariantCulture) + "〜" + u.End.ToString("0.###", CultureInfo.InvariantCulture) + "秒" : "") + (string.IsNullOrEmpty(u.Note) ? "" : "「" + u.Note + "」"), Why = u.Status });

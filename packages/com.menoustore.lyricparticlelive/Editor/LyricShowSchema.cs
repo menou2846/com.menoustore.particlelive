@@ -78,6 +78,14 @@ namespace LyricParticleLive
             V("rotation", 3600, "Euler角（度）。指定するとプリセットの回転を置き換える"),
             F("charSpacing", 0, LyricTypographyParams.MaxSpacing, "文字間隔（m）")
         };
+        // 2.1 Echo Typography: typography.lines[].echo = [{offset, scale, delay, alpha}] (max LyricEchoCopy.MaxCopies). [] removes the line's echo.
+        public static readonly ShowField[] EchoCopy =
+        {
+            V("offset", LyricEchoCopy.MaxOffset, "主役の行からのずれ（m、観客から見て +x=右・+y=上・+z=奥）。奥（z>0）に置いて背景にする"),
+            F("scale", LyricEchoCopy.MinScale, LyricEchoCopy.MaxScale, "主役に対する大きさ（行の中心基準）"),
+            F("delay", 0, LyricEchoCopy.MaxDelay, "主役の文字より遅れて現れる秒数（退場は主役と同時）"),
+            F("alpha", 0, LyricEchoCopy.MaxAlpha, "主役に対する不透明度（薄い残像は 0.08〜0.25）")
+        };
         public static readonly ShowField[] TypographyEmphasis = { F("scale", LyricTypographyParams.MinEmphasis, LyricTypographyParams.MaxEmphasisScale, "文字の拡大率（" + LyricTypographyParams.SoftEmphasis + "を超えると警告）") };
         public static readonly ShowField[] Stage =
         {
@@ -116,6 +124,8 @@ namespace LyricParticleLive
             F("dissolveEdge", .02f, .5f, "Dissolveの縁幅"),
             F("dissolveDrift", 0, LyricVisualParams.MaxDrift, "Dissolve中に粒が昇る量（em）"),
             F("mist", 0, 1, "広いhaloのむら（霧感）"),
+            F("sharpness", 0, 1, "輪郭のシャープさ（大きく表示する文字のぼやけを抑える。0=従来どおり）"),
+            F("bodyLimit", 0, LyricVisualParams.MaxBodyLimit, "文字本体の明るさ上限（HDR値。0=無制限。1 前後にすると強いBloomでも文字の形が残り、光は周囲のhaloに出る）"),
             F("arriveBoost", 0, LyricVisualParams.MaxBoost, "HDR: 集合中の加算"),
             F("burstBoost", 0, LyricVisualParams.MaxBoost, "HDR: 破裂付近の加算"),
             F("exitBoost", 0, LyricVisualParams.MaxBoost, "HDR: 散る間の加算"),
@@ -201,6 +211,7 @@ namespace LyricParticleLive
         public int Track, Line; public string Text;
         public ShowOpSet Ops = new ShowOpSet();
         public List<ShowEmphasis> Chars = new List<ShowEmphasis>();   // typography: emphasis (scale); visual: per-character values
+        public List<ShowOpSet> Echo;                                  // typography only: null = not written (keep the line's echo), empty = remove it
     }
     public sealed class ShowLayerTune { public string Layer; public ShowOpSet Ops = new ShowOpSet(); }
     public sealed class ShowAccent { public float Start, End, HdrBoost = 1; public string Layer = ""; }
@@ -539,6 +550,7 @@ namespace LyricParticleLive
                 {
                     if (key == "track" || key == "line" || key == "text") continue;
                     if (key == charsKey) Chars(c, path + "." + key, o[key], line, charTable);
+                    else if (key == "echo" && lineTable == LyricShowFields.TypographyLine) Echo(c, path + ".echo", o[key], line);
                     else
                     {
                         var f = LyricShowFields.Find(lineTable, key);
@@ -548,6 +560,21 @@ namespace LyricParticleLive
                     }
                 }
                 if (ok) into.Add(line);
+            }
+        }
+
+        static void Echo(Ctx c, string path, object v, ShowLineEdit line)
+        {
+            var list = Array(c, path, v, LyricEchoCopy.MaxCopies);
+            if (list == null) return;
+            line.Echo = new List<ShowOpSet>();
+            for (int n = 0; n < list.Count; n++)
+            {
+                var o = list[n] as JsonObject;
+                if (o == null) { c.Err(path + "[" + n + "]", "オブジェクトにしてください"); continue; }
+                var ops = new ShowOpSet();
+                Fields(c, path + "[" + n + "]", o, LyricShowFields.EchoCopy, ops);
+                line.Echo.Add(ops);
             }
         }
 

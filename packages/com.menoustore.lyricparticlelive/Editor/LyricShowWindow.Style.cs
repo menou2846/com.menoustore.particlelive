@@ -13,9 +13,12 @@ namespace LyricParticleLive
     public sealed partial class LyricShowWindow
     {
         static readonly string[] PathNames = { "直線", "ベジェ曲線", "円軌道", "らせん", "3Dらせん（移動方向を軸に回る）" };
-        static readonly string[] OrderNames = { "前の文字から", "後ろの文字から" };
+        static readonly string[] OrderNames = { "前の文字から", "後ろの文字から", "中央の文字から外へ", "両端の文字から中央へ" };
+        // Motion Engine 2.0: one-click start positions of the fly-in (relative to the rest position; +x = audience right, +y = up, +z = away from the audience)
+        static readonly string[] FlyPresetNames = { "左の遠方", "右の遠方", "上から", "下から", "奥から", "手前から", "左上の奥", "右上の奥" };
+        static readonly Vector3[] FlyPresets = { new Vector3(-4, 0, 0), new Vector3(4, 0, 0), new Vector3(0, 3, 0), new Vector3(0, -2.5f, 0), new Vector3(0, 0, 6), new Vector3(0, 0, -2), new Vector3(-3, 2, 3), new Vector3(3, 2, 3) };
 
-        static readonly string[] MotionFields = { "entrance", "enter", "entryDistance", "move", "path", "curveA", "curveB", "radius", "turns", "pathRotation", "pathStrength",
+        static readonly string[] MotionFields = { "entrance", "enter", "entryDistance", "entryOffset", "entrySpin", "entryScale", "enterEase", "exitEase", "pulseAt", "pulseTime", "pulseScale", "exitStagger", "move", "path", "curveA", "curveB", "radius", "turns", "pathRotation", "pathStrength",
             "stagger", "staggerOrder", "drift", "jitter", "frequency", "glitch", "warp", "exit", "exitDirection" };
         static readonly string[] LookFields = { "height", "proportions", "spacing", "offset", "rotation", "color", "brightness", "background", "backgroundColor" };
         static readonly string[] ParticleFields = { "scatterWithExit", "assembleOnEnter", "scatterDistance", "scatterTime" };
@@ -30,11 +33,32 @@ namespace LyricParticleLive
             var song = track.song;
             if (!StyleHeader(song, line, MotionFields, "動き")) return;
             int entrance = LyricManualStyle.Get<int>(song, line, "entrance");
-            if (StyleGroup("enter", "登場", line, "entrance", "enter", "entryDistance"))
+            if (StyleGroup("enter", "登場", line, "entrance", "enter", "entryDistance", "entryOffset", "enterEase", "entrySpin", "entryScale"))
             {
                 PopupRow(song, line, "entrance", "登場の動き", CharacterStyle.EntranceNames);
                 SliderRow(song, line, "enter", "登場にかかる時間", "秒", .05f, 3f);
+                PopupRow(song, line, "enterEase", "動き方（イージング）", LyricMotion.EnterEaseNames);
                 if (entrance == 8 || LyricManualStyle.IsEdited(line, "entryDistance")) SliderRow(song, line, "entryDistance", "バラバラから集まる広がり", "m", 0f, 5f);
+                if (entrance == LyricMotion.EntranceFly)
+                {
+                    // Motion Engine 2.0: free 3D fly-in. Basic = where it starts; details = size / spin at the start.
+                    VectorRow(song, line, "entryOffset", "飛来の開始位置（静止位置から）", "m");
+                    EditorGUILayout.BeginHorizontal();
+                    GUILayout.Label("方向のプリセット", Ui.PropLabel, GUILayout.Width(190));
+                    int pick = EditorGUILayout.Popup(-1, FlyPresetNames);
+                    EditorGUILayout.EndHorizontal();
+                    if (pick >= 0) EditStyle(song, "entryOffset", FlyPresets[pick]);
+                    var off = LyricManualStyle.Get<Vector3>(song, line, "entryOffset"); float en = LyricManualStyle.Get<float>(song, line, "enter");
+                    float speed = off.magnitude / Mathf.Max(.01f, en);
+                    GUILayout.Label("移動距離 " + F(off.magnitude) + " m ／ 平均速度 約 " + F(speed) + " m/秒" + (speed > LyricDirectionSchema.ComfortEntrySpeed ? "（速すぎます。VRでは " + F(LyricDirectionSchema.ComfortEntrySpeed) + " m/秒以下が目安）" : ""), speed > LyricDirectionSchema.ComfortEntrySpeed ? Ui.Changed : Ui.Note);
+                    if (StyleGroup("enterDetail", "飛来の詳細（大きさ・回転）", line, "entryScale", "entrySpin"))
+                    {
+                        SliderRow(song, line, "entryScale", "開始時の大きさ", "倍", .05f, 3f);
+                        VectorRow(song, line, "entrySpin", "開始時の追加の回転", "度");
+                        EndStyleGroup();
+                    }
+                    GUILayout.Label("+x = 観客から見て右　+y = 上　+z = 奥。GPU出力（独立プレビュー・統合Prefab）で再生されます。", Ui.Note);
+                }
                 EndStyleGroup();
             }
             int path = LyricManualStyle.Get<int>(song, line, "path");
@@ -48,10 +72,18 @@ namespace LyricParticleLive
                 if (path == LyricMotion.PathHelix) SliderRow(song, line, "pathStrength", "動きの強さ（半径に掛ける）", "倍", 0f, 5f);
                 EndStyleGroup();
             }
-            if (StyleGroup("stagger", "文字ごとの時間差", line, "stagger", "staggerOrder"))
+            if (StyleGroup("stagger", "文字ごとの時間差", line, "stagger", "staggerOrder", "exitStagger"))
             {
-                SliderRow(song, line, "stagger", "文字ごとの時間差", "秒", 0f, .5f);
-                PopupRow(song, line, "staggerOrder", "順番", OrderNames);
+                SliderRow(song, line, "stagger", "登場の時間差", "秒", 0f, .5f);
+                PopupRow(song, line, "staggerOrder", "順番（登場・退場）", OrderNames);
+                SliderRow(song, line, "exitStagger", "退場の時間差", "秒", 0f, .3f);
+                EndStyleGroup();
+            }
+            if (StyleGroup("pulse", "保持中の強調（1回だけ拡大して戻る）", line, "pulseAt", "pulseTime", "pulseScale"))
+            {
+                SliderRow(song, line, "pulseTime", "強調の長さ（0 = なし）", "秒", 0f, 1.5f);
+                SliderRow(song, line, "pulseAt", "現れてから強調までの時間", "秒", 0f, 6f);
+                SliderRow(song, line, "pulseScale", "最大の大きさ", "倍", .8f, 1.6f);
                 EndStyleGroup();
             }
             if (StyleGroup("wobble", "ゆれ・震え・歪み", line, "drift", "jitter", "frequency", "glitch", "warp"))
@@ -67,6 +99,7 @@ namespace LyricParticleLive
             if (StyleGroup("exit", "退場", line, "exit", "exitDirection"))
             {
                 PopupRow(song, line, "exit", "退場の動き", CharacterStyle.ExitNames);
+                PopupRow(song, line, "exitEase", "動き方（イージング）", LyricMotion.ExitEaseNames);
                 if (exit == 9 || LyricManualStyle.IsEdited(line, "exitDirection")) VectorRow(song, line, "exitDirection", "退場時の移動量", "m");
                 GUILayout.Label("退場にかかる時間は「粒子 → 消滅」の「消えるまでの時間」です。", Ui.Note);
                 EndStyleGroup();
@@ -110,7 +143,98 @@ namespace LyricParticleLive
                 if (LyricManualStyle.Get<bool>(song, line, "background") || LyricManualStyle.IsEdited(line, "backgroundColor")) ColorRow(song, line, "backgroundColor", "背景色", false);
                 EndStyleGroup();
             }
+            DrawGlyphLookGroup();
             GUILayout.Label("フォント・マテリアルはこの画面では変更しません。", Ui.Note);
+        }
+
+        // ---------- 3.0: readable glyphs (Visual settings of this line: core / glow / sharpness, and the atlas resolution) ----------
+        static readonly string[] GlyphStyleNames = { "通常（発光なし）", "発光（Glow）", "輪郭（Outline）", "輪郭 + 発光" };
+        static readonly string[] GlyphPixelNames = { "標準 64px（従来どおり）", "高精細 96px", "高精細 128px（大きな文字向け）", "最高 192px（文字数が少ない曲向け）" };
+        static readonly int[] GlyphPixelValues = { 0, 96, 128, 192 };
+
+        void DrawGlyphLookGroup()
+        {
+            bool open = openStyleGroups.Contains("glyphLook");
+            bool next = EditorGUILayout.Foldout(open, "文字の芯と発光（GPU出力）", true);
+            if (next != open) { if (next) openStyleGroups.Add("glyphLook"); else openStyleGroups.Remove("glyphLook"); }
+            if (!next) return;
+            EditorGUILayout.BeginVertical(Ui.Inset);
+            if (!visual)
+            {
+                EditorGUILayout.HelpBox("Visual設定がありません。AI案の適用で作成されます。手動で使う場合は、下のボタンでこの曲用のVisual設定を作成します。", MessageType.Info);
+                if (GUILayout.Button("この曲のVisual設定を作成", GUILayout.Width(220))) Guard(CreateVisualSettings);
+                EditorGUILayout.EndVertical();
+                return;
+            }
+            var e = visual.Find(tuneTrack, tuneLine);
+            var v = e ?? LyricVisualSettings.NewLine(tuneTrack, tuneLine);
+            GUILayout.Label("文字本体（芯）はくっきり、光は周囲（Glow）に。独立プレビューの「GPU」表示と統合Prefabに反映されます。", Ui.Note);
+            EditorGUILayout.BeginHorizontal();
+            GUILayout.Label("プリセット", Ui.PropLabel, GUILayout.Width(190));
+            if (GUILayout.Button(new GUIContent("読みやすい文字", "曲名・演者名・大きな文字・白い文字向け。芯はHDRにせず、輪郭をシャープに"))) EditVisual("Readable glyph look", x => { x.style = LyricGlyphStyle.Glow; x.sharpness = .7f; x.bodyLimit = 1f; x.core = 1f; x.coreWhite = 0f; x.glow = .6f; x.halo = 1f; x.haloWidth = .22f; });
+            if (GUILayout.Button(new GUIContent("幻想的な発光", "静かな場面・余韻向け。やわらかく広い光"))) EditVisual("Dreamy glyph look", x => { x.style = LyricGlyphStyle.Glow; x.sharpness = .3f; x.bodyLimit = 1.25f; x.core = 1f; x.glow = 1.2f; x.halo = 1f; x.haloWidth = .4f; });
+            if (GUILayout.Button(new GUIContent("強い演出用HDR", "短い見せ場向け。Bloomの強いワールドでは輪郭が白く飛びます"))) EditVisual("HDR glyph look", x => { x.style = LyricGlyphStyle.Glow; x.sharpness = .5f; x.bodyLimit = 0f; x.core = 2.5f; x.glow = 1.2f; x.halo = 1f; x.haloWidth = .3f; });
+            EditorGUILayout.EndHorizontal();
+
+            EditorGUI.BeginChangeCheck();
+            int style = EditorGUILayout.Popup("表示スタイル", (int)v.style, GlyphStyleNames);
+            float sharp = EditorGUILayout.Slider(new GUIContent("輪郭のシャープさ", "大きく表示する文字のぼやけを抑えます。0 = 従来どおり"), v.sharpness, 0f, 1f);
+            float limit = EditorGUILayout.Slider(new GUIContent("文字本体の明るさ上限", "0 = 無制限。1 前後にすると、強いBloomでも文字の形が残ります（0.25刻み）"), v.bodyLimit, 0f, LyricVisualParams.MaxBodyLimit);
+            float core = EditorGUILayout.Slider(new GUIContent("Core（芯のHDR倍率）", "1 を超えると文字本体がBloomに乗ります"), v.core, 0f, LyricVisualParams.MaxCore);
+            float white = EditorGUILayout.Slider(new GUIContent("芯を白へ寄せる量", "色付きの文字の中心を白くします"), v.coreWhite, 0f, 1f);
+            float glow = EditorGUILayout.Slider(new GUIContent("Glow（周囲の光の強さ）", "発光スタイルのときに使われます"), v.glow, 0f, LyricVisualParams.MaxGlow);
+            float width = EditorGUILayout.Slider(new GUIContent("光の広がり（文字の高さ比）", "Halo Width"), v.haloWidth, 0f, LyricVisualParams.MaxHaloWidth);
+            if (EditorGUI.EndChangeCheck())
+            {
+                limit = Mathf.Round(limit * 4) / 4f;
+                EditVisual("Edit glyph look", x => { x.style = (LyricGlyphStyle)style; x.sharpness = sharp; x.bodyLimit = limit; x.core = core; x.coreWhite = white; x.glow = glow; x.haloWidth = width; });
+            }
+            var lookSong = performance.tracks[tuneTrack].song; var lookLine = lookSong.lines[tuneLine];
+            var st = LyricManualStyle.Get<Color>(lookSong, lookLine, "color");
+            float br = LyricManualStyle.Get<float>(lookSong, lookLine, "brightness");
+            float peak = Mathf.Max(st.r, Mathf.Max(st.g, st.b)) * br * Mathf.Max(1f, v.core);
+            if (peak > 1.05f && v.bodyLimit <= 0f)
+                EditorGUILayout.HelpBox("この行の文字本体はHDR（最大 約 " + F(peak) + "）です。Bloomのあるワールドでは輪郭が白く飛ぶことがあります。読みやすさを優先する行は「文字本体の明るさ上限」を 1 前後にしてください。", MessageType.Warning);
+            using (new EditorGUI.DisabledScope(e == null))
+                if (GUILayout.Button("この行の発光設定を消す（従来の描画に戻す）", GUILayout.Width(300))) { Undo.RecordObject(visual, "Clear glyph look"); visual.lines.Remove(e); VisualEdited(); }
+
+            GUILayout.Space(4);
+            // The whole show: the size the glyphs are drawn into the atlas at. Not a per-line value.
+            int cur = System.Array.IndexOf(GlyphPixelValues, visual.glyphPixels); if (cur < 0) cur = visual.glyphPixels <= 64 ? 0 : visual.glyphPixels <= 96 ? 1 : visual.glyphPixels <= 128 ? 2 : 3;
+            int pick = EditorGUILayout.Popup("文字の解像度（曲全体）", cur, GlyphPixelNames);
+            GUILayout.Label("大きく表示する曲名・演者名がぼやける場合に上げます。文字テクスチャのメモリは 96px で約2.3倍、128px で約4倍、192px で約9倍です。", Ui.Note);
+            if (pick != cur) { Undo.RecordObject(visual, "Glyph resolution"); visual.glyphPixels = GlyphPixelValues[pick]; VisualEdited(); }
+            if (visual.glyphPixels > 64) GUILayout.Label("解像度 " + visual.GlyphPixels + "px: 文字テクスチャが大きくなります。文字の種類が多い曲では、出力時に「フォントのテクスチャに収まりません」と出ることがあります（その場合は下げてください）。", Ui.Note);
+            EditorGUILayout.EndVertical();
+        }
+
+        void EditVisual(string undoName, Action<LyricLineVisual> change)
+        {
+            Undo.RecordObject(visual, undoName);
+            var e = visual.Find(tuneTrack, tuneLine);
+            if (e == null) { e = LyricVisualSettings.NewLine(tuneTrack, tuneLine); visual.lines.Add(e); }
+            change(e);
+            VisualEdited();
+        }
+
+        void VisualEdited()
+        {
+            EditorUtility.SetDirty(visual);
+            CheckStale();
+            if (visualPrepared && !visualProposed) RestoreCurrentVisual(visualClock.Time, visualClock.IsPlaying);
+            RepaintBoth();
+        }
+
+        void CreateVisualSettings()
+        {
+            string path = AssetDatabase.GenerateUniqueAssetPath(AssetFolder() + "/ShowVisualSettings.asset");
+            var created = ScriptableObject.CreateInstance<LyricVisualSettings>();
+            created.performance = performance; created.typography = typography;
+            AssetDatabase.CreateAsset(created, path);
+            visual = created;
+            AssetDatabase.SaveAssets();
+            SaveDraft();
+            Say("Visual設定を作成して割り当てました: " + path, MessageType.Info);
         }
 
         void DrawParticleTab(LyricTrack track, LyricLine line)
