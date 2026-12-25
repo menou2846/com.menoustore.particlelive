@@ -1,8 +1,8 @@
 # Changelog
 
-## [2.0.0-beta.2] - 未公開
+## [2.0.0-beta.2] - 2026-12-26
 
-FANBOX支援者向けの公開準備版。
+FANBOX支援者向けの初回公開版。
 
 - 全メニューとウィンドウを、Meno Tools共通のパスワード認証(`com.menoustore.license`、認証ID `default`)の対象にした。Color Variant Applier などで認証済みの環境では追加の認証は不要。生成済みFBXの自動インポート処理は、既存の出力を壊さないため対象外
 - `com.menoustore.license` を依存パッケージに追加。VCC表示名に「(要認証)」を追加
