@@ -34,7 +34,7 @@ https://raw.githubusercontent.com/menou2846/com.menoustore.license/main/index.js
 3. もう一度メニューを開くと使えます。
 
 - 認証は Color Variant Applier / PhysBone Auto Binder / Folder GUID Duplicator と共通です。同じPCの同じユーザーで認証済みなら、追加の認証は不要です。
-- 認証状態の解除は `Meno Tools > ライセンス認証をリセット` です(上記の全ツールに影響します)。
+- 認証状態の解除は `menou-store > Reset License Authentication` です(認証パッケージ 1.0.1 以降では `Meno Tools > ライセンス認証をリセット`。上記の全ツールに影響します)。
 - 認証が必要なのは制作ツールの操作だけです。生成済みのPrefab・アニメーション・FBXは、未認証の環境でもそのまま表示・再生できます。
 
 使い方の詳細は[パッケージ内README_JA.md](packages/com.menoustore.lyricparticlelive/README_JA.md)を参照してください。
