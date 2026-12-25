@@ -53,23 +53,25 @@ namespace LyricParticleLive
         [MenuItem("Meno Tools/Lyric Particle Live/詳細ツール/旧AI Director（mood/1）", false, 210)]
         public static void Open()
         {
+            if (!LyricLicense.Require()) return;
             var window = GetWindow<LyricMoodWindow>("AI Director");
             window.minSize = new Vector2(560, 520);
             window.Show();
         }
 
         [MenuItem("Meno Tools/Lyric Particle Live/サンプル・検証/AI Director/デモを生成（4区間: 儚い→不安→解放→余韻）", false, 161)]
-        static void CreateDemo() { CreateDemoCore(false); }
+        static void CreateDemo() { if (!LyricLicense.Require()) return; CreateDemoCore(false); }
 
         [MenuItem("Meno Tools/Lyric Particle Live/サンプル・検証/AI Director/デモを生成（C1B: 対比と繰り返しサビ）", false, 162)]
-        static void CreateDemoC1b() { CreateDemoCore(true); }
+        static void CreateDemoC1b() { if (!LyricLicense.Require()) return; CreateDemoCore(true); }
 
         [MenuItem("Meno Tools/Lyric Particle Live/サンプル・検証/AI Director/デモを生成（C1C: 約4分の長尺・8区間）", false, 163)]
-        static void CreateDemoLong() { CreateDemoCore(false, true); }
+        static void CreateDemoLong() { if (!LyricLicense.Require()) return; CreateDemoCore(false, true); }
 
         [MenuItem("Meno Tools/Lyric Particle Live/サンプル・検証/AI Director/デモを生成（C1D: 修正前 / 修正後の比較・約4分）", false, 164)]
         static void CreateDemoCompare()
         {
+            if (!LyricLicense.Require()) return;
             var window = CreateDemoCore(false, true);
             if (window == null) return; // the demo was not created: keep the previous performance, JSON and settings untouched
             window.compareBefore = LyricMoodDemoData.LongDemoJson; window.json = LyricMoodDemoData.LongDemoJsonRevised; window.Invalidate();
@@ -152,6 +154,7 @@ namespace LyricParticleLive
 
         void OnGUI()
         {
+            if (LyricLicense.DrawGate()) return;
             mainScroll = EditorGUILayout.BeginScrollView(mainScroll);
             EditorGUILayout.HelpBox("この画面は mood/1（曲・歌詞の分析）の互換機能です。曲全体の演出を一括で作る正式な導線は「統合制作（show/1）」です。", MessageType.Warning);
             if (GUILayout.Button("統合制作（show/1）を開く")) LyricShowWindow.Open();

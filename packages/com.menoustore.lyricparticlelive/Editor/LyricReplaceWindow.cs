@@ -16,6 +16,7 @@ namespace LyricParticleLive {
    return copy;
   }
   void OnGUI(){
+   if(LyricLicense.DrawGate())return;
    if(!source||targets==null){EditorGUILayout.HelpBox("AI Director「素材 → 歌詞・タイミング」の「歌詞を差し替えた別版を作る…」から開いてください。",MessageType.Info);return;}
    EditorGUILayout.HelpBox("元のプロジェクトを残し、開始・終了時刻、行の演出・フォントを引き継ぐ別版を作ります。英語1行に日本語が複数行ある場合は、対応する欄で1行にまとめてください。",MessageType.Info);
    bulk=EditorGUILayout.TextArea(bulk,GUILayout.Height(65));

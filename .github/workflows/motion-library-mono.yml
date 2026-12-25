@@ -4,7 +4,7 @@ on:
   pull_request:
     paths:
       - 'packages/com.menoustore.lyricparticlelive/Editor/**'
-      - 'tests/direction/**'
+      - 'tests/**'
       - '.github/workflows/motion-library-mono.yml'
   workflow_dispatch:
 
@@ -17,6 +17,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Check that every menu and window requires authentication
+        run: python3 tests/license/test_gates.py
       - name: Install Mono C# compiler/runtime
         run: |
           sudo apt-get update -qq

@@ -406,3 +406,13 @@ namespace UnityEditor.PackageManager.Requests
 {
     public sealed class AddRequest { public bool IsCompleted { get { return true; } } public StatusCode Status { get { return StatusCode.Success; } } public Error Error { get { return null; } } }
 }
+
+namespace MenouStore.License
+{
+    // com.menoustore.license is a separate VPM package
+    public static class LicenseAuth
+    {
+        public static bool IsAuthenticated(string productId = "default") { return true; }
+        public static void OpenAuthWindow(string productId = "default") { }
+    }
+}

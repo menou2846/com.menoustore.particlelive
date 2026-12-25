@@ -1,10 +1,16 @@
+# VPMパッケージ 2.0.0-beta.2（検証用ベータ・FANBOX支援者向け）
+
+**使用にはパスワード認証が必要です。** メニュー `Meno Tools > Lyric Particle Live` のどの項目を選んでも、未認証なら認証ウィンドウが開きます。[FANBOX](https://kannazukimenou.fanbox.cc/)の支援者限定記事のパスワードを入力してください。Color Variant Applier / PhysBone Auto Binder / Folder GUID Duplicator と共通の認証なので、認証済みのPCでは追加の操作は不要です。生成済みのPrefab・アニメーション・FBXは未認証の環境でも表示・再生できます。
+
+制作の入口は `Meno Tools > Lyric Particle Live > AI Director（統合制作）` です。導入方法はリポジトリのREADMEを参照してください。下の「4タブ」などの説明には、廃止した旧「歌詞エディター」時代の履歴が含まれます。
+
 # VPMパッケージ 2.0.0-beta.1（検証用ベータ）
 
-演出JSON・AI演出プロンプト・3Dらせん・文字時間差の順序を含みます。Unity実機での検証はこれからです。安定版は 1.0.1 です。
+演出JSON・AI演出プロンプト・3Dらせん・文字時間差の順序を含みます。
 
 # VPMパッケージ 1.0.1
 
-メニューは `Meno Tools > Lyric Particle Live` に統一しました。開発元は `C:\_VPMDev\com.menoustore.particlelive` です。以下の0.x表記は移植前の機能履歴です。
+メニューは `Meno Tools > Lyric Particle Live` に統一しました。以下の0.x表記は移植前の機能履歴です。
 
 # AI Director 基盤（Phase C1A・開発中）
 

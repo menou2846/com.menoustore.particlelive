@@ -28,6 +28,7 @@ namespace LyricParticleLive
         [MenuItem("Meno Tools/Lyric Particle Live/Motion Knowledge Library", false, 104)]
         public static void Open()
         {
+            if (!LyricLicense.Require()) return;
             var w = GetWindow<LyricMotionKnowledgeWindow>("Motion Knowledge Library");
             w.minSize = new Vector2(760, 540);
             w.Show();
@@ -140,6 +141,7 @@ namespace LyricParticleLive
 
         void OnGUI()
         {
+            if (LyricLicense.DrawGate()) return;
             if (library == null) Load();
             EditorGUILayout.BeginVertical(EditorStyles.helpBox);
             GUILayout.Label("Motion Knowledge Library  /  作品・観察・レシピ・実機評価", EditorStyles.boldLabel);

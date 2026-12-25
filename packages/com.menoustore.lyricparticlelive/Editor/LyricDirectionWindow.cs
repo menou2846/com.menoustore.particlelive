@@ -35,6 +35,7 @@ namespace LyricParticleLive
         [MenuItem("Meno Tools/Lyric Particle Live/詳細ツール/演出JSON（書き出し・取り込み）",false,200)]
         public static void Open()
         {
+            if (!LyricLicense.Require()) return;
             var window = GetWindow<LyricDirectionWindow>("演出JSON");
             window.minSize = new Vector2(520, 460);
             window.Show();
@@ -50,6 +51,7 @@ namespace LyricParticleLive
 
         void OnGUI()
         {
+            if (LyricLicense.DrawGate()) return;
             mainScroll = EditorGUILayout.BeginScrollView(mainScroll);
             EditorGUI.BeginChangeCheck();
             song = (LyricSong)EditorGUILayout.ObjectField("歌詞プロジェクト", song, typeof(LyricSong), false);

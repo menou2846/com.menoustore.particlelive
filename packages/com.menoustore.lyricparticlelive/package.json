@@ -1,11 +1,14 @@
 {
   "name": "com.menoustore.lyricparticlelive",
-  "version": "2.0.0-beta.1",
-  "displayName": "[MenoTool] Lyric Particle Live",
+  "version": "2.0.0-beta.2",
+  "displayName": "[MenoTool] Lyric Particle Live (要認証)",
   "description": "歌詞を行・文字単位に調整し、Timeline用Prefabとアニメーション、厚み付き文字FBXと再生用Prefabを生成するEditor拡張",
   "unity": "2022.3",
   "author": {
     "name": "menou-store",
     "url": "https://github.com/menou2846"
+  },
+  "vpmDependencies": {
+    "com.menoustore.license": "1.0.0"
   }
 }

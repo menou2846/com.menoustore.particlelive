@@ -1,6 +1,14 @@
 # Changelog
 
-## [Unreleased]
+## [2.0.0-beta.2] - 未公開
+
+FANBOX支援者向けの公開準備版。
+
+- 全メニューとウィンドウを、Meno Tools共通のパスワード認証(`com.menoustore.license`、認証ID `default`)の対象にした。Color Variant Applier などで認証済みの環境では追加の認証は不要。生成済みFBXの自動インポート処理は、既存の出力を壊さないため対象外
+- `com.menoustore.license` を依存パッケージに追加。VCC表示名に「(要認証)」を追加
+- 導入手順をPAT不要のURLに変更
+- 歌詞編集をAI Directorへ統合し、旧「歌詞エディター」「プレビュー」を廃止。手動仕上げ(行・文字ごとの動き・見た目・粒子・タイミング)、独立ライブプレビュー、Motion Knowledge Library、書き出しの最適化を追加
+- 手動仕上げした行の保護(ガード)、読みやすい文字サイズの確認、GPU方式のライブプレビューを追加
 
 - Particle Color Follow V1: Particle Fusionの各レイヤーに `colorMode`（`Fixed` = 従来の固定色 / `FollowLyric` = 元の歌詞文字の最終色に追従）を追加。既存の設定・プリセットは Fixed のまま。show/1 の `particles.layers[].colorMode`（`fixed` / `followLyric`）から指定できる。同じ色のイベントは同じParticle Systemにまとめ、色が違うものだけ分ける（イベント時刻・位置・粒子数・寿命は不変）。詳細は `Documentation~/ParticleColorFollow_V1_JA.md`
 - AI Director V2 Phase A: Creative Direction Guide V1（日英ペア配置・斜め配置・タイポグラフィ・動きと時間・粒子と発光・全体バランスの設計指針）を `Documentation~/CreativeDirectionGuide_V1_JA.md` に追加し、統合制作のAIプロンプトへ自動で挿入するようにした。推奨であり固定パターンではなく、show/1のスキーマ・挙動は変更なし。
@@ -10,7 +18,7 @@
 
 ## [2.0.0-beta.1] - 2026-10-24
 
-検証用ベータ版。VCCで「プレリリースを表示」をONにすると導入できます。安定版は 1.0.1 のままです。
+検証用ベータ版(非公開配布)。
 
 - VCC表示名を `[MenoTool] Lyric Particle Live` に変更(Package ID `com.menoustore.lyricparticlelive` は変更なし)。Unityのメニューは従来どおり `Meno Tools > Lyric Particle Live` 配下(表示順を固定)
 - 演出JSON（`lyricparticlelive.direction/1`）の書き出し・取り込み前検証・差分プレビュー・Undo付き適用を追加(`Meno Tools > Lyric Particle Live > 演出JSON（書き出し・取り込み）`)。既存の保存形式・演出int値・生成処理は変更なし。詳細は `Documentation~/DirectionJson_JA.md`
@@ -19,4 +27,4 @@
 
 ## [1.0.0] - 2026-09-12
 
-- `com.menoustore.lyricparticlelive`(旧 `G:\unity\particlelive_202604\Assets\LyricParticleLive`, v0.7.3)を初回パッケージ化
+- `com.menoustore.lyricparticlelive`(旧Assets版 v0.7.3)を初回パッケージ化

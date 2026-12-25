@@ -163,6 +163,7 @@ namespace LyricParticleLive
         // Never overwrite the user's wishes or auto-apply JSON. Keep existing draft per Performance.
         public static void OpenWithMotionRecipeGuidance(string guidance)
         {
+            if (!LyricLicense.Require()) return;
             if (string.IsNullOrWhiteSpace(guidance)) return;
             var w = GetWindow<LyricShowWindow>("AI Director");
             w.minSize = new Vector2(600, 600);
@@ -192,6 +193,7 @@ namespace LyricParticleLive
         [MenuItem("Meno Tools/Lyric Particle Live/AI Director（統合制作）", false, 100)]
         public static void Open()
         {
+            if (!LyricLicense.Require()) return;
             var w = GetWindow<LyricShowWindow>("AI Director");
             w.minSize = new Vector2(600, 600);
             w.Show();
@@ -200,6 +202,7 @@ namespace LyricParticleLive
         // Entry from the Performance window (replaces the retired lyric editor's "open this LyricSong"): opens the track's lyrics.
         public static void OpenPerformance(LyricPerformance target, int track)
         {
+            if (!LyricLicense.Require()) return;
             Open();
             var w = GetWindow<LyricShowWindow>("AI Director");
             if (target && target != w.performance) w.SetPerformance(target);
@@ -472,6 +475,7 @@ namespace LyricParticleLive
         // ---------- GUI ----------
         void OnGUI()
         {
+            if (LyricLicense.DrawGate()) return;
             ReleaseStaleProposal();
             Ui.Ensure();
             DrawHeader();

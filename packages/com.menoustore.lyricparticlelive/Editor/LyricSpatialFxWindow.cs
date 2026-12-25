@@ -22,11 +22,12 @@ namespace LyricParticleLive
         bool[] open = new bool[0];
 
         [MenuItem("Meno Tools/Lyric Particle Live/詳細ツール/Spatial FX/編集ウィンドウ", false, 230)]
-        static void Open() { GetWindow<LyricSpatialFxWindow>("Spatial FX"); }
+        static void Open() { if (!LyricLicense.Require()) return; GetWindow<LyricSpatialFxWindow>("Spatial FX"); }
 
         [MenuItem("Meno Tools/Lyric Particle Live/サンプル・検証/Spatial FX/デモを生成（Ripple + Magic Circle）", false, 171)]
         static void GenerateDemo()
         {
+            if (!LyricLicense.Require()) return;
             var window = GetWindow<LyricSpatialFxWindow>("Spatial FX");
             window.Run(delegate
             {
@@ -45,6 +46,7 @@ namespace LyricParticleLive
         [MenuItem("Meno Tools/Lyric Particle Live/詳細ツール/Spatial FX/設定アセットを新規作成（デモ配置）", false, 231)]
         static void CreateSettings()
         {
+            if (!LyricLicense.Require()) return;
             EnsureFolder(BaseFolder);
             string path = AssetDatabase.GenerateUniqueAssetPath(BaseFolder + "/SpatialFxSettings.asset");
             var s = LyricSpatialFxSettings.CreateDemo();
@@ -58,6 +60,7 @@ namespace LyricParticleLive
 
         void OnGUI()
         {
+            if (LyricLicense.DrawGate()) return;
             scroll = EditorGUILayout.BeginScrollView(scroll);
             EditorGUILayout.LabelField("Spatial FX（魔法陣・空間波紋）", EditorStyles.boldLabel);
             EditorGUILayout.HelpBox("1つのMeshRendererと1つのMaterialで全イベントを描画し、Particle Systemは使いません。出力は新規フォルダーにPrefab（子Animator自動再生）とAnimationClipを作ります。見た目・負荷・Unity/VRChat実機での動作は未検証です。", MessageType.Info);

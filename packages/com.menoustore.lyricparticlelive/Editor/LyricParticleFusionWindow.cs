@@ -28,11 +28,12 @@ namespace LyricParticleLive
         string forecastText;
 
         [MenuItem("Meno Tools/Lyric Particle Live/詳細ツール/Particle Fusion/編集ウィンドウ", false, 220)]
-        static void Open() { GetWindow<LyricParticleFusionWindow>("Particle Fusion V1"); }
+        static void Open() { if (!LyricLicense.Require()) return; GetWindow<LyricParticleFusionWindow>("Particle Fusion V1"); }
 
         [MenuItem("Meno Tools/Lyric Particle Live/サンプル・検証/Particle Fusion/デモを生成（GPU文字 + Particle Fusion）", false, 151)]
         static void GenerateDemo()
         {
+            if (!LyricLicense.Require()) return;
             var window = GetWindow<LyricParticleFusionWindow>("Particle Fusion V1");
             window.Run(delegate
             {
@@ -60,6 +61,7 @@ namespace LyricParticleLive
         [MenuItem("Meno Tools/Lyric Particle Live/サンプル・検証/Particle Fusion/HDR粒子デモを比較出力（なし / 集合 / 破裂 / 集合＋破裂）", false, 153)]
         static void GenerateHdrComparison()
         {
+            if (!LyricLicense.Require()) return;
             var window = GetWindow<LyricParticleFusionWindow>("Particle Fusion V1");
             window.Run(delegate
             {
@@ -91,6 +93,7 @@ namespace LyricParticleLive
         [MenuItem("Meno Tools/Lyric Particle Live/サンプル・検証/Particle Fusion/高密度HDR粒子を比較出力（5k / 10k / 30k / 50k）", false, 154)]
         static void GenerateDensityComparison()
         {
+            if (!LyricLicense.Require()) return;
             var window = GetWindow<LyricParticleFusionWindow>("Particle Fusion V1");
             window.Run(delegate
             {
@@ -123,6 +126,7 @@ namespace LyricParticleLive
         [MenuItem("Meno Tools/Lyric Particle Live/サンプル・検証/Particle Fusion/文字形状（Ink）HDR粒子デモを出力", false, 155)]
         static void GenerateInkDemo()
         {
+            if (!LyricLicense.Require()) return;
             var window = GetWindow<LyricParticleFusionWindow>("Particle Fusion V1");
             window.Run(delegate
             {
@@ -148,6 +152,7 @@ namespace LyricParticleLive
         [MenuItem("Meno Tools/Lyric Particle Live/詳細ツール/Particle Fusion/設定アセットを新規作成（既定の3演出）", false, 221)]
         static void CreateSettings()
         {
+            if (!LyricLicense.Require()) return;
             EnsureFolder(BaseFolder);
             string path = AssetDatabase.GenerateUniqueAssetPath(BaseFolder + "/ParticleFusionSettings.asset");
             var settings = LyricParticleFusionSettings.CreateDefault();
@@ -159,6 +164,7 @@ namespace LyricParticleLive
 
         void OnGUI()
         {
+            if (LyricLicense.DrawGate()) return;
             scroll = EditorGUILayout.BeginScrollView(scroll);
             EditorGUILayout.LabelField("Particle Fusion V1（GPU文字 + 少数のParticle System）", EditorStyles.boldLabel);
             EditorGUILayout.HelpBox("GPUリリックを新規フォルダーへ出力し、文字イベントの時刻・位置を Particle System と m_IsActive 曲線へ焼き込みます。実行時のスクリプト・TSV読み込みは出力に含まれません。見た目・負荷・VRChat動作はUnity実機で確認してください。", MessageType.Info);

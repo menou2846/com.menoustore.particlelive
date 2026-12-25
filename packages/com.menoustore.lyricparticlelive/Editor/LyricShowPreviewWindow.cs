@@ -20,6 +20,7 @@ namespace LyricParticleLive
         [MenuItem("Meno Tools/Lyric Particle Live/AI Director ライブプレビュー（別ウィンドウ）", false, 101)]
         public static void Open()
         {
+            if (!LyricLicense.Require()) return;
             var w = GetWindow<LyricShowPreviewWindow>("AI Director Preview");
             w.minSize = new Vector2(360, 300);
             w.Show();
@@ -52,6 +53,7 @@ namespace LyricParticleLive
 
         void OnGUI()
         {
+            if (LyricLicense.DrawGate()) return;
             var owner = LyricShowWindow.Instance;
             if (!owner)
             {

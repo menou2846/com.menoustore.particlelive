@@ -21,7 +21,7 @@ namespace LyricParticleLive
         string error;
 
         // No menu entry: opened from AI Director (素材 → トラック管理) for delete / reorder / position.
-        public static void Open() { GetWindow<LyricPerformanceWindow>("Lyric Performance").minSize = new Vector2(520, 520); }
+        public static void Open() { if (LyricLicense.Require()) GetWindow<LyricPerformanceWindow>("Lyric Performance").minSize = new Vector2(520, 520); }
 
         void OnEnable() { EditorApplication.update += Tick; AssemblyReloadEvents.beforeAssemblyReload += ReleaseAll; }
         void OnDisable() { EditorApplication.update -= Tick; AssemblyReloadEvents.beforeAssemblyReload -= ReleaseAll; ReleaseAll(); }
@@ -74,6 +74,7 @@ namespace LyricParticleLive
 
         void OnGUI()
         {
+            if (LyricLicense.DrawGate()) return;
             DrawHeader();
             if (!performance) { EditorGUILayout.HelpBox("LyricPerformanceを新規作成するか、選択してください。英語の原曲歌詞と日本語訳など、複数のLyricSongを1曲として管理します。", MessageType.Info); return; }
             DrawTransport();

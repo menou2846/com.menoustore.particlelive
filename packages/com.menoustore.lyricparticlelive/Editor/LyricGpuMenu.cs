@@ -18,6 +18,7 @@ namespace LyricParticleLive
         [MenuItem(DemoRoot + "デモを生成（GPU統合方式）", false, 140)]
         static void GenerateGpuDemo()
         {
+            if (!LyricLicense.Require()) return;
             Run(delegate
             {
                 string folder = DemoFolder();
@@ -30,6 +31,7 @@ namespace LyricParticleLive
         [MenuItem(DemoRoot + "デモを生成（従来方式と同条件で比較レポート）", false, 141)]
         static void GenerateComparison()
         {
+            if (!LyricLicense.Require()) return;
             Run(delegate
             {
                 string folder = DemoFolder();
@@ -54,6 +56,7 @@ namespace LyricParticleLive
         [MenuItem(Root + "選択中のLyricPerformanceをGPU方式で出力", false, 142)]
         static void ExportSelected()
         {
+            if (!LyricLicense.Require()) return;
             Run(delegate
             {
                 var performance = Selection.activeObject as LyricPerformance;

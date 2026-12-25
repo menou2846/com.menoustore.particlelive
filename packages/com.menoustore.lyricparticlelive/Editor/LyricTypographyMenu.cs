@@ -19,6 +19,7 @@ namespace LyricParticleLive
         [MenuItem(DemoRoot + "デモを生成（アバター中心の構図 7場面）", false, 180)]
         static void GenerateDemo()
         {
+            if (!LyricLicense.Require()) return;
             Run(delegate
             {
                 var installed = Font.GetOSInstalledFontNames();
@@ -42,6 +43,7 @@ namespace LyricParticleLive
         [MenuItem(Root + "設定アセットを新規作成（選択中のLyricPerformanceの全行）", false, 181)]
         static void CreateSettings()
         {
+            if (!LyricLicense.Require()) return;
             Run(delegate
             {
                 var performance = Selection.activeObject as LyricPerformance;
@@ -65,6 +67,7 @@ namespace LyricParticleLive
         [MenuItem(Root + "選択中の設定でGPU方式に出力", false, 182)]
         static void ExportSelected()
         {
+            if (!LyricLicense.Require()) return;
             Run(delegate
             {
                 var settings = Selection.activeObject as LyricTypographySettings;

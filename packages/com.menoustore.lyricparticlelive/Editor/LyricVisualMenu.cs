@@ -19,6 +19,7 @@ namespace LyricParticleLive
         [MenuItem(DemoRoot + "デモを生成（Bloomなしで確認する発光 8場面）", false, 190)]
         static void GenerateDemo()
         {
+            if (!LyricLicense.Require()) return;
             Run(delegate
             {
                 var installed = Font.GetOSInstalledFontNames();
@@ -42,6 +43,7 @@ namespace LyricParticleLive
         [MenuItem(DemoRoot + "デモを生成（Sparkle / Dissolve / Mist 6場面）", false, 190)]
         static void GenerateDustDemo()
         {
+            if (!LyricLicense.Require()) return;
             Run(delegate
             {
                 var installed = Font.GetOSInstalledFontNames();
@@ -64,6 +66,7 @@ namespace LyricParticleLive
         [MenuItem(DemoRoot + "デモを生成（HDR Bloom-first 6場面：集合・破裂・散り）", false, 190)]
         static void GenerateHdrDemo()
         {
+            if (!LyricLicense.Require()) return;
             Run(delegate
             {
                 var installed = Font.GetOSInstalledFontNames();
@@ -86,6 +89,7 @@ namespace LyricParticleLive
         [MenuItem(Root + "設定アセットを新規作成（選択中のLyricPerformanceの全行）", false, 191)]
         static void CreateSettings()
         {
+            if (!LyricLicense.Require()) return;
             Run(delegate
             {
                 var performance = Selection.activeObject as LyricPerformance;
@@ -109,6 +113,7 @@ namespace LyricParticleLive
         [MenuItem(Root + "選択中の設定でGPU方式に出力", false, 192)]
         static void ExportSelected()
         {
+            if (!LyricLicense.Require()) return;
             Run(delegate
             {
                 var settings = Selection.activeObject as LyricVisualSettings;
